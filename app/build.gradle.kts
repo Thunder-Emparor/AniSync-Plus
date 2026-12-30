@@ -331,6 +331,7 @@ dependencies {
     implementation(libs.xmlutil.core)
     implementation(libs.xmlutil.serialization)
     implementation(libs.kotlinx.serialization.protobuf)
+    implementation(libs.kotlinx.serialization.json.okio)
     implementation(libs.androidx.preference)
     implementation(libs.unifile)
 

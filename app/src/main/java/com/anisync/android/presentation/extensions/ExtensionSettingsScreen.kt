@@ -61,6 +61,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
+import com.anisync.android.domain.getOrNull
 import com.anisync.android.extension.AppModeSync
 import com.anisync.android.extension.ExtensionEngine
 import com.anisync.android.extension.ExtensionItem
@@ -87,9 +88,9 @@ class ExtensionSettingsViewModel @Inject constructor(
         val type = if (isAnime) com.anisync.android.type.MediaType.ANIME else com.anisync.android.type.MediaType.MANGA
         return searchRepository.searchMedia(query = title, type = type, perPage = 3)
             .getOrNull()
-            ?.items
+            ?.entries
             ?.firstOrNull()
-            ?.id
+            ?.mediaId
     }
 }
 

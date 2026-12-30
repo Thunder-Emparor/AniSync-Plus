@@ -129,6 +129,7 @@ xmlutil-core = { module = "io.github.pdvrieze.xmlutil:core-android", version.ref
 xmlutil-serialization = { module = "io.github.pdvrieze.xmlutil:serialization", version.ref = "xmlutil" }
 androidx-preference = { module = "androidx.preference:preference-ktx", version.ref = "androidxPreference" }
 kotlinx-serialization-protobuf = { module = "org.jetbrains.kotlinx:kotlinx-serialization-protobuf", version.ref = "serialization" }
+kotlinx-serialization-json-okio = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json-okio", version.ref = "serialization" }
 gson = { module = "com.google.code.gson:gson", version.ref = "gson" }
 nicehttp = { module = "com.github.Blatzar:NiceHttp", version.ref = "nicehttp" }
 rhino = { module = "org.mozilla:rhino", version.ref = "rhino" }
