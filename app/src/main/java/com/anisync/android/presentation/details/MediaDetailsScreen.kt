@@ -282,6 +282,7 @@ fun MediaDetailsScreen(
     val extViewModel: com.anisync.android.presentation.extensions.ExtensionSettingsViewModel = hiltViewModel()
     val allExtensions by extViewModel.repository.extensions.collectAsStateWithLifecycle()
     val autoSelectSource by extViewModel.repository.autoSelectSource.collectAsStateWithLifecycle()
+    val showNsfwExtensions by extViewModel.repository.showNsfwExtensions.collectAsStateWithLifecycle()
     val downloadsMap by extViewModel.repository.downloads.collectAsStateWithLifecycle()
     val uriHandler = LocalUriHandler.current
     var detailsBottomTab by rememberSaveable {
@@ -375,7 +376,7 @@ fun MediaDetailsScreen(
     MediaArtworkThemeOverride(coverColor = shownDetails?.coverColor) {
         with(sharedTransitionScope) {
             val details = shownDetails
-            val installedSources = remember(allExtensions, isAnime) {
+            val installedSources = remember(allExtensions, isAnime, showNsfwExtensions) {
                 val extType = if (isAnime) {
                     com.anisync.android.extension.ExtensionType.ANIME
                 } else {
@@ -384,7 +385,8 @@ fun MediaDetailsScreen(
                 allExtensions
                     .filter {
                         it.type == extType &&
-                            it.status != com.anisync.android.extension.ExtensionStatus.AVAILABLE
+                            it.status != com.anisync.android.extension.ExtensionStatus.AVAILABLE &&
+                            (showNsfwExtensions || !it.isNsfw)
                     }
                     .sortedWith(
                         compareByDescending<com.anisync.android.extension.ExtensionItem> { it.recommended }

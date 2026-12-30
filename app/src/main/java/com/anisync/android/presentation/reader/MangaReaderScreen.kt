@@ -966,14 +966,20 @@ private fun RealMangaPage(
     viewModel: ExtensionSettingsViewModel,
     modifier: Modifier = Modifier,
 ) {
-    var bitmap by remember(page.imageUrl, page.extensionId, chapterUrl) { mutableStateOf<Bitmap?>(null) }
+    var tiles by remember(page.imageUrl, page.extensionId, chapterUrl) { mutableStateOf<List<Bitmap>>(emptyList()) }
     var failed by remember(page.imageUrl, page.extensionId, chapterUrl) { mutableStateOf(false) }
 
     LaunchedEffect(page.imageUrl, page.extensionId, chapterUrl) {
         failed = false
-        val loaded = viewModel.repository.loadPageBitmap(page = page, chapterUrl = chapterUrl)
-        bitmap = loaded
-        if (loaded == null) failed = true
+        val loaded = viewModel.repository.loadPageTiles(page = page, chapterUrl = chapterUrl)
+        tiles = loaded
+        if (loaded.isEmpty()) failed = true
+    }
+
+    DisposableEffect(page.imageUrl, page.extensionId, chapterUrl) {
+        onDispose {
+            tiles = emptyList()
+        }
     }
 
     Box(
@@ -983,15 +989,30 @@ private fun RealMangaPage(
         contentAlignment = Alignment.Center,
     ) {
         when {
-            bitmap != null -> {
-                Image(
-                    bitmap = bitmap!!.asImageBitmap(),
-                    contentDescription = "Page ${page.index}",
-                    contentScale = if (fitToWidth) ContentScale.FillWidth else ContentScale.Fit,
-                    colorFilter = colorFilter,
-                    filterQuality = filterQuality,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+            tiles.isNotEmpty() -> {
+                if (tiles.size == 1) {
+                    Image(
+                        bitmap = tiles[0].asImageBitmap(),
+                        contentDescription = "Page ${page.index}",
+                        contentScale = if (fitToWidth) ContentScale.FillWidth else ContentScale.Fit,
+                        colorFilter = colorFilter,
+                        filterQuality = filterQuality,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        tiles.forEachIndexed { idx, tileBmp ->
+                            Image(
+                                bitmap = tileBmp.asImageBitmap(),
+                                contentDescription = "Page ${page.index} slice ${idx + 1}",
+                                contentScale = if (fitToWidth) ContentScale.FillWidth else ContentScale.Fit,
+                                colorFilter = colorFilter,
+                                filterQuality = filterQuality,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
             }
             failed -> {
                 Box(

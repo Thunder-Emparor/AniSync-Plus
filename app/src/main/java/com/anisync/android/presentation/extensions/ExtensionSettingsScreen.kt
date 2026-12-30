@@ -33,6 +33,8 @@ import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -188,6 +190,7 @@ fun ExtensionSettingsScreen(
     val repository = viewModel.repository
     val extensions by repository.extensions.collectAsState()
     val repos by repository.repos.collectAsState()
+    val showNsfw by repository.showNsfwExtensions.collectAsState()
     val activeMediaType by AppModeSync.activeLibraryType.collectAsState()
 
     var selectedType by remember(activeMediaType) {
@@ -198,6 +201,7 @@ fun ExtensionSettingsScreen(
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Installed, 1 = Available
     var query by remember { mutableStateOf("") }
     var selectedLang by remember { mutableStateOf("ALL") }
+    var nsfwCategoryFilter by remember(showNsfw, selectedType) { mutableIntStateOf(0) } // 0 = All, 1 = Safe, 2 = NSFW
     var showRepoDialog by remember { mutableStateOf(false) }
 
     var updatePromptItem by remember { mutableStateOf<ExtensionItem?>(null) }
@@ -213,23 +217,41 @@ fun ExtensionSettingsScreen(
     }
 
     val tabLabels = listOf("Installed", "Available")
-    val availableLangs = remember(extensions, selectedType) {
+    val availableLangs = remember(extensions, selectedType, showNsfw) {
         listOf("ALL") + extensions
-            .filter { it.type == selectedType }
+            .filter { it.type == selectedType && (showNsfw || !it.isNsfw) }
             .map { it.language.uppercase() }
             .distinct()
             .sorted()
     }
 
-    val filtered = remember(extensions, selectedType, selectedTab, query, selectedLang) {
+    val hiddenNsfwCount = remember(extensions, selectedType, selectedTab) {
+        extensions.count { item ->
+            val matchesTab = if (selectedTab == 0) {
+                item.status != ExtensionStatus.AVAILABLE
+            } else {
+                item.status == ExtensionStatus.AVAILABLE
+            }
+            item.type == selectedType && matchesTab && item.isNsfw
+        }
+    }
+
+    val filtered = remember(extensions, selectedType, selectedTab, query, selectedLang, showNsfw, nsfwCategoryFilter) {
         extensions.filter { item ->
             val matchesTab = if (selectedTab == 0) {
                 item.status != ExtensionStatus.AVAILABLE
             } else {
                 item.status == ExtensionStatus.AVAILABLE
             }
+            val matchesNsfw = when {
+                !showNsfw -> !item.isNsfw
+                nsfwCategoryFilter == 1 -> !item.isNsfw
+                nsfwCategoryFilter == 2 -> item.isNsfw
+                else -> true
+            }
             item.type == selectedType &&
                 matchesTab &&
+                matchesNsfw &&
                 (selectedLang == "ALL" || item.language.equals(selectedLang, ignoreCase = true)) &&
                 (query.isBlank() || item.name.contains(query, ignoreCase = true))
         }.sortedWith(
@@ -398,10 +420,11 @@ fun ExtensionSettingsScreen(
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
 
-            // Strictly CloudStream / Mihon provider switcher
+            // Strictly CloudStream / Mihon provider switcher + Show/Hide NSFW (18+) toggle
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -415,6 +438,25 @@ fun ExtensionSettingsScreen(
                     onClick = { selectedType = ExtensionType.MANGA; selectedLang = "ALL" },
                     label = { Text("Mihon") }
                 )
+                Spacer(Modifier.weight(1f))
+                FilterChip(
+                    selected = showNsfw,
+                    onClick = { repository.setShowNsfwExtensions(!showNsfw) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (showNsfw) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                            contentDescription = if (showNsfw) "Hide NSFW" else "Show NSFW",
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            if (showNsfw) "NSFW Shown"
+                            else if (hiddenNsfwCount > 0) "NSFW ($hiddenNsfwCount)"
+                            else "NSFW Hidden"
+                        )
+                    }
+                )
             }
 
             // Installed / Available tabs (update prompts now live on Installed cards)
@@ -422,6 +464,7 @@ fun ExtensionSettingsScreen(
                 tabLabels.forEachIndexed { idx, label ->
                     val count = extensions.count {
                         it.type == selectedType &&
+                            (showNsfw || !it.isNsfw) &&
                             if (idx == 0) it.status != ExtensionStatus.AVAILABLE
                             else it.status == ExtensionStatus.AVAILABLE
                     }
@@ -453,6 +496,32 @@ fun ExtensionSettingsScreen(
                     .padding(horizontal = 16.dp, vertical = 10.dp)
             )
 
+            if (showNsfw) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = nsfwCategoryFilter == 0,
+                        onClick = { nsfwCategoryFilter = 0 },
+                        label = { Text("All Categories") }
+                    )
+                    FilterChip(
+                        selected = nsfwCategoryFilter == 1,
+                        onClick = { nsfwCategoryFilter = 1 },
+                        label = { Text("General") }
+                    )
+                    FilterChip(
+                        selected = nsfwCategoryFilter == 2,
+                        onClick = { nsfwCategoryFilter = 2 },
+                        label = { Text("NSFW (18+)") }
+                    )
+                }
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -478,17 +547,73 @@ fun ExtensionSettingsScreen(
                         .padding(32.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = "No ${if (selectedType == ExtensionType.ANIME) "CloudStream" else "Mihon"} extensions in ${tabLabels[selectedTab]}.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = if (!showNsfw && hiddenNsfwCount > 0) {
+                                "$hiddenNsfwCount NSFW (18+) extension(s) hidden in ${tabLabels[selectedTab]}."
+                            } else {
+                                "No ${if (selectedType == ExtensionType.ANIME) "CloudStream" else "Mihon"} extensions in ${tabLabels[selectedTab]}."
+                            },
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (!showNsfw && hiddenNsfwCount > 0) {
+                            OutlinedButton(onClick = { repository.setShowNsfwExtensions(true) }) {
+                                Text("Show NSFW (18+)")
+                            }
+                        }
+                    }
                 }
             } else {
+                val safeFiltered = filtered.filterNot { it.isNsfw }
+                val nsfwFiltered = filtered.filter { it.isNsfw }
+                val showGroupHeaders = showNsfw && nsfwCategoryFilter == 0 && safeFiltered.isNotEmpty() && nsfwFiltered.isNotEmpty()
+
                 LazyColumn(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(filtered, key = { it.id }) { item ->
+                    if (showGroupHeaders) {
+                        item(key = "cat_general") {
+                            Text(
+                                text = "General (${safeFiltered.size})",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                    items(safeFiltered, key = { it.id }) { item ->
+                        ExtensionListCard(
+                            item = item,
+                            onInstall = {
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("Installing ${item.name}…")
+                                    repository.installOrUpdate(item)
+                                        .onSuccess { msg -> snackbarHostState.showSnackbar(msg) }
+                                        .onFailure { err -> snackbarHostState.showSnackbar("Failed: ${err.message}") }
+                                }
+                            },
+                            onUpdateClick = { updatePromptItem = item },
+                            onUninstallClick = { uninstallPromptItem = item },
+                            onOpenSettings = {
+                                if (!repository.openExtensionNativeSettings(item, context)) {
+                                    settingsTargetItem = item
+                                }
+                            }
+                        )
+                    }
+                    if (showGroupHeaders) {
+                        item(key = "cat_nsfw") {
+                            Text(
+                                text = "NSFW 18+ (${nsfwFiltered.size})",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.padding(top = 8.dp),
+                            )
+                        }
+                    }
+                    items(nsfwFiltered, key = { it.id }) { item ->
                         ExtensionListCard(
                             item = item,
                             onInstall = {

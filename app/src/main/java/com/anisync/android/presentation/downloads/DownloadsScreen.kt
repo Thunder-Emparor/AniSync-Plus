@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
@@ -62,6 +63,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -91,9 +93,11 @@ import com.anisync.android.extension.ExtensionImageRequest
 import com.anisync.android.extension.ExtensionItem
 import com.anisync.android.extension.ExtensionMediaItem
 import com.anisync.android.extension.ExtensionStatus
+import com.anisync.android.extension.ExtensionStreamLink
 import com.anisync.android.extension.ExtensionType
 import com.anisync.android.extension.GopeedDownloadEngine
 import com.anisync.android.extension.GopeedDownloadService
+import com.anisync.android.presentation.details.components.ServerSelectorBottomSheet
 import com.anisync.android.presentation.extensions.ExtensionSettingsViewModel
 import com.anisync.android.presentation.util.LocalMainNavBarInset
 import kotlinx.coroutines.async
@@ -137,6 +141,7 @@ fun DownloadsScreen(
     val downloadRoot by repository.downloadRootPath.collectAsState()
     val folderConfigured by repository.hasDownloadFolderConfigured.collectAsState()
     val extensions by repository.extensions.collectAsState()
+    val showNsfw by repository.showNsfwExtensions.collectAsState()
 
     var hasStoragePerm by remember { mutableStateOf(GopeedDownloadEngine.hasStoragePermissions(context)) }
     var hasNotifPerm by remember { mutableStateOf(GopeedDownloadEngine.hasNotificationPermission(context)) }
@@ -187,6 +192,12 @@ fun DownloadsScreen(
     var searchDetailTarget by remember { mutableStateOf<SearchCatalogHit?>(null) }
     var searchDetailItems by remember { mutableStateOf<List<ExtensionMediaItem>>(emptyList()) }
     var isLoadingDetailItems by remember { mutableStateOf(false) }
+    var isFetchingDlServers by remember { mutableStateOf(false) }
+    var dlServerError by remember { mutableStateOf<String?>(null) }
+    var dlServerHit by remember { mutableStateOf<SearchCatalogHit?>(null) }
+    var dlServerMediaKey by remember { mutableStateOf("") }
+    var dlServerItem by remember { mutableStateOf<ExtensionMediaItem?>(null) }
+    var dlServerLinks by remember { mutableStateOf<List<ExtensionStreamLink>>(emptyList()) }
 
     val allEntries = remember(downloadsMap) { downloadsMap.values.toList() }
     val activeEntries = remember(allEntries) {
@@ -622,7 +633,9 @@ fun DownloadsScreen(
                                     isSearching = true
                                     val targetType = if (searchType == 0) ExtensionType.ANIME else ExtensionType.MANGA
                                     val sources = extensions.filter {
-                                        it.type == targetType && it.status != ExtensionStatus.AVAILABLE
+                                        it.type == targetType &&
+                                            it.status != ExtensionStatus.AVAILABLE &&
+                                            (showNsfw || !it.isNsfw)
                                     }
                                     val allHits = sources.map { ext ->
                                         async {
@@ -998,14 +1011,42 @@ fun DownloadsScreen(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(14.dp))
                                     .clickable {
-                                        repository.enqueueDownload(
-                                            extension = hit.extension,
-                                            mediaKey = mediaKey,
-                                            mediaTitle = hit.card.title,
-                                            item = item,
-                                            isAnime = hit.extension.type == ExtensionType.ANIME,
-                                            posterUrl = hit.card.coverUrl,
-                                        )
+                                        val existingStatus = existing?.status
+                                        if (existingStatus == ExtensionDownloadStatus.DOWNLOADING ||
+                                            existingStatus == ExtensionDownloadStatus.QUEUED
+                                        ) {
+                                            return@clickable
+                                        }
+                                        if (hit.extension.type == ExtensionType.MANGA) {
+                                            repository.enqueueDownload(
+                                                extension = hit.extension,
+                                                mediaKey = mediaKey,
+                                                mediaTitle = hit.card.title,
+                                                item = item,
+                                                isAnime = false,
+                                                posterUrl = hit.card.coverUrl,
+                                            )
+                                        } else {
+                                            scope.launch {
+                                                isFetchingDlServers = true
+                                                dlServerError = null
+                                                repository.loadStreamLinks(hit.extension, item.url)
+                                                    .onSuccess { links ->
+                                                        if (links.isEmpty()) {
+                                                            dlServerError = "No downloadable servers found for Ep ${item.number}."
+                                                        } else {
+                                                            dlServerHit = hit
+                                                            dlServerMediaKey = mediaKey
+                                                            dlServerItem = item
+                                                            dlServerLinks = links
+                                                        }
+                                                    }
+                                                    .onFailure { err ->
+                                                        dlServerError = err.message ?: "Failed loading download servers."
+                                                    }
+                                                isFetchingDlServers = false
+                                            }
+                                        }
                                     },
                             ) {
                                 Row(
@@ -1040,6 +1081,72 @@ fun DownloadsScreen(
                 }
             }
         }
+    }
+
+    if (isFetchingDlServers) {
+        AlertDialog(
+            onDismissRequest = {},
+            confirmButton = {},
+            title = { Text("Fetching Download Servers") },
+            text = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                    Text("Extracting servers & quality links…")
+                }
+            },
+        )
+    }
+
+    dlServerError?.let { msg ->
+        AlertDialog(
+            onDismissRequest = { dlServerError = null },
+            title = { Text("Download Server Error") },
+            text = { Text(msg) },
+            confirmButton = {
+                TextButton(onClick = { dlServerError = null }) { Text("OK") }
+            },
+        )
+    }
+
+    if (dlServerHit != null && dlServerItem != null && dlServerLinks.isNotEmpty()) {
+        val hit = dlServerHit!!
+        val ep = dlServerItem!!
+        ServerSelectorBottomSheet(
+            episodeNumber = ep.number,
+            episodeTitle = ep.title,
+            links = dlServerLinks,
+            initialRemember = repository.getRememberedDownloadServer(hit.extension.id, dlServerMediaKey) != null,
+            headerLabel = "Download · Episode ${ep.number}",
+            isDownloadMode = true,
+            onSelectServer = { chosenLink, rememberChoice ->
+                if (rememberChoice) {
+                    repository.setRememberedDownloadServer(hit.extension.id, dlServerMediaKey, chosenLink.name)
+                } else {
+                    repository.setRememberedDownloadServer(hit.extension.id, dlServerMediaKey, null)
+                }
+                dlServerHit = null
+                dlServerItem = null
+                dlServerLinks = emptyList()
+                repository.enqueueDownload(
+                    extension = hit.extension,
+                    mediaKey = dlServerMediaKey,
+                    mediaTitle = hit.card.title,
+                    item = ep,
+                    isAnime = true,
+                    posterUrl = hit.card.coverUrl,
+                    preferredLink = chosenLink,
+                    preferredServerName = chosenLink.name,
+                )
+            },
+            onDismiss = {
+                dlServerHit = null
+                dlServerItem = null
+                dlServerLinks = emptyList()
+            },
+        )
     }
 }
 

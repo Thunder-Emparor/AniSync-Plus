@@ -841,12 +841,12 @@ class MihonExtensionEngine(
         val baseUrl = getBaseUrl(item)
         if (!baseUrl.isNullOrBlank()) {
             runCatching {
-                val cm = android.webkit.CookieManager.getInstance()
-                val host = android.net.Uri.parse(baseUrl).host
-                if (!host.isNullOrBlank()) {
-                    cm.setCookie("https://$host", "")
-                }
-                cm.flush()
+                val httpUrl = okhttp3.HttpUrl.Builder()
+                    .scheme("https")
+                    .host(android.net.Uri.parse(baseUrl).host ?: return@runCatching)
+                    .build()
+                AniSyncInjektBridge.sharedCookieJar.remove(httpUrl)
+                android.webkit.CookieManager.getInstance().flush()
             }
         }
         if (clearPrefs) {

@@ -164,6 +164,12 @@ fun AnymeXPlayingTabContent(
     var showWrongTitleSheet by remember { mutableStateOf(false) }
     var showLayoutSheet by remember { mutableStateOf(false) }
     var showBatchDownloadDialog by remember { mutableStateOf(false) }
+    val playingScope = rememberCoroutineScope()
+    var isFetchingDlServers by remember { mutableStateOf(false) }
+    var dlServerPromptError by remember { mutableStateOf<String?>(null) }
+    var dlTargetItems by remember { mutableStateOf<List<ExtensionMediaItem>>(emptyList()) }
+    var dlTargetLinks by remember { mutableStateOf<List<ExtensionStreamLink>>(emptyList()) }
+    var dlTargetIsBatch by remember { mutableStateOf(false) }
 
     val distinctSeasons = remember(onlineItems) {
         onlineItems.mapNotNull { it.season }.distinct().sorted()
@@ -254,23 +260,117 @@ fun AnymeXPlayingTabContent(
             confirmButton = {
                 Button(
                     onClick = {
-                        visibleOnline.forEach { item ->
-                            repository.enqueueDownload(
-                                extension = activeSource,
-                                mediaKey = mediaKey,
-                                mediaTitle = mediaTitle,
-                                item = item,
-                                isAnime = isAnime
-                            )
-                        }
                         showBatchDownloadDialog = false
+                        if (!isAnime) {
+                            visibleOnline.forEach { item ->
+                                repository.enqueueDownload(
+                                    extension = activeSource,
+                                    mediaKey = mediaKey,
+                                    mediaTitle = mediaTitle,
+                                    item = item,
+                                    isAnime = false,
+                                    posterUrl = posterUrl,
+                                )
+                            }
+                        } else {
+                            val firstEp = visibleOnline.firstOrNull() ?: return@Button
+                            val snapshotBatch = visibleOnline.toList()
+                            playingScope.launch {
+                                isFetchingDlServers = true
+                                dlServerPromptError = null
+                                repository.loadStreamLinks(activeSource, firstEp.url)
+                                    .onSuccess { links ->
+                                        if (links.isEmpty()) {
+                                            dlServerPromptError = "No downloadable servers found for Ep ${firstEp.number}."
+                                        } else {
+                                            dlTargetItems = snapshotBatch
+                                            dlTargetLinks = links
+                                            dlTargetIsBatch = true
+                                        }
+                                    }
+                                    .onFailure { err ->
+                                        dlServerPromptError = err.message ?: "Failed loading download servers."
+                                    }
+                                isFetchingDlServers = false
+                            }
+                        }
                     }
                 ) {
-                    Text("Download All (${visibleOnline.size})")
+                    Text(if (isAnime) "Select Server (${visibleOnline.size})" else "Download All (${visibleOnline.size})")
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showBatchDownloadDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (isFetchingDlServers) {
+        AlertDialog(
+            onDismissRequest = {},
+            confirmButton = {},
+            title = { Text("Fetching Download Servers") },
+            text = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                    Text("Extracting servers & quality links…")
+                }
+            }
+        )
+    }
+
+    dlServerPromptError?.let { msg ->
+        AlertDialog(
+            onDismissRequest = { dlServerPromptError = null },
+            title = { Text("Download Server Error") },
+            text = { Text(msg) },
+            confirmButton = {
+                TextButton(onClick = { dlServerPromptError = null }) { Text("OK") }
+            }
+        )
+    }
+
+    if (activeSource != null && dlTargetItems.isNotEmpty() && dlTargetLinks.isNotEmpty()) {
+        val firstEp = dlTargetItems.first()
+        ServerSelectorBottomSheet(
+            episodeNumber = firstEp.number,
+            episodeTitle = firstEp.title,
+            links = dlTargetLinks,
+            initialRemember = repository.getRememberedDownloadServer(activeSource.id, mediaKey) != null,
+            headerLabel = if (dlTargetIsBatch) {
+                "Download All (${dlTargetItems.size} eps)"
+            } else {
+                "Download · Episode ${firstEp.number}"
+            },
+            isDownloadMode = true,
+            onSelectServer = { chosenLink, rememberChoice ->
+                if (rememberChoice) {
+                    repository.setRememberedDownloadServer(activeSource.id, mediaKey, chosenLink.name)
+                } else {
+                    repository.setRememberedDownloadServer(activeSource.id, mediaKey, null)
+                }
+                val batch = dlTargetItems
+                dlTargetItems = emptyList()
+                dlTargetLinks = emptyList()
+                batch.forEachIndexed { idx, epItem ->
+                    repository.enqueueDownload(
+                        extension = activeSource,
+                        mediaKey = mediaKey,
+                        mediaTitle = mediaTitle,
+                        item = epItem,
+                        isAnime = true,
+                        posterUrl = posterUrl,
+                        preferredLink = if (idx == 0) chosenLink else null,
+                        preferredServerName = chosenLink.name,
+                    )
+                }
+            },
+            onDismiss = {
+                dlTargetItems = emptyList()
+                dlTargetLinks = emptyList()
             }
         )
     }
@@ -505,14 +605,34 @@ fun AnymeXPlayingTabContent(
                         onDownloadClick = {
                             if (dlEntry?.status == ExtensionDownloadStatus.COMPLETED) {
                                 repository.deleteDownload(dlKey)
-                            } else {
+                            } else if (!isAnime) {
                                 repository.enqueueDownload(
                                     extension = activeSource,
                                     mediaKey = mediaKey,
                                     mediaTitle = mediaTitle,
                                     item = item,
-                                    isAnime = isAnime
+                                    isAnime = false,
+                                    posterUrl = posterUrl,
                                 )
+                            } else {
+                                playingScope.launch {
+                                    isFetchingDlServers = true
+                                    dlServerPromptError = null
+                                    repository.loadStreamLinks(activeSource, item.url)
+                                        .onSuccess { links ->
+                                            if (links.isEmpty()) {
+                                                dlServerPromptError = "No downloadable servers found for Ep ${item.number}."
+                                            } else {
+                                                dlTargetItems = listOf(item)
+                                                dlTargetLinks = links
+                                                dlTargetIsBatch = false
+                                            }
+                                        }
+                                        .onFailure { err ->
+                                            dlServerPromptError = err.message ?: "Failed loading download servers."
+                                        }
+                                    isFetchingDlServers = false
+                                }
                             }
                         },
                         modifier = Modifier.padding(horizontal = 16.dp)
@@ -1707,9 +1827,11 @@ fun ServerSelectorBottomSheet(
     links: List<ExtensionStreamLink>,
     initialRemember: Boolean,
     onSelectServer: (link: ExtensionStreamLink, rememberServer: Boolean) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    headerLabel: String = "Episode $episodeNumber",
+    isDownloadMode: Boolean = false,
 ) {
-    var rememberChoice by remember(episodeNumber) { mutableStateOf(initialRemember) }
+    var rememberChoice by remember(episodeNumber, isDownloadMode) { mutableStateOf(initialRemember) }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -1726,7 +1848,7 @@ fun ServerSelectorBottomSheet(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        imageVector = Icons.Default.PlayArrow,
+                        imageVector = if (isDownloadMode) Icons.Outlined.FileDownload else Icons.Default.PlayArrow,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(20.dp)
@@ -1736,7 +1858,7 @@ fun ServerSelectorBottomSheet(
 
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = "Episode $episodeNumber",
+                    text = headerLabel,
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold
                 )

@@ -3,6 +3,9 @@ package com.anisync.android.extension
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BitmapRegionDecoder
+import android.graphics.Rect
+import android.os.Build
 import android.util.LruCache
 import dagger.hilt.android.qualifiers.ApplicationContext
 import eu.kanade.tachiyomi.source.model.FilterList
@@ -16,6 +19,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
@@ -38,8 +42,9 @@ class ExtensionRepository @Inject constructor(
     private val prefs = context.getSharedPreferences("extensions_store_v2", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .cookieJar(AniSyncInjektBridge.sharedCookieJar)
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 
@@ -49,9 +54,9 @@ class ExtensionRepository @Inject constructor(
 
     private val pageCacheDir = File(context.cacheDir, "manga_page_cache").apply { mkdirs() }
     private val memoryCache = object : LruCache<String, Bitmap>(
-        ((Runtime.getRuntime().maxMemory() / 1024) / 8).toInt().coerceAtLeast(4096)
+        ((Runtime.getRuntime().maxMemory() / 1024) / 10).toInt().coerceIn(4096, 48 * 1024)
     ) {
-        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
+        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
 
     /** Maps `extensionId|anilistMediaId -> exact extension show/manga URL` when tapped from Extension Browse. */
@@ -85,6 +90,15 @@ class ExtensionRepository @Inject constructor(
     /** Sandbox Mode is enabled automatically in the background for Mihon extensions. */
     private val _sandboxMode = MutableStateFlow(true)
     val sandboxMode: StateFlow<Boolean> = _sandboxMode.asStateFlow()
+
+    /** NSFW (18+) extensions visibility across Extension Settings and Extension Mode (hidden by default). */
+    private val _showNsfwExtensions = MutableStateFlow(prefs.getBoolean(KEY_SHOW_NSFW, false))
+    val showNsfwExtensions: StateFlow<Boolean> = _showNsfwExtensions.asStateFlow()
+
+    fun setShowNsfwExtensions(show: Boolean) {
+        _showNsfwExtensions.value = show
+        prefs.edit().putBoolean(KEY_SHOW_NSFW, show).apply()
+    }
 
     private val _downloadRootPath = MutableStateFlow(
         prefs.getString(KEY_DOWNLOAD_ROOT, null)?.takeIf { it.isNotBlank() }
@@ -149,8 +163,10 @@ class ExtensionRepository @Inject constructor(
 
     fun rememberShowUrl(extensionId: String, anilistMediaId: Int, url: String, matchedTitle: String? = null) {
         val key = "$extensionId|$anilistMediaId"
+        if (resolvedShowUrls.size > 400) resolvedShowUrls.clear()
         resolvedShowUrls[key] = url
         if (!matchedTitle.isNullOrBlank()) {
+            if (resolvedShowTitles.size > 400) resolvedShowTitles.clear()
             resolvedShowTitles[key] = matchedTitle
         }
     }
@@ -238,10 +254,12 @@ class ExtensionRepository @Inject constructor(
         saveExtensions(merged)
     }
 
-    fun getInstalledFor(type: ExtensionType): List<ExtensionItem> =
-        _extensions.value
-            .filter { it.type == type && it.status != ExtensionStatus.AVAILABLE }
+    fun getInstalledFor(type: ExtensionType): List<ExtensionItem> {
+        val allowNsfw = _showNsfwExtensions.value
+        return _extensions.value
+            .filter { it.type == type && it.status != ExtensionStatus.AVAILABLE && (allowNsfw || !it.isNsfw) }
             .sortedWith(compareByDescending<ExtensionItem> { it.recommended }.thenBy { it.name })
+    }
 
     suspend fun addAndSyncRepository(url: String, type: ExtensionType): Result<Int> {
         val cleanUrl = url.trim()
@@ -455,6 +473,7 @@ class ExtensionRepository @Inject constructor(
 
     fun rememberChapterSequence(sourceName: String, chapters: List<ExtensionMediaItem>) {
         if (sourceName.isNotBlank() && chapters.isNotEmpty()) {
+            if (recentChapterLists.size > 40) recentChapterLists.clear()
             recentChapterLists[sourceName] = chapters
         }
     }
@@ -482,6 +501,15 @@ class ExtensionRepository @Inject constructor(
 
     fun setRememberedServer(extensionId: String, mediaKey: String, serverName: String?) {
         val key = "remember_srv_${extensionId}_$mediaKey"
+        if (serverName.isNullOrBlank()) prefs.edit().remove(key).apply()
+        else prefs.edit().putString(key, serverName).apply()
+    }
+
+    fun getRememberedDownloadServer(extensionId: String, mediaKey: String): String? =
+        prefs.getString("remember_dl_srv_${extensionId}_$mediaKey", null)?.takeIf { it.isNotBlank() }
+
+    fun setRememberedDownloadServer(extensionId: String, mediaKey: String, serverName: String?) {
+        val key = "remember_dl_srv_${extensionId}_$mediaKey"
         if (serverName.isNullOrBlank()) prefs.edit().remove(key).apply()
         else prefs.edit().putString(key, serverName).apply()
     }
@@ -575,27 +603,44 @@ class ExtensionRepository @Inject constructor(
         }
     }
 
-    suspend fun loadPageBitmap(
+    /**
+     * Decodes a manga page into one or more bounded [Bitmap] tiles, slicing tall webtoon strips
+     * via [BitmapRegionDecoder] with RGB_565 so strips like 800x11400 render crisply without
+     * holding single ~35 MB bitmap allocations in Compose state.
+     */
+    suspend fun loadPageTiles(
         page: ExtensionPage,
-        chapterUrl: String = ""
-    ): Bitmap? = withContext(Dispatchers.IO) {
+        chapterUrl: String = "",
+        maxWidth: Int = 1440,
+        tileMaxHeight: Int = 2200,
+    ): List<Bitmap> = withContext(Dispatchers.IO) {
         val url = page.imageUrl
-        if (url.isBlank()) return@withContext null
+        if (url.isBlank()) return@withContext emptyList()
         if (url.startsWith("/") || url.startsWith("file://")) {
             val localFile = File(url.removePrefix("file://"))
             if (localFile.isFile) {
-                return@withContext BitmapFactory.decodeFile(localFile.absolutePath)
+                return@withContext decodeTiledFile(localFile, sha256("file|${localFile.absolutePath}"), maxWidth, tileMaxHeight)
             }
         }
-        val key = sha256("${page.extensionId}|$url")
-        memoryCache.get(key)?.let { return@withContext it }
-
-        val diskFile = File(pageCacheDir, "$key.img")
-        if (diskFile.exists()) {
-            BitmapFactory.decodeFile(diskFile.absolutePath)?.let { bmp ->
-                memoryCache.put(key, bmp)
-                return@withContext bmp
+        val baseKey = sha256("${page.extensionId}|$url")
+        val cachedZero = memoryCache.get("${baseKey}_t0")
+        if (cachedZero != null) {
+            val tiles = mutableListOf(cachedZero)
+            var idx = 1
+            while (true) {
+                val t = memoryCache.get("${baseKey}_t$idx") ?: break
+                tiles += t
+                idx++
             }
+            return@withContext tiles
+        }
+        memoryCache.get(baseKey)?.let { return@withContext listOf(it) }
+
+        val diskFile = File(pageCacheDir, "$baseKey.img")
+        if (diskFile.exists()) {
+            diskFile.setLastModified(System.currentTimeMillis())
+            val decoded = decodeTiledFile(diskFile, baseKey, maxWidth, tileMaxHeight)
+            if (decoded.isNotEmpty()) return@withContext decoded
         }
 
         val ext = page.extensionId.takeIf { it.isNotBlank() }?.let { id ->
@@ -619,14 +664,26 @@ class ExtensionRepository @Inject constructor(
         }.getOrNull()
 
         if (resolvedBytes != null && resolvedBytes.isNotEmpty()) {
-            runCatching { diskFile.writeBytes(resolvedBytes) }
-            BitmapFactory.decodeByteArray(resolvedBytes, 0, resolvedBytes.size)?.also { bmp ->
-                memoryCache.put(key, bmp)
+            runCatching {
+                diskFile.writeBytes(resolvedBytes)
+                prunePageCacheIfNeeded()
             }
-        } else {
-            null
+            if (diskFile.isFile) {
+                val decoded = decodeTiledFile(diskFile, baseKey, maxWidth, tileMaxHeight)
+                if (decoded.isNotEmpty()) return@withContext decoded
+            }
+            decodeSampledBytes(resolvedBytes, maxWidth, 3600)?.let { bmp ->
+                memoryCache.put(baseKey, bmp)
+                return@withContext listOf(bmp)
+            }
         }
+        emptyList()
     }
+
+    suspend fun loadPageBitmap(
+        page: ExtensionPage,
+        chapterUrl: String = ""
+    ): Bitmap? = loadPageTiles(page, chapterUrl, maxWidth = 1440, tileMaxHeight = 3600).firstOrNull()
 
     suspend fun loadPageBitmap(
         url: String,
@@ -635,6 +692,111 @@ class ExtensionRepository @Inject constructor(
     ): Bitmap? = loadPageBitmap(
         ExtensionPage(index = 0, imageUrl = url, referer = referer, userAgent = userAgent)
     )
+
+    private fun decodeTiledFile(
+        file: File,
+        cacheKey: String,
+        maxWidth: Int,
+        tileMaxHeight: Int,
+    ): List<Bitmap> {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        val w = bounds.outWidth
+        val h = bounds.outHeight
+        if (w <= 0 || h <= 0) return emptyList()
+
+        val sample = computeInSampleSize(w, maxWidth)
+        val scaledH = h / sample
+        if (scaledH <= tileMaxHeight) {
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                if (h > 2400) inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            val bmp = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return emptyList()
+            memoryCache.put(cacheKey, bmp)
+            return listOf(bmp)
+        }
+
+        // Tall webtoon strip: slice with BitmapRegionDecoder into crisp tiles
+        val tiles = mutableListOf<Bitmap>()
+        val decoder = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                BitmapRegionDecoder.newInstance(file.absolutePath)
+            } else {
+                @Suppress("DEPRECATION")
+                BitmapRegionDecoder.newInstance(file.absolutePath, false)
+            }
+        }.getOrNull()
+
+        if (decoder != null) {
+            try {
+                val srcSliceH = (tileMaxHeight * sample).coerceAtLeast(1024)
+                var top = 0
+                var idx = 0
+                val opts = BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = Bitmap.Config.RGB_565
+                }
+                while (top < h) {
+                    val bottom = (top + srcSliceH).coerceAtMost(h)
+                    val tile = decoder.decodeRegion(Rect(0, top, w, bottom), opts)
+                    if (tile != null) {
+                        memoryCache.put("${cacheKey}_t$idx", tile)
+                        tiles += tile
+                        idx++
+                    }
+                    top = bottom
+                }
+                if (tiles.isNotEmpty()) return tiles
+            } catch (_: Throwable) {
+                tiles.clear()
+            } finally {
+                runCatching { decoder.recycle() }
+            }
+        }
+
+        val fallbackSample = maxOf(sample, computeInSampleSize(h, 4096))
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = fallbackSample
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        val bmp = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return emptyList()
+        memoryCache.put(cacheKey, bmp)
+        return listOf(bmp)
+    }
+
+    private fun decodeSampledBytes(bytes: ByteArray, maxWidth: Int, maxHeight: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val sample = maxOf(
+            computeInSampleSize(bounds.outWidth, maxWidth),
+            computeInSampleSize(bounds.outHeight, maxHeight)
+        )
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            if (bounds.outHeight > 2400) inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    }
+
+    private fun computeInSampleSize(actual: Int, targetMax: Int): Int {
+        var sample = 1
+        while (actual / sample > targetMax) sample *= 2
+        return sample
+    }
+
+    private fun prunePageCacheIfNeeded(maxBytes: Long = 220L * 1024L * 1024L) {
+        val files = pageCacheDir.listFiles() ?: return
+        var total = files.sumOf { it.length() }
+        if (total <= maxBytes) return
+        files.sortBy { it.lastModified() }
+        for (f in files) {
+            if (total <= maxBytes * 3 / 4) break
+            val len = f.length()
+            if (f.delete()) total -= len
+        }
+    }
 
     fun buildDownloadKey(extensionId: String, mediaKey: String, isAnime: Boolean, itemUrl: String, number: Int): String =
         sha256("$extensionId|$mediaKey|$isAnime|$number|$itemUrl")
@@ -646,6 +808,8 @@ class ExtensionRepository @Inject constructor(
         item: ExtensionMediaItem,
         isAnime: Boolean,
         posterUrl: String? = null,
+        preferredLink: ExtensionStreamLink? = null,
+        preferredServerName: String? = null,
     ) {
         val key = buildDownloadKey(extension.id, mediaKey, isAnime, item.url, item.number)
         val current = _downloads.value[key]
@@ -673,7 +837,14 @@ class ExtensionRepository @Inject constructor(
         GopeedDownloadService.start(context)
         downloadScope.launch {
             if (isAnime) {
-                downloadAnimeEpisode(key, extension, item, mediaTitle)
+                downloadAnimeEpisode(
+                    key = key,
+                    extension = extension,
+                    item = item,
+                    mediaTitle = mediaTitle,
+                    preferredLink = preferredLink,
+                    preferredServerName = preferredServerName,
+                )
             } else {
                 downloadMangaChapter(key, extension, item, mediaTitle)
             }
@@ -804,64 +975,123 @@ class ExtensionRepository @Inject constructor(
         extension: ExtensionItem,
         item: ExtensionMediaItem,
         mediaTitle: String,
+        preferredLink: ExtensionStreamLink? = null,
+        preferredServerName: String? = null,
     ) {
         val entry = _downloads.value[key] ?: return
         updateDownload(entry.copy(status = ExtensionDownloadStatus.DOWNLOADING, error = null))
         val rootDir = effectiveDownloadRoot()
         val seriesSlug = GopeedDownloadEngine.sanitizePathSegment(mediaTitle)
         val targetDir = File(rootDir, "Anime/$seriesSlug").apply { mkdirs() }
-        val fileName = "Ep_${item.number}_${GopeedDownloadEngine.sanitizePathSegment(item.title, 36)}.mp4"
-        val targetFile = File(targetDir, fileName)
+        val baseFileName = "Ep_${item.number}_${GopeedDownloadEngine.sanitizePathSegment(item.title, 36)}"
+        var targetFile = File(targetDir, "$baseFileName.mp4")
         runCatching {
-            val links = loadStreamLinks(extension, item.url).getOrThrow()
-            val chosen = links.firstOrNull { !it.isHls && !it.url.contains(".m3u8", ignoreCase = true) }
+            val chosen = preferredLink ?: run {
+                val links = loadStreamLinks(extension, item.url).getOrThrow()
+                preferredServerName?.let { wanted ->
+                    links.firstOrNull { it.name.equals(wanted, ignoreCase = true) }
+                } ?: links.firstOrNull { !it.isHls && !it.url.contains(".m3u8", ignoreCase = true) }
                 ?: links.firstOrNull()
                 ?: error("No stream link available for ${item.title}")
-
-            val headers = buildMap {
-                put("User-Agent", chosen.userAgent)
-                if (chosen.referer.isNotBlank()) put("Referer", chosen.referer)
-                if (chosen.origin.isNotBlank()) put("Origin", chosen.origin)
             }
 
-            val taskId = gopeedEngine.createHttpTask(
-                url = chosen.url,
-                targetDir = targetDir,
-                fileName = fileName,
-                headers = headers,
-                downloadRoot = rootDir,
-                connections = 8,
-            )
-            updateDownload((_downloads.value[key] ?: entry).copy(gopeedTaskId = taskId))
+            val headers = LinkedHashMap<String, String>().apply {
+                chosen.headers.forEach { (k, v) -> if (v.isNotBlank()) put(k, v) }
+                if (chosen.userAgent.isNotBlank() && keys.none { it.equals("User-Agent", true) }) {
+                    put("User-Agent", chosen.userAgent)
+                }
+                if (chosen.referer.isNotBlank() && keys.none { it.equals("Referer", true) }) {
+                    put("Referer", chosen.referer)
+                }
+                if (chosen.origin.isNotBlank() && keys.none { it.equals("Origin", true) }) {
+                    put("Origin", chosen.origin)
+                }
+            }
 
-            val finalSnap = gopeedEngine.awaitTaskCompletion(taskId) { snap ->
-                val cur = _downloads.value[key] ?: return@awaitTaskCompletion
-                val progress = if (snap.totalBytes > 0L) {
-                    (snap.downloadedBytes.toFloat() / snap.totalBytes.toFloat()).coerceIn(0f, 0.99f)
-                } else cur.progress
+            val probe = AnimeStreamProbe.probeUrl(
+                client = httpClient,
+                url = chosen.url,
+                headers = okhttp3.Headers.Builder().apply {
+                    headers.forEach { (k, v) -> runCatching { add(k, v) } }
+                }.build(),
+                hintKind = chosen.streamKind,
+            )
+
+            if (probe.kind == StreamKind.HLS || chosen.isHls || chosen.url.contains(".m3u8", ignoreCase = true)) {
+                targetFile = File(targetDir, "$baseFileName.ts")
+                val downloadedTotal = downloadHlsSegmentsToFile(
+                    playlistUrl = chosen.url,
+                    headers = headers,
+                    outFile = targetFile,
+                    isCancelledOrPaused = {
+                        while (_downloads.value[key]?.status == ExtensionDownloadStatus.PAUSED) {
+                            kotlinx.coroutines.delay(500L)
+                        }
+                        !_downloads.value.containsKey(key)
+                    },
+                    onProgress = { progress, bytesDone, speed ->
+                        val cur = _downloads.value[key] ?: return@downloadHlsSegmentsToFile
+                        updateDownload(
+                            cur.copy(
+                                status = ExtensionDownloadStatus.DOWNLOADING,
+                                progress = progress,
+                                downloadedBytes = bytesDone,
+                                speedBytesPerSec = speed,
+                            )
+                        )
+                    },
+                )
                 updateDownload(
-                    cur.copy(
-                        status = if (snap.status == "pause") ExtensionDownloadStatus.PAUSED else ExtensionDownloadStatus.DOWNLOADING,
-                        progress = progress,
-                        downloadedBytes = snap.downloadedBytes,
-                        totalBytes = snap.totalBytes,
-                        speedBytesPerSec = snap.speedBytesPerSec,
+                    (_downloads.value[key] ?: entry).copy(
+                        localPath = targetFile.absolutePath,
+                        progress = 1f,
+                        downloadedBytes = downloadedTotal,
+                        totalBytes = downloadedTotal,
+                        speedBytesPerSec = 0L,
+                        status = ExtensionDownloadStatus.COMPLETED,
+                        error = null,
+                    )
+                )
+            } else {
+                val taskId = gopeedEngine.createHttpTask(
+                    url = chosen.url,
+                    targetDir = targetDir,
+                    fileName = "$baseFileName.mp4",
+                    headers = headers,
+                    downloadRoot = rootDir,
+                    connections = 8,
+                )
+                updateDownload((_downloads.value[key] ?: entry).copy(gopeedTaskId = taskId))
+
+                val finalSnap = gopeedEngine.awaitTaskCompletion(taskId) { snap ->
+                    val cur = _downloads.value[key] ?: return@awaitTaskCompletion
+                    val progress = if (snap.totalBytes > 0L) {
+                        (snap.downloadedBytes.toFloat() / snap.totalBytes.toFloat()).coerceIn(0f, 0.99f)
+                    } else cur.progress
+                    updateDownload(
+                        cur.copy(
+                            status = if (snap.status == "pause") ExtensionDownloadStatus.PAUSED else ExtensionDownloadStatus.DOWNLOADING,
+                            progress = progress,
+                            downloadedBytes = snap.downloadedBytes,
+                            totalBytes = snap.totalBytes,
+                            speedBytesPerSec = snap.speedBytesPerSec,
+                        )
+                    )
+                }
+                val finalPath = finalSnap.outputFilePath?.takeIf { File(it).exists() }
+                    ?: targetFile.absolutePath
+                updateDownload(
+                    (_downloads.value[key] ?: entry).copy(
+                        localPath = finalPath,
+                        progress = 1f,
+                        downloadedBytes = finalSnap.totalBytes.coerceAtLeast(finalSnap.downloadedBytes),
+                        totalBytes = finalSnap.totalBytes.coerceAtLeast(finalSnap.downloadedBytes),
+                        speedBytesPerSec = 0L,
+                        status = ExtensionDownloadStatus.COMPLETED,
+                        error = null,
                     )
                 )
             }
-            val finalPath = finalSnap.outputFilePath?.takeIf { File(it).exists() }
-                ?: targetFile.absolutePath
-            updateDownload(
-                (_downloads.value[key] ?: entry).copy(
-                    localPath = finalPath,
-                    progress = 1f,
-                    downloadedBytes = finalSnap.totalBytes.coerceAtLeast(finalSnap.downloadedBytes),
-                    totalBytes = finalSnap.totalBytes.coerceAtLeast(finalSnap.downloadedBytes),
-                    speedBytesPerSec = 0L,
-                    status = ExtensionDownloadStatus.COMPLETED,
-                    error = null
-                )
-            )
         }.onFailure { err ->
             targetFile.delete()
             if (_downloads.value.containsKey(key)) {
@@ -874,6 +1104,86 @@ class ExtensionRepository @Inject constructor(
                 )
             }
         }
+    }
+
+    private suspend fun downloadHlsSegmentsToFile(
+        playlistUrl: String,
+        headers: Map<String, String>,
+        outFile: File,
+        isCancelledOrPaused: suspend () -> Boolean,
+        onProgress: (Float, Long, Long) -> Unit,
+    ): Long {
+        fun fetchText(url: String): String {
+            val req = Request.Builder().url(url).apply {
+                headers.forEach { (k, v) -> if (v.isNotBlank()) header(k, v) }
+            }.build()
+            return httpClient.newCall(req).execute().use { resp ->
+                check(resp.isSuccessful) { "HTTP ${resp.code} reading HLS playlist" }
+                resp.body.string()
+            }
+        }
+
+        fun resolveRelative(base: String, ref: String): String = when {
+            ref.startsWith("http://") || ref.startsWith("https://") -> ref
+            ref.startsWith("//") -> "https:$ref"
+            ref.startsWith("/") -> {
+                val schemeHost = base.substringBefore("://") + "://" +
+                    base.substringAfter("://").substringBefore('/')
+                schemeHost + ref
+            }
+            else -> base.substringBefore('?').substringBeforeLast('/') + "/" + ref
+        }
+
+        var mediaUrl = playlistUrl
+        var manifest = fetchText(mediaUrl)
+        if (manifest.contains("#EXT-X-STREAM-INF")) {
+            val lines = manifest.lines()
+            var bestBw = -1L
+            var bestUri: String? = null
+            for (i in lines.indices) {
+                val l = lines[i]
+                if (l.startsWith("#EXT-X-STREAM-INF")) {
+                    val bw = Regex("""BANDWIDTH=(\d+)""").find(l)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+                    val nextLine = lines.drop(i + 1).firstOrNull { it.isNotBlank() && !it.startsWith("#") }
+                    if (!nextLine.isNullOrBlank() && bw >= bestBw) {
+                        bestBw = bw
+                        bestUri = resolveRelative(mediaUrl, nextLine.trim())
+                    }
+                }
+            }
+            if (!bestUri.isNullOrBlank()) {
+                mediaUrl = bestUri
+                manifest = fetchText(mediaUrl)
+            }
+        }
+
+        val segmentUrls = manifest.lines()
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !it.startsWith("#") }
+            .map { resolveRelative(mediaUrl, it) }
+        check(segmentUrls.isNotEmpty()) { "HLS playlist has no downloadable segments" }
+
+        outFile.parentFile?.mkdirs()
+        var written = 0L
+        outFile.outputStream().buffered().use { output ->
+            segmentUrls.forEachIndexed { idx, segUrl ->
+                if (isCancelledOrPaused()) error("Download cancelled")
+                val startNs = System.nanoTime()
+                val req = Request.Builder().url(segUrl).apply {
+                    headers.forEach { (k, v) -> if (v.isNotBlank()) header(k, v) }
+                }.build()
+                httpClient.newCall(req).execute().use { resp ->
+                    check(resp.isSuccessful) { "HTTP ${resp.code} on HLS segment ${idx + 1}" }
+                    val bytes = resp.body.bytes()
+                    output.write(bytes)
+                    written += bytes.size
+                    val elapsedSec = ((System.nanoTime() - startNs) / 1_000_000_000.0).coerceAtLeast(0.05)
+                    val speed = (bytes.size / elapsedSec).toLong()
+                    onProgress(((idx + 1).toFloat() / segmentUrls.size.toFloat()).coerceIn(0f, 0.99f), written, speed)
+                }
+            }
+        }
+        return written
     }
 
     fun pauseDownload(key: String) {
@@ -979,6 +1289,21 @@ class ExtensionRepository @Inject constructor(
         if (!downloadsIndexFile.isFile) return emptyMap()
         return runCatching {
             val list = json.decodeFromString<List<ExtensionDownloadEntry>>(downloadsIndexFile.readText())
+                .map { entry ->
+                    when (entry.status) {
+                        ExtensionDownloadStatus.DOWNLOADING, ExtensionDownloadStatus.QUEUED ->
+                            if (!entry.gopeedTaskId.isNullOrBlank()) {
+                                entry.copy(status = ExtensionDownloadStatus.PAUSED, speedBytesPerSec = 0L)
+                            } else {
+                                entry.copy(
+                                    status = ExtensionDownloadStatus.FAILED,
+                                    speedBytesPerSec = 0L,
+                                    error = "Interrupted when app closed"
+                                )
+                            }
+                        else -> entry
+                    }
+                }
             list.associateBy { it.key }
         }.getOrDefault(emptyMap())
     }
@@ -1017,7 +1342,8 @@ class ExtensionRepository @Inject constructor(
                 }
                 else -> byId[item.id] = current.copy(
                     downloadUrl = item.downloadUrl,
-                    iconUrl = item.iconUrl ?: current.iconUrl
+                    iconUrl = item.iconUrl ?: current.iconUrl,
+                    isNsfw = item.isNsfw || current.isNsfw,
                 )
             }
         }
@@ -1108,5 +1434,6 @@ class ExtensionRepository @Inject constructor(
         const val KEY_READER_SETTINGS = "reader_settings_json"
         const val KEY_DOWNLOAD_ROOT = "download_root_path"
         const val KEY_DOWNLOAD_FOLDER_CONFIGURED = "download_folder_configured"
+        const val KEY_SHOW_NSFW = "show_nsfw_extensions"
     }
 }

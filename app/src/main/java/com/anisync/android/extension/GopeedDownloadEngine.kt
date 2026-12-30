@@ -10,27 +10,24 @@ import com.gopeed.libgopeed.InvokeResultListener
 import com.gopeed.libgopeed.Libgopeed
 import com.gopeed.libgopeed.TaskEventListener
 import kotlinx.coroutines.CancellableContinuation
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
@@ -57,7 +54,32 @@ class GopeedDownloadEngine(
 ) {
     private val started = AtomicBoolean(false)
     private val reqCounter = AtomicLong(1L)
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /**
+     * Single shared listener instances registered with Go Mobile (`go.Seq.tracker`).
+     * Reusing one listener with [pendingInvokes] prevents per-call anonymous listener leaks in
+     * `go.Seq.RefTracker.javaRefs` that previously retained suspended coroutines across polls.
+     */
+    private val pendingInvokes = ConcurrentHashMap<Long, CancellableContinuation<String>>()
+    private val sharedInvokeListener = object : InvokeResultListener {
+        override fun onResult(requestID: Long, success: Boolean, payload: String?) {
+            val cont = pendingInvokes.remove(requestID) ?: return
+            if (!cont.isActive) return
+            if (success) {
+                cont.resume(payload.orEmpty())
+            } else {
+                cont.resumeWithException(IllegalStateException(payload ?: "Gopeed invoke failed"))
+            }
+        }
+    }
+    private val sharedTaskEventListener = object : TaskEventListener {
+        override fun onTaskEvent(payload: String?) {
+            if (payload.isNullOrBlank()) return
+            parseTaskEvent(payload)?.let { snap ->
+                _taskEvents.tryEmit(snap)
+            }
+        }
+    }
 
     private val _taskEvents = MutableSharedFlow<GopeedTaskSnapshot>(extraBufferCapacity = 64)
     val taskEvents: SharedFlow<GopeedTaskSnapshot> = _taskEvents.asSharedFlow()
@@ -101,17 +123,7 @@ class GopeedDownloadEngine(
         started.set(true)
 
         val mask = Libgopeed.liveActivityTaskEventMask()
-        Libgopeed.subscribeTaskEvents(
-            mask,
-            object : TaskEventListener {
-                override fun onTaskEvent(payload: String?) {
-                    if (payload.isNullOrBlank()) return
-                    parseTaskEvent(payload)?.let { snap ->
-                        _taskEvents.tryEmit(snap)
-                    }
-                }
-            }
-        )
+        Libgopeed.subscribeTaskEvents(mask, sharedTaskEventListener)
     }
 
     suspend fun createHttpTask(
@@ -175,17 +187,22 @@ class GopeedDownloadEngine(
         taskId: String,
         onProgress: suspend (GopeedTaskSnapshot) -> Unit,
     ): GopeedTaskSnapshot = withContext(Dispatchers.IO) {
+        var latest = getTask(taskId)
+        onProgress(latest)
         while (true) {
-            val snap = getTask(taskId)
-            onProgress(snap)
-            when (snap.status) {
-                "done" -> return@withContext snap
-                "error" -> error(snap.errorMessage ?: "Download failed")
-                "pause" -> {
-                    // Stay suspended cleanly until resumed or deleted
-                    delay(600L)
-                }
-                else -> delay(350L)
+            when (latest.status) {
+                "done" -> return@withContext latest
+                "error" -> error(latest.errorMessage ?: "Download failed")
+            }
+            val eventSnap = withTimeoutOrNull(if (latest.status == "pause") 5_000L else 1_200L) {
+                _taskEvents.firstOrNull { it.id == taskId }
+            }
+            val next = eventSnap ?: runCatching { getTask(taskId) }.getOrNull()
+            if (next != null) {
+                latest = next
+                onProgress(latest)
+            } else if (latest.status == "pause") {
+                delay(1_500L)
             }
         }
         @Suppress("UNREACHABLE_CODE")
@@ -227,22 +244,15 @@ class GopeedDownloadEngine(
     private suspend fun invoke(method: String, path: String, query: String, body: String): String =
         suspendCancellableCoroutine { cont: CancellableContinuation<String> ->
             val reqId = reqCounter.getAndIncrement()
+            pendingInvokes[reqId] = cont
+            cont.invokeOnCancellation { pendingInvokes.remove(reqId) }
             Libgopeed.invokeAsync(
                 method,
                 path,
                 query,
                 body,
                 reqId,
-                object : InvokeResultListener {
-                    override fun onResult(requestID: Long, success: Boolean, payload: String?) {
-                        if (!cont.isActive) return
-                        if (success) {
-                            cont.resume(payload.orEmpty())
-                        } else {
-                            cont.resumeWithException(IllegalStateException(payload ?: "Gopeed invoke failed"))
-                        }
-                    }
-                }
+                sharedInvokeListener
             )
         }
 

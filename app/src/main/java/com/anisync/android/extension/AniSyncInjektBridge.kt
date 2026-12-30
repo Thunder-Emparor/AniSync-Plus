@@ -65,7 +65,7 @@ object AniSyncInjektBridge {
     @Volatile
     private var initialized = false
 
-    private val androidCookieJar by lazy { AndroidCookieJar() }
+    val sharedCookieJar: AndroidCookieJar by lazy { AndroidCookieJar() }
 
     @Synchronized
     fun ensureInitialized(context: Context, baseClient: OkHttpClient) {
@@ -75,7 +75,7 @@ object AniSyncInjektBridge {
         val networkHelper = AniSyncNetworkHelper(
             context = appContext,
             baseClient = baseClient,
-            androidCookieJar = androidCookieJar,
+            androidCookieJar = sharedCookieJar,
         )
         val json = Json {
             ignoreUnknownKeys = true
@@ -100,7 +100,7 @@ object AniSyncInjektBridge {
                 addSingletonFactory<NetworkHelper> { networkHelper }
                 addSingletonFactory<OkHttpClient> { networkHelper.client }
                 addSingletonFactory<CookieJar> { networkHelper.client.cookieJar }
-                addSingletonFactory<AndroidCookieJar> { androidCookieJar }
+                addSingletonFactory<AndroidCookieJar> { sharedCookieJar }
                 addSingletonFactory<SharedPreferences> { sharedPreferences }
                 addSingletonFactory<PreferenceStore> { preferenceStore }
                 addSingletonFactory<Json> { json }

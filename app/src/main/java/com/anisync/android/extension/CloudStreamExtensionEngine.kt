@@ -21,6 +21,7 @@ import com.lagradost.cloudstream3.MovieLoadResponse
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.TvSeriesLoadResponse
+import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.USER_AGENT
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.fixUrl
@@ -28,6 +29,7 @@ import com.lagradost.cloudstream3.plugins.BasePlugin
 import com.lagradost.cloudstream3.plugins.Plugin
 import com.lagradost.cloudstream3.ui.settings.Globals
 import com.lagradost.cloudstream3.utils.ExtractorLink
+import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.extractorApis
 import dalvik.system.DexClassLoader
 import kotlinx.coroutines.CompletableDeferred
@@ -169,6 +171,15 @@ class CloudStreamExtensionEngine(
                         val iconUrl = obj["iconUrl"]?.jsonPrimitive?.content?.replace("%size%", "128")
                         val statusCode = obj["status"]?.jsonPrimitive?.content?.toIntOrNull() ?: 1
                         if (statusCode == 0) return@forEach
+                        val tvTypes = obj["tvTypes"]?.jsonArray?.mapNotNull {
+                            it.jsonPrimitive.content
+                        }.orEmpty()
+                        val desc = obj["description"]?.jsonPrimitive?.content.orEmpty()
+                        val isNsfw = tvTypes.any { it.equals("NSFW", ignoreCase = true) } ||
+                            name.contains("18+", ignoreCase = true) ||
+                            name.contains("NSFW", ignoreCase = true) ||
+                            desc.contains("NSFW", ignoreCase = true) ||
+                            normalized.contains("nsfw", ignoreCase = true)
                         val localFile = File(pluginDir, "${safeFileName(internal)}.cs3")
                         discovered += ExtensionItem(
                             id = "cs_$internal",
@@ -185,7 +196,8 @@ class CloudStreamExtensionEngine(
                             downloadUrl = dlUrl,
                             iconUrl = iconUrl,
                             repoUrl = normalized,
-                            localPath = if (localFile.exists()) localFile.absolutePath else ""
+                            localPath = if (localFile.exists()) localFile.absolutePath else "",
+                            isNsfw = isNsfw,
                         )
                     }
                 }
@@ -328,6 +340,10 @@ class CloudStreamExtensionEngine(
         loadProviders(item).firstOrNull()?.mainUrl
     }.getOrNull()
 
+    fun isPluginNsfw(item: ExtensionItem): Boolean = runCatching {
+        loadProviders(item).any { TvType.NSFW in it.supportedTypes }
+    }.getOrDefault(item.isNsfw)
+
     suspend fun getCatalog(
         item: ExtensionItem,
         filterMode: ExtensionFilterMode,
@@ -438,7 +454,12 @@ class CloudStreamExtensionEngine(
     ): Result<List<ExtensionStreamLink>> = withContext(Dispatchers.IO) {
         runCatching {
             val api = loadProviders(item).first()
-            val links = LinkedHashMap<String, ExtensionStreamLink>()
+            val playableTypes = setOf(
+                ExtractorLinkType.VIDEO,
+                ExtractorLinkType.M3U8,
+                ExtractorLinkType.DASH,
+            )
+            val links = LinkedHashMap<String, ExtractorLink>()
             val subtitles = mutableListOf<SubtitleFile>()
             val ready = CompletableDeferred<Unit>()
             val done = CompletableDeferred<Throwable?>()
@@ -452,19 +473,13 @@ class CloudStreamExtensionEngine(
                             if (sub.url.isNotBlank()) synchronized(subtitles) { subtitles += sub }
                         },
                         callback = { link: ExtractorLink ->
-                            if (link.url.isNotBlank() && link.url != "null") {
-                                synchronized(links) {
-                                    links.putIfAbsent(
-                                        link.url,
-                                        ExtensionStreamLink(
-                                            url = link.url,
-                                            name = link.name,
-                                            quality = "${link.quality}p",
-                                            referer = link.referer,
-                                            subtitleUrl = subtitles.firstOrNull()?.url
-                                        )
-                                    )
-                                }
+                            val cleanUrl = link.url.trim()
+                            if (link.type in playableTypes &&
+                                cleanUrl.isNotBlank() &&
+                                cleanUrl != "null" &&
+                                !cleanUrl.substringBefore('?').endsWith(".css", ignoreCase = true)
+                            ) {
+                                synchronized(links) { links.putIfAbsent(cleanUrl, link) }
                                 ready.complete(Unit)
                             }
                         }
@@ -477,34 +492,124 @@ class CloudStreamExtensionEngine(
                 }
             }
 
-            withTimeoutOrNull(25_000L) {
-                ready.await()
-                withTimeoutOrNull(2_000L) { done.await() }
+            try {
+                withTimeoutOrNull(60_000L) {
+                    ready.await()
+                    withTimeoutOrNull(2_500L) { done.await() }
+                }
+            } finally {
+                worker.cancel()
             }
-            worker.cancel()
 
-            val firstSub = subtitles.firstOrNull()?.url
-            val mappedSubs = subtitles.map {
-                ExtensionSubtitleTrack(
-                    url = it.url,
-                    label = it.lang.ifBlank { "Subtitle" },
-                    language = it.lang
-                )
+            val mappedSubs = synchronized(subtitles) {
+                subtitles.distinctBy { it.url }.map {
+                    ExtensionSubtitleTrack(
+                        url = it.url,
+                        label = it.lang.ifBlank { "Subtitle" },
+                        language = it.lang
+                    )
+                }
             }
+            val firstSub = mappedSubs.firstOrNull()?.url
             val subCount = mappedSubs.size
-            val finalLinks = links.values.map {
-                it.copy(
-                    subtitleUrl = it.subtitleUrl ?: firstSub,
-                    subtitles = mappedSubs,
-                    subtitleCount = subCount
+            val playableLinks = synchronized(links) { links.values.toList() }
+
+            val finalLinks = if (playableLinks.isEmpty() && episodeDataUrl.isDirectMediaUrl()) {
+                val lower = episodeDataUrl.substringBefore('?').lowercase()
+                val directKind = when {
+                    lower.endsWith(".m3u8") -> StreamMediaKind.HLS
+                    lower.endsWith(".mpd") -> StreamMediaKind.DASH
+                    else -> StreamMediaKind.PROGRESSIVE
+                }
+                listOf(
+                    ExtensionStreamLink(
+                        url = episodeDataUrl,
+                        name = api.name,
+                        quality = "Auto",
+                        headers = mapOf("User-Agent" to USER_AGENT),
+                        subtitleUrl = firstSub,
+                        subtitles = mappedSubs,
+                        subtitleCount = subCount,
+                        streamKind = directKind,
+                    )
                 )
+            } else {
+                playableLinks.map { link ->
+                    val allHeaders = LinkedHashMap<String, String>()
+                    runCatching {
+                        link.getAllHeaders().forEach { (k, v) ->
+                            if (v.isNotBlank()) allHeaders[k] = v
+                        }
+                    }
+                    val referer = allHeaders.entries.firstOrNull {
+                        it.key.equals("Referer", ignoreCase = true)
+                    }?.value ?: link.referer
+                    val origin = allHeaders.entries.firstOrNull {
+                        it.key.equals("Origin", ignoreCase = true)
+                    }?.value.orEmpty()
+                    val userAgent = allHeaders.entries.firstOrNull {
+                        it.key.equals("User-Agent", ignoreCase = true)
+                    }?.value ?: USER_AGENT
+                    if (!allHeaders.keys.any { it.equals("User-Agent", ignoreCase = true) }) {
+                        allHeaders["User-Agent"] = userAgent
+                    }
+                    val kind = when (link.type) {
+                        ExtractorLinkType.M3U8 -> StreamMediaKind.HLS
+                        ExtractorLinkType.DASH -> StreamMediaKind.DASH
+                        ExtractorLinkType.VIDEO -> {
+                            val lowerUrl = link.url.substringBefore('?').lowercase()
+                            when {
+                                lowerUrl.endsWith(".m3u8") -> StreamMediaKind.HLS
+                                lowerUrl.endsWith(".mpd") -> StreamMediaKind.DASH
+                                else -> StreamMediaKind.PROGRESSIVE
+                            }
+                        }
+                        else -> StreamMediaKind.AUTO
+                    }
+                    val audioList = runCatching {
+                        link.audioTracks.mapIndexed { idx, af ->
+                            ExtensionAudioTrack(
+                                url = af.url,
+                                label = "Audio ${idx + 1}",
+                                headers = af.headers,
+                            )
+                        }
+                    }.getOrDefault(emptyList())
+
+                    val qLabel = if (link.quality > 0) "${link.quality}p" else "Auto"
+                    ExtensionStreamLink(
+                        url = link.url,
+                        name = link.name.ifBlank { api.name },
+                        quality = qLabel,
+                        referer = referer,
+                        origin = origin,
+                        userAgent = userAgent,
+                        headers = allHeaders,
+                        subtitleUrl = firstSub,
+                        subtitles = mappedSubs,
+                        audioTracks = audioList,
+                        subtitleCount = subCount,
+                        streamKind = kind,
+                    )
+                }
             }
+
             if (finalLinks.isEmpty()) {
                 if (done.isCompleted) done.await()?.let { throw it }
                 error("${api.name}: no playable streams extracted")
             }
             finalLinks
         }
+    }
+
+    private fun String.isDirectMediaUrl(): Boolean {
+        if (!startsWith("http://") && !startsWith("https://")) return false
+        val lower = substringBefore('?').lowercase()
+        return lower.endsWith(".m3u8") ||
+            lower.endsWith(".mp4") ||
+            lower.endsWith(".mkv") ||
+            lower.endsWith(".webm") ||
+            lower.endsWith(".mpd")
     }
 
     private fun List<SearchResponse>.mapToCards(sourceName: String, extId: String): List<ExtensionCatalogCard> =

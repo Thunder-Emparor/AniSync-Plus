@@ -124,11 +124,25 @@ data class ExtensionDownloadEntry(
     val speedBytesPerSec: Long = 0L,
 )
 
+enum class StreamMediaKind {
+    AUTO,
+    HLS,
+    DASH,
+    PROGRESSIVE
+}
+
 @androidx.compose.runtime.Immutable
 data class ExtensionSubtitleTrack(
     val url: String,
     val label: String,
     val language: String = ""
+)
+
+@androidx.compose.runtime.Immutable
+data class ExtensionAudioTrack(
+    val url: String,
+    val label: String = "Audio",
+    val headers: Map<String, String> = emptyMap(),
 )
 
 data class ExtensionStreamLink(
@@ -138,10 +152,13 @@ data class ExtensionStreamLink(
     val referer: String = "",
     val origin: String = "",
     val userAgent: String = ExtensionMediaItem.DEFAULT_USER_AGENT,
+    val headers: Map<String, String> = emptyMap(),
     val subtitleUrl: String? = null,
     val subtitles: List<ExtensionSubtitleTrack> = emptyList(),
+    val audioTracks: List<ExtensionAudioTrack> = emptyList(),
     val subtitleCount: Int = 0,
-    val isHls: Boolean = url.contains(".m3u8", ignoreCase = true)
+    val streamKind: StreamMediaKind = StreamMediaKind.AUTO,
+    val isHls: Boolean = streamKind == StreamMediaKind.HLS || url.contains(".m3u8", ignoreCase = true)
 )
 
 enum class PlayerOrientationMode(val label: String) {

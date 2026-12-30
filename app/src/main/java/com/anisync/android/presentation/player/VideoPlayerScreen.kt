@@ -103,28 +103,45 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import androidx.media3.ui.compose.PlayerSurface
 import androidx.media3.ui.compose.SURFACE_TYPE_SURFACE_VIEW
+import com.anisync.android.extension.AnimeStreamProbe
+import com.anisync.android.extension.AnimeStreamProxy
 import com.anisync.android.extension.ExtensionMediaItem
 import com.anisync.android.extension.ExtensionStreamLink
 import com.anisync.android.extension.ExtensionSubtitleTrack
 import com.anisync.android.extension.PlayerOrientationMode
 import com.anisync.android.extension.PlayerResizeMode
+import com.anisync.android.extension.StreamKind
+import com.anisync.android.extension.StreamMediaKind
 import com.anisync.android.presentation.components.player.AnymeXExpressiveSlider
 import com.anisync.android.presentation.components.player.AnymeXFlowerBadge
 import com.anisync.android.presentation.extensions.ExtensionSettingsViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import okhttp3.Headers
 
 /**
  * Built-in Video Player: Jetpack Media3 (ExoPlayer) + OkHttpDataSource with AnymeX Single-Dock HUD
@@ -221,52 +238,8 @@ fun VideoPlayerScreen(
         }
     }
 
-    val exoPlayer = remember(activeStreamUrl, activeReferer, activeOrigin, activeUserAgent, sharedHttpClient) {
-        val headers = buildMap<String, String> {
-            if (activeReferer.isNotBlank()) put("Referer", activeReferer)
-            if (activeOrigin.isNotBlank()) put("Origin", activeOrigin)
-            if (activeUserAgent.isNotBlank()) put("User-Agent", activeUserAgent)
-        }
-        val okHttpFactory = OkHttpDataSource.Factory(sharedHttpClient).apply {
-            if (headers.isNotEmpty()) setDefaultRequestProperties(headers)
-        }
-        val mediaItemBuilder = MediaItem.Builder().setUri(activeStreamUrl)
-        if (activeSubtitles.isNotEmpty()) {
-            val configs = activeSubtitles.mapIndexed { idx, sub ->
-                MediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.url))
-                    .setMimeType(inferSubtitleMime(sub.url))
-                    .setLanguage(sub.language.ifBlank { "en" })
-                    .setLabel(sub.label)
-                    .apply { if (idx == 0) setSelectionFlags(C.SELECTION_FLAG_DEFAULT) }
-                    .build()
-            }
-            mediaItemBuilder.setSubtitleConfigurations(configs)
-        }
-        ExoPlayer.Builder(context)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(okHttpFactory))
-            .build()
-            .apply {
-                setMediaItem(mediaItemBuilder.build())
-                if (pendingSeekMs > 0L) seekTo(pendingSeekMs)
-                playbackParameters = PlaybackParameters(playerConfig.playbackSpeed)
-                prepare()
-                playWhenReady = !playerConfig.useExternalPlayer
-            }
-    }
-
-    LaunchedEffect(activeStreamUrl, playerConfig.useExternalPlayer) {
-        if (playerConfig.useExternalPlayer) {
-            exoPlayer.pause()
-            openInExternalPlayer()
-        }
-    }
-
-    LaunchedEffect(playerConfig.playbackSpeed, exoPlayer) {
-        exoPlayer.playbackParameters = PlaybackParameters(playerConfig.playbackSpeed)
-    }
-
     var isPlaying by remember { mutableStateOf(!playerConfig.useExternalPlayer) }
-    var isBuffering by remember { mutableStateOf(false) }
+    var isBuffering by remember { mutableStateOf(true) }
     var controlsVisible by remember { mutableStateOf(true) }
     var isLocked by remember { mutableStateOf(false) }
     var showSettingsDrawer by remember { mutableStateOf(false) }
@@ -286,6 +259,183 @@ fun VideoPlayerScreen(
     var gestureHint by remember { mutableStateOf<String?>(null) }
     var autoSynced by remember(activeEpisodeNumber) { mutableStateOf(false) }
     var isSwitchingEpisode by remember { mutableStateOf(false) }
+
+    // CloudStream playback state: proxy fallback, format fallback, server failover, and actionable errors
+    var useProxy by remember(activeStreamUrl) { mutableStateOf(false) }
+    var forcedKind by remember(activeStreamUrl) { mutableStateOf<StreamKind?>(null) }
+    val triedKinds = remember(activeStreamUrl) { mutableSetOf<StreamKind>() }
+    val failedUrls = remember(activeEpisodeNumber) { mutableSetOf<String>() }
+    var activeStreamKind by remember(activeStreamUrl) { mutableStateOf(StreamKind.PROGRESSIVE) }
+    var playerErrorText by remember(activeStreamUrl) { mutableStateOf<String?>(null) }
+    var loadNonce by remember(activeStreamUrl) { mutableIntStateOf(0) }
+
+    val exoPlayer = remember(context) {
+        val renderers = DefaultRenderersFactory(context)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+            .setEnableDecoderFallback(true)
+        val trackSelector = DefaultTrackSelector(context).apply {
+            setParameters(
+                buildUponParameters()
+                    .setAllowAudioMixedMimeTypeAdaptiveness(true)
+                    .setConstrainAudioChannelCountToDeviceCapabilities(true)
+            )
+        }
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(15_000, 50_000, 2_500, 5_000)
+            .setBackBuffer(10_000, true)
+            .build()
+        ExoPlayer.Builder(context, renderers)
+            .setTrackSelector(trackSelector)
+            .setLoadControl(loadControl)
+            .build()
+    }
+
+    val tryNextServerOnFailure: () -> Boolean = {
+        failedUrls += activeStreamUrl
+        val next = session.links.firstOrNull { it.url !in failedUrls }
+        if (next != null) {
+            pendingSeekMs = 0L
+            activeStreamUrl = next.url
+            activeReferer = next.referer
+            activeOrigin = next.origin
+            activeUserAgent = next.userAgent
+            gestureHint = "Trying ${next.name}…"
+            true
+        } else {
+            false
+        }
+    }
+
+    // CloudStream Media Engine preparation: full ExtractorLink headers, 4KB StreamProbe,
+    // MergingMediaSource audio tracks, external subtitles, and AnimeStreamProxy support.
+    LaunchedEffect(activeStreamUrl, activeReferer, activeOrigin, activeUserAgent, useProxy, forcedKind, loadNonce, playerConfig.useExternalPlayer) {
+        if (playerConfig.useExternalPlayer) {
+            exoPlayer.pause()
+            openInExternalPlayer()
+            return@LaunchedEffect
+        }
+        isBuffering = true
+        playerErrorText = null
+
+        val mergedHeaders = LinkedHashMap<String, String>().apply {
+            activeLink?.headers?.forEach { (k, v) -> if (v.isNotBlank()) put(k, v) }
+            if (activeReferer.isNotBlank() && keys.none { it.equals("Referer", true) }) {
+                put("Referer", activeReferer)
+            }
+            if (activeOrigin.isNotBlank() && keys.none { it.equals("Origin", true) }) {
+                put("Origin", activeOrigin)
+            }
+            val ua = activeUserAgent.ifBlank { ExtensionMediaItem.DEFAULT_USER_AGENT }
+            if (keys.none { it.equals("User-Agent", true) }) {
+                put("User-Agent", ua)
+            }
+        }
+        val okHeaders = Headers.Builder().apply {
+            mergedHeaders.forEach { (k, v) -> runCatching { add(k, v) } }
+        }.build()
+
+        val probe = if (forcedKind != null) {
+            com.anisync.android.extension.StreamProbe(forcedKind!!)
+        } else {
+            AnimeStreamProbe.probeUrl(
+                client = sharedHttpClient,
+                url = activeStreamUrl,
+                headers = okHeaders,
+                hintKind = activeLink?.streamKind ?: StreamMediaKind.AUTO,
+            )
+        }
+
+        if (probe.kind == StreamKind.ERROR && forcedKind == null && !useProxy) {
+            if (tryNextServerOnFailure()) return@LaunchedEffect
+            isBuffering = false
+            playerErrorText = (probe.note ?: "Stream could not be loaded.") +
+                (probe.detail?.let { "\n($it)" }.orEmpty())
+            return@LaunchedEffect
+        }
+
+        val effectiveKind = probe.kind.takeUnless { it == StreamKind.ERROR }
+            ?: when (activeLink?.streamKind) {
+                StreamMediaKind.HLS -> StreamKind.HLS
+                StreamMediaKind.DASH -> StreamKind.DASH
+                else -> StreamKind.PROGRESSIVE
+            }
+        activeStreamKind = effectiveKind
+        triedKinds += effectiveKind
+
+        val isLocal = activeStreamUrl.startsWith("file://") || activeStreamUrl.startsWith("/")
+        fun routeUrl(rawUrl: String): String =
+            if (useProxy && !isLocal) AnimeStreamProxy.proxyUrl(sharedHttpClient, rawUrl, mergedHeaders) else rawUrl
+
+        val dataSourceFactory: DataSource.Factory = if (useProxy && !isLocal) {
+            DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
+        } else {
+            val ua = mergedHeaders.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value
+                ?: ExtensionMediaItem.DEFAULT_USER_AGENT
+            val reqProps = mergedHeaders.filterKeys { !it.equals("User-Agent", true) }
+            OkHttpDataSource.Factory(sharedHttpClient)
+                .setUserAgent(ua)
+                .apply { if (reqProps.isNotEmpty()) setDefaultRequestProperties(reqProps) }
+        }
+
+        val extractors = DefaultExtractorsFactory().setTsExtractorFlags(
+            DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
+                DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS,
+        )
+        val sourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractors)
+            .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(6))
+
+        val subtitleConfigs = activeSubtitles.mapIndexed { idx, sub ->
+            MediaItem.SubtitleConfiguration.Builder(Uri.parse(routeUrl(sub.url)))
+                .setMimeType(inferSubtitleMime(sub.url))
+                .setLanguage(sub.language.ifBlank { "en" })
+                .setLabel(sub.label)
+                .apply { if (idx == 0) setSelectionFlags(C.SELECTION_FLAG_DEFAULT) }
+                .build()
+        }
+
+        val mainItem = MediaItem.Builder()
+            .setUri(routeUrl(activeStreamUrl))
+            .setMediaMetadata(MediaMetadata.Builder().setTitle("$activeSeriesTitle · $activeEpisodeTitle").build())
+            .setSubtitleConfigurations(subtitleConfigs)
+            .apply {
+                when (effectiveKind) {
+                    StreamKind.HLS -> setMimeType(MimeTypes.APPLICATION_M3U8)
+                    StreamKind.DASH -> setMimeType(MimeTypes.APPLICATION_MPD)
+                    else -> Unit
+                }
+            }
+            .build()
+
+        var source: MediaSource = sourceFactory.createMediaSource(mainItem)
+        val extraAudio = activeLink?.audioTracks.orEmpty()
+        if (extraAudio.isNotEmpty()) {
+            val merged = mutableListOf<MediaSource>(source)
+            extraAudio.forEach { track ->
+                val lower = track.url.substringBefore('?').lowercase()
+                val audioItem = MediaItem.Builder()
+                    .setUri(routeUrl(track.url))
+                    .apply {
+                        when {
+                            lower.endsWith(".m3u8") -> setMimeType(MimeTypes.APPLICATION_M3U8)
+                            lower.endsWith(".mpd") -> setMimeType(MimeTypes.APPLICATION_MPD)
+                        }
+                    }
+                    .build()
+                merged += sourceFactory.createMediaSource(audioItem)
+            }
+            source = MergingMediaSource(true, true, *merged.toTypedArray())
+        }
+
+        exoPlayer.setMediaSource(source)
+        if (pendingSeekMs > 0L) exoPlayer.seekTo(pendingSeekMs)
+        exoPlayer.playbackParameters = PlaybackParameters(playerConfig.playbackSpeed)
+        exoPlayer.prepare()
+        exoPlayer.playWhenReady = true
+    }
+
+    LaunchedEffect(playerConfig.playbackSpeed, exoPlayer) {
+        exoPlayer.playbackParameters = PlaybackParameters(playerConfig.playbackSpeed)
+    }
 
     val switchToEpisode: (ExtensionMediaItem) -> Unit = { targetEp ->
         val ext = session.extension
@@ -342,6 +492,9 @@ fun VideoPlayerScreen(
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
+                if (playbackState == Player.STATE_READY) {
+                    playerErrorText = null
+                }
                 if (playbackState == Player.STATE_ENDED && playerConfig.autoPlayNext) {
                     stepEpisode(1)
                 }
@@ -349,6 +502,37 @@ fun VideoPlayerScreen(
 
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                val parseError =
+                    error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED
+
+                if (parseError) {
+                    val alt = when (activeStreamKind) {
+                        StreamKind.PROGRESSIVE -> StreamKind.HLS
+                        StreamKind.HLS, StreamKind.DASH -> StreamKind.PROGRESSIVE
+                        StreamKind.ERROR -> null
+                    }
+                    if (alt != null && alt !in triedKinds) {
+                        forcedKind = alt
+                        return
+                    }
+                }
+                if (!useProxy && !activeStreamUrl.startsWith("file://")) {
+                    useProxy = true
+                    gestureHint = "Retrying via CloudStream proxy…"
+                    return
+                }
+                if (tryNextServerOnFailure()) return
+                isBuffering = false
+                val causeMsg = generateSequence<Throwable>(error) { it.cause }
+                    .lastOrNull()?.message
+                    ?: error.errorCodeName
+                playerErrorText = "Playback failed (${error.errorCodeName})\n$causeMsg"
             }
         }
         exoPlayer.addListener(listener)
@@ -653,6 +837,79 @@ fun VideoPlayerScreen(
                                 text = "Play Inside App",
                                 color = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        } else if (playerErrorText != null) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.95f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(24.dp)
+                    .widthIn(max = 460.dp),
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = playerErrorText.orEmpty(),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    playerErrorText = null
+                                    triedKinds.clear()
+                                    forcedKind = null
+                                    useProxy = !activeStreamUrl.startsWith("file://")
+                                    loadNonce++
+                                },
+                        ) {
+                            Text(
+                                text = "Retry Proxy",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { showQualityDialog = true },
+                        ) {
+                            Text(
+                                text = "Servers",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(onClick = openInExternalPlayer),
+                        ) {
+                            Text(
+                                text = "External",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                             )
                         }
                     }

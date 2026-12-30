@@ -115,12 +115,17 @@ fun ExtensionBrowseScreen(
     viewModel: ExtensionSettingsViewModel = hiltViewModel()
 ) {
     val allExtensions by viewModel.repository.extensions.collectAsState()
+    val showNsfw by viewModel.repository.showNsfwExtensions.collectAsState()
     var activeExtId by rememberSaveable(extensionId) { mutableStateOf(extensionId) }
 
-    val installedPeers = remember(allExtensions, isAnime) {
+    val installedPeers = remember(allExtensions, isAnime, showNsfw) {
         val targetType = if (isAnime) ExtensionType.ANIME else ExtensionType.MANGA
         allExtensions
-            .filter { it.type == targetType && it.status != ExtensionStatus.AVAILABLE }
+            .filter {
+                it.type == targetType &&
+                    it.status != ExtensionStatus.AVAILABLE &&
+                    (showNsfw || !it.isNsfw || it.id == activeExtId)
+            }
             .sortedWith(compareByDescending<ExtensionItem> { it.recommended }.thenBy { it.name })
     }
 
