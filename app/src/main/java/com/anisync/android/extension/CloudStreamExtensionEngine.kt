@@ -571,7 +571,7 @@ class CloudStreamExtensionEngine(
                             ExtensionAudioTrack(
                                 url = af.url,
                                 label = "Audio ${idx + 1}",
-                                headers = af.headers,
+                                headers = af.headers.orEmpty(),
                             )
                         }
                     }.getOrDefault(emptyList())
