@@ -598,9 +598,9 @@ fun EpisodePlaylistDialog(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                if (!ep.dateText.isNullOrBlank()) {
+                                if (!ep.airDate.isNullOrBlank()) {
                                     Text(
-                                        text = ep.dateText,
+                                        text = ep.airDate,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )

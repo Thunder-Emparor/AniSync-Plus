@@ -883,8 +883,8 @@ fun MangaReaderScreen(
                     val item = currentChapterMeta ?: ExtensionMediaItem(
                         number = activeChapter,
                         title = chapterSubTitle,
+                        subtitle = source.name,
                         url = activeChapterUrl,
-                        extensionId = source.id,
                     )
                     viewModel.repository.enqueueDownload(
                         extension = source,

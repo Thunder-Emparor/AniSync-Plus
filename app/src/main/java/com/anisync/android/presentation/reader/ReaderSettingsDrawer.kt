@@ -796,9 +796,9 @@ fun ReaderChaptersSheet(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                if (!item.dateText.isNullOrBlank()) {
+                                if (!item.airDate.isNullOrBlank()) {
                                     Text(
-                                        text = item.dateText,
+                                        text = item.airDate,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
