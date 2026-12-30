@@ -407,6 +407,9 @@ class MihonExtensionEngine(
     fun getFilterList(item: ExtensionItem): FilterList =
         runCatching { loadSource(item).getFilterList() }.getOrElse { FilterList() }
 
+    fun getBaseUrl(item: ExtensionItem): String? =
+        runCatching { (loadSource(item) as? eu.kanade.tachiyomi.source.online.HttpSource)?.baseUrl }.getOrNull()
+
     suspend fun getCatalog(
         item: ExtensionItem,
         filterMode: ExtensionFilterMode,
@@ -459,13 +462,7 @@ class MihonExtensionEngine(
             @Suppress("DEPRECATION")
             val chapters: List<SChapter> = source.getChapterList(smanga)
             val items = chapters.mapIndexed { idx, ch ->
-                val num = if (ch.chapter_number >= 0f) ch.chapter_number.toInt() else (chapters.size - idx)
-                ExtensionMediaItem(
-                    number = num,
-                    title = ch.name.ifBlank { "Chapter $num" },
-                    subtitle = ch.scanlator?.takeIf { it.isNotBlank() } ?: source.name,
-                    url = ch.url
-                )
+                ch.toMediaItem(chapters.size - idx, source.name)
             }
             val statusLabel = when (details.status) {
                 SManga.ONGOING -> "Publishing"
@@ -493,16 +490,27 @@ class MihonExtensionEngine(
                 @Suppress("DEPRECATION")
                 val chapters: List<SChapter> = source.getChapterList(smanga)
                 chapters.mapIndexed { idx, ch ->
-                    val num = if (ch.chapter_number >= 0f) ch.chapter_number.toInt() else (chapters.size - idx)
-                    ExtensionMediaItem(
-                        number = num,
-                        title = ch.name.ifBlank { "Chapter $num" },
-                        subtitle = ch.scanlator?.takeIf { it.isNotBlank() } ?: source.name,
-                        url = ch.url
-                    )
+                    ch.toMediaItem(chapters.size - idx, source.name)
                 }
             }
         }
+
+    private fun SChapter.toMediaItem(fallbackNum: Int, sourceName: String): ExtensionMediaItem {
+        val num = if (chapter_number >= 0f) chapter_number.toInt() else fallbackNum
+        val dateText = if (date_upload > 0L) {
+            val ms = if (date_upload < 10_000_000_000L) date_upload * 1000L else date_upload
+            java.text.SimpleDateFormat("dd-MM-yyyy", java.util.Locale.US).format(java.util.Date(ms))
+        } else {
+            null
+        }
+        return ExtensionMediaItem(
+            number = num,
+            title = name.ifBlank { "Chapter $num" },
+            subtitle = scanlator?.takeIf { it.isNotBlank() } ?: sourceName,
+            url = url,
+            airDate = dateText
+        )
+    }
 
     suspend fun getPageList(item: ExtensionItem, chapterUrl: String): Result<List<ExtensionPage>> =
         withContext(Dispatchers.IO) {

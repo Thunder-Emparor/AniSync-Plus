@@ -92,25 +92,32 @@ fun MangaReaderScreen(
     LaunchedEffect(activeChapter, sourceName, chapterUrl) {
         isLoading = true
         errorMessage = null
-        val source = viewModel.repository.getInstalledFor(ExtensionType.MANGA)
-            .find { it.name == sourceName }
-            ?: viewModel.repository.getInstalledFor(ExtensionType.MANGA).firstOrNull()
-        if (source == null) {
-            errorMessage = "No installed Mihon manga extension found."
-            pages = emptyList()
-        } else if (chapterUrl.isBlank()) {
-            errorMessage = "No chapter URL provided by $sourceName."
-            pages = emptyList()
+        if (chapterUrl.startsWith("local_chapter://")) {
+            val localDir = chapterUrl.removePrefix("local_chapter://")
+            val localPages = viewModel.repository.getLocalChapterPages(localDir)
+            pages = localPages
+            if (localPages.isEmpty()) errorMessage = "Downloaded pages missing on disk."
         } else {
-            viewModel.repository.getPagesForChapter(source, chapterUrl)
-                .onSuccess { list ->
-                    pages = list
-                    if (list.isEmpty()) errorMessage = "No pages returned for this chapter."
-                }
-                .onFailure { err ->
-                    pages = emptyList()
-                    errorMessage = err.message ?: "Failed to load chapter pages."
-                }
+            val source = viewModel.repository.getInstalledFor(ExtensionType.MANGA)
+                .find { it.name == sourceName }
+                ?: viewModel.repository.getInstalledFor(ExtensionType.MANGA).firstOrNull()
+            if (source == null) {
+                errorMessage = "No installed Mihon manga extension found."
+                pages = emptyList()
+            } else if (chapterUrl.isBlank()) {
+                errorMessage = "No chapter URL provided by $sourceName."
+                pages = emptyList()
+            } else {
+                viewModel.repository.getPagesForChapter(source, chapterUrl)
+                    .onSuccess { list ->
+                        pages = list
+                        if (list.isEmpty()) errorMessage = "No pages returned for this chapter."
+                    }
+                    .onFailure { err ->
+                        pages = emptyList()
+                        errorMessage = err.message ?: "Failed to load chapter pages."
+                    }
+            }
         }
         isLoading = false
     }

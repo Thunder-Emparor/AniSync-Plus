@@ -81,13 +81,42 @@ data class ExtensionMediaItem(
     val url: String,
     val referer: String = "",
     val userAgent: String = DEFAULT_USER_AGENT,
-    val origin: String = ""
+    val origin: String = "",
+    val thumbnailUrl: String? = null,
+    val description: String = "",
+    val airDate: String? = null,
+    val season: Int? = null,
+    val runtimeMinutes: Int? = null
 ) {
     companion object {
         const val DEFAULT_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
     }
 }
+
+enum class ExtensionDownloadStatus {
+    QUEUED,
+    DOWNLOADING,
+    COMPLETED,
+    FAILED
+}
+
+@Serializable
+data class ExtensionDownloadEntry(
+    val key: String,
+    val extensionId: String,
+    val mediaKey: String,
+    val mediaTitle: String,
+    val itemTitle: String,
+    val itemNumber: Int,
+    val itemUrl: String,
+    val isAnime: Boolean,
+    val thumbnailUrl: String? = null,
+    val localPath: String = "",
+    val progress: Float = 0f,
+    val status: ExtensionDownloadStatus = ExtensionDownloadStatus.QUEUED,
+    val error: String? = null
+)
 
 data class ExtensionStreamLink(
     val url: String,

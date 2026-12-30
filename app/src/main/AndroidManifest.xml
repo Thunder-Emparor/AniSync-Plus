@@ -211,6 +211,10 @@
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
 
         <activity
+            android:name="eu.kanade.tachiyomi.ui.webview.WebViewActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".CrashReportActivity"
             android:exported="false"
             android:process=":crash"

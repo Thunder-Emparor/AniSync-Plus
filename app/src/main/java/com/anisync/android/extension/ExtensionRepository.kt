@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -55,8 +56,21 @@ class ExtensionRepository @Inject constructor(
     /** Maps `extensionId|anilistMediaId -> exact extension show/manga URL` when tapped from Extension Browse. */
     private val resolvedShowUrls = ConcurrentHashMap<String, String>()
 
+    /** Maps `extensionId|anilistMediaId -> matched catalog title` for display on the source card. */
+    private val resolvedShowTitles = ConcurrentHashMap<String, String>()
+
     /** Caches AniList fuzzy resolution so repeat taps on the same card open instantaneously. */
     private val aniListMatchCache = ConcurrentHashMap<String, ExtensionMatchResolution>()
+
+    private val downloadsRootDir = File(context.filesDir, "downloads").apply { mkdirs() }
+    private val downloadsIndexFile = File(downloadsRootDir, "downloads_index.json")
+    private val downloadScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() +
+            Dispatchers.IO +
+            kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> }
+    )
+    private val _downloads = MutableStateFlow(loadDownloads())
+    val downloads: StateFlow<Map<String, ExtensionDownloadEntry>> = _downloads.asStateFlow()
 
     private val _repos = MutableStateFlow(loadRepos())
     val repos: StateFlow<List<ExtensionRepo>> = _repos.asStateFlow()
@@ -80,12 +94,24 @@ class ExtensionRepository @Inject constructor(
         prefs.edit().putBoolean(KEY_SANDBOX_MODE, enabled).apply()
     }
 
-    fun rememberShowUrl(extensionId: String, anilistMediaId: Int, url: String) {
-        resolvedShowUrls["$extensionId|$anilistMediaId"] = url
+    fun rememberShowUrl(extensionId: String, anilistMediaId: Int, url: String, matchedTitle: String? = null) {
+        val key = "$extensionId|$anilistMediaId"
+        resolvedShowUrls[key] = url
+        if (!matchedTitle.isNullOrBlank()) {
+            resolvedShowTitles[key] = matchedTitle
+        }
     }
 
     fun getSavedShowUrl(extensionId: String, anilistMediaId: Int): String? =
         resolvedShowUrls["$extensionId|$anilistMediaId"]
+
+    fun getSavedShowTitle(extensionId: String, anilistMediaId: Int): String? =
+        resolvedShowTitles["$extensionId|$anilistMediaId"]
+
+    fun getSourceBaseUrl(extension: ExtensionItem): String? = when (extension.engine) {
+        ExtensionEngine.MIHON -> mihonEngine.getBaseUrl(extension)
+        ExtensionEngine.CLOUDSTREAM -> cloudStreamEngine.getBaseUrl(extension)
+    }
 
     fun getCachedAniListMatch(title: String, isAnime: Boolean): ExtensionMatchResolution? =
         aniListMatchCache["$isAnime|${TitleFuzzyMatcher.normalize(title)}"]
@@ -142,9 +168,10 @@ class ExtensionRepository @Inject constructor(
         val winner = bestCard?.takeIf { bestScore >= 0.40f } ?: return if (lastError != null && bestCard == null) {
             Result.failure(lastError!!)
         } else {
+            bestCard?.let { rememberShowUrl(source.id, anilistMediaId, it.url, it.title) }
             Result.success(bestCard?.url)
         }
-        rememberShowUrl(source.id, anilistMediaId, winner.url)
+        rememberShowUrl(source.id, anilistMediaId, winner.url, winner.title)
         return Result.success(winner.url)
     }
 
@@ -316,6 +343,12 @@ class ExtensionRepository @Inject constructor(
         userAgent: String = ExtensionMediaItem.DEFAULT_USER_AGENT
     ): Bitmap? = withContext(Dispatchers.IO) {
         if (url.isBlank()) return@withContext null
+        if (url.startsWith("/") || url.startsWith("file://")) {
+            val localFile = File(url.removePrefix("file://"))
+            if (localFile.isFile) {
+                return@withContext BitmapFactory.decodeFile(localFile.absolutePath)
+            }
+        }
         val key = sha256(url)
         memoryCache.get(key)?.let { return@withContext it }
 
@@ -344,6 +377,210 @@ class ExtensionRepository @Inject constructor(
                 }
             }
         }.getOrNull()
+    }
+
+    fun buildDownloadKey(extensionId: String, mediaKey: String, isAnime: Boolean, itemUrl: String, number: Int): String =
+        sha256("$extensionId|$mediaKey|$isAnime|$number|$itemUrl")
+
+    fun enqueueDownload(
+        extension: ExtensionItem,
+        mediaKey: String,
+        mediaTitle: String,
+        item: ExtensionMediaItem,
+        isAnime: Boolean
+    ) {
+        val key = buildDownloadKey(extension.id, mediaKey, isAnime, item.url, item.number)
+        val current = _downloads.value[key]
+        if (current?.status == ExtensionDownloadStatus.DOWNLOADING ||
+            current?.status == ExtensionDownloadStatus.QUEUED
+        ) {
+            return
+        }
+        updateDownload(
+            ExtensionDownloadEntry(
+                key = key,
+                extensionId = extension.id,
+                mediaKey = mediaKey,
+                mediaTitle = mediaTitle,
+                itemTitle = item.title,
+                itemNumber = item.number,
+                itemUrl = item.url,
+                isAnime = isAnime,
+                thumbnailUrl = item.thumbnailUrl,
+                progress = 0f,
+                status = ExtensionDownloadStatus.QUEUED
+            )
+        )
+        downloadScope.launch {
+            if (isAnime) {
+                downloadAnimeEpisode(key, extension, item)
+            } else {
+                downloadMangaChapter(key, extension, item)
+            }
+        }
+    }
+
+    private suspend fun downloadMangaChapter(
+        key: String,
+        extension: ExtensionItem,
+        item: ExtensionMediaItem
+    ) {
+        val entry = _downloads.value[key] ?: return
+        updateDownload(entry.copy(status = ExtensionDownloadStatus.DOWNLOADING, error = null))
+        val targetDir = File(downloadsRootDir, "manga/$key").apply { mkdirs() }
+        runCatching {
+            val pages = getPagesForChapter(extension, item.url).getOrThrow()
+            check(pages.isNotEmpty()) { "Chapter returned 0 pages" }
+            val localPages = mutableListOf<ExtensionPage>()
+            pages.forEachIndexed { idx, page ->
+                val file = File(targetDir, "page_${"%03d".format(idx + 1)}.img")
+                val req = Request.Builder()
+                    .url(page.imageUrl)
+                    .header("User-Agent", page.userAgent)
+                    .apply { if (page.referer.isNotBlank()) header("Referer", page.referer) }
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    check(resp.isSuccessful) { "HTTP ${resp.code} on page ${idx + 1}" }
+                    file.outputStream().use { out -> resp.body.byteStream().copyTo(out) }
+                }
+                localPages += page.copy(imageUrl = file.absolutePath)
+                updateDownload(
+                    entry.copy(
+                        status = ExtensionDownloadStatus.DOWNLOADING,
+                        progress = (idx + 1).toFloat() / pages.size.toFloat()
+                    )
+                )
+            }
+            val pageUrls = localPages.map { it.imageUrl }
+            File(targetDir, "pages.json").writeText(json.encodeToString(pageUrls))
+            updateDownload(
+                entry.copy(
+                    localPath = targetDir.absolutePath,
+                    progress = 1f,
+                    status = ExtensionDownloadStatus.COMPLETED,
+                    error = null
+                )
+            )
+        }.onFailure { err ->
+            targetDir.deleteRecursively()
+            updateDownload(
+                entry.copy(
+                    status = ExtensionDownloadStatus.FAILED,
+                    error = err.message ?: "Download failed"
+                )
+            )
+        }
+    }
+
+    private suspend fun downloadAnimeEpisode(
+        key: String,
+        extension: ExtensionItem,
+        item: ExtensionMediaItem
+    ) {
+        val entry = _downloads.value[key] ?: return
+        updateDownload(entry.copy(status = ExtensionDownloadStatus.DOWNLOADING, error = null))
+        val targetDir = File(downloadsRootDir, "anime").apply { mkdirs() }
+        val targetFile = File(targetDir, "$key.mp4")
+        runCatching {
+            val links = loadStreamLinks(extension, item.url).getOrThrow()
+            val direct = links.firstOrNull { !it.isHls && !it.url.contains(".m3u8", ignoreCase = true) }
+                ?: error("HLS (.m3u8) streams require online playback")
+            val req = Request.Builder()
+                .url(direct.url)
+                .header("User-Agent", direct.userAgent)
+                .apply {
+                    if (direct.referer.isNotBlank()) header("Referer", direct.referer)
+                    if (direct.origin.isNotBlank()) header("Origin", direct.origin)
+                }
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                check(resp.isSuccessful) { "HTTP ${resp.code} downloading stream" }
+                val totalBytes = resp.body.contentLength().coerceAtLeast(1L)
+                var copied = 0L
+                val buf = ByteArray(16 * 1024)
+                resp.body.byteStream().use { input ->
+                    targetFile.outputStream().use { out ->
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            out.write(buf, 0, read)
+                            copied += read
+                            updateDownload(
+                                entry.copy(
+                                    status = ExtensionDownloadStatus.DOWNLOADING,
+                                    progress = (copied.toFloat() / totalBytes.toFloat()).coerceIn(0f, 0.99f)
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+            updateDownload(
+                entry.copy(
+                    localPath = targetFile.absolutePath,
+                    progress = 1f,
+                    status = ExtensionDownloadStatus.COMPLETED,
+                    error = null
+                )
+            )
+        }.onFailure { err ->
+            targetFile.delete()
+            updateDownload(
+                entry.copy(
+                    status = ExtensionDownloadStatus.FAILED,
+                    error = err.message ?: "Download failed"
+                )
+            )
+        }
+    }
+
+    fun getLocalChapterPages(localDirPath: String): List<ExtensionPage> {
+        val dir = File(localDirPath)
+        val manifest = File(dir, "pages.json")
+        if (manifest.isFile) {
+            val urls = runCatching { json.decodeFromString<List<String>>(manifest.readText()) }.getOrNull().orEmpty()
+            if (urls.isNotEmpty()) {
+                return urls.mapIndexed { idx, path -> ExtensionPage(index = idx + 1, imageUrl = path) }
+            }
+        }
+        return dir.listFiles()
+            ?.filter { it.isFile && it.extension == "img" }
+            ?.sortedBy { it.name }
+            ?.mapIndexed { idx, file -> ExtensionPage(index = idx + 1, imageUrl = file.absolutePath) }
+            .orEmpty()
+    }
+
+    fun deleteDownload(key: String) {
+        val entry = _downloads.value[key] ?: return
+        if (entry.localPath.isNotBlank()) {
+            val file = File(entry.localPath)
+            if (file.isDirectory) file.deleteRecursively() else file.delete()
+        }
+        val next = _downloads.value.toMutableMap().apply { remove(key) }
+        _downloads.value = next
+        saveDownloads(next)
+    }
+
+    private fun updateDownload(entry: ExtensionDownloadEntry) {
+        synchronized(downloadsRootDir) {
+            val next = _downloads.value.toMutableMap().apply { put(entry.key, entry) }
+            _downloads.value = next
+            saveDownloads(next)
+        }
+    }
+
+    private fun loadDownloads(): Map<String, ExtensionDownloadEntry> {
+        if (!downloadsIndexFile.isFile) return emptyMap()
+        return runCatching {
+            val list = json.decodeFromString<List<ExtensionDownloadEntry>>(downloadsIndexFile.readText())
+            list.associateBy { it.key }
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun saveDownloads(map: Map<String, ExtensionDownloadEntry>) {
+        runCatching {
+            downloadsIndexFile.writeText(json.encodeToString(map.values.toList()))
+        }
     }
 
     private fun mergeDiscovered(discovered: List<ExtensionItem>) {

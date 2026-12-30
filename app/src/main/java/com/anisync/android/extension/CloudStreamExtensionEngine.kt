@@ -287,6 +287,10 @@ class CloudStreamExtensionEngine(
         loadProviders(item).first().mainPage.map { it.name }.filter { it.isNotBlank() }
     }.getOrDefault(emptyList())
 
+    fun getBaseUrl(item: ExtensionItem): String? = runCatching {
+        loadProviders(item).firstOrNull()?.mainUrl
+    }.getOrNull()
+
     suspend fun getCatalog(
         item: ExtensionItem,
         filterMode: ExtensionFilterMode,
@@ -465,11 +469,20 @@ class CloudStreamExtensionEngine(
 
     private fun Episode.toMediaItem(fallbackNum: Int, sub: String): ExtensionMediaItem {
         val num = episode ?: fallbackNum
+        val dateText = date?.takeIf { it > 0L }?.let { raw ->
+            val ms = if (raw < 10_000_000_000L) raw * 1000L else raw
+            java.text.SimpleDateFormat("dd-MM-yyyy", java.util.Locale.US).format(java.util.Date(ms))
+        }
         return ExtensionMediaItem(
             number = num,
             title = name?.takeIf { it.isNotBlank() } ?: "Episode $num",
             subtitle = sub,
-            url = data
+            url = data,
+            thumbnailUrl = posterUrl?.takeIf { it.isNotBlank() },
+            description = description.orEmpty(),
+            airDate = dateText,
+            season = season,
+            runtimeMinutes = runTime
         )
     }
 

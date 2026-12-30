@@ -282,10 +282,19 @@ fun MediaDetailsScreen(
     val extViewModel: com.anisync.android.presentation.extensions.ExtensionSettingsViewModel = hiltViewModel()
     val allExtensions by extViewModel.repository.extensions.collectAsStateWithLifecycle()
     val autoSelectSource by extViewModel.repository.autoSelectSource.collectAsStateWithLifecycle()
+    val downloadsMap by extViewModel.repository.downloads.collectAsStateWithLifecycle()
+    val uriHandler = LocalUriHandler.current
     var detailsBottomTab by rememberSaveable {
         mutableStateOf(com.anisync.android.presentation.details.components.DetailsBottomTab.INFO)
     }
     var selectedSourceId by rememberSaveable { mutableStateOf<String?>(null) }
+    var playingItems by remember(mediaId) {
+        mutableStateOf<List<com.anisync.android.extension.ExtensionMediaItem>>(emptyList())
+    }
+    var playingError by remember(mediaId) { mutableStateOf<String?>(null) }
+    var isSearchingPlayingSource by remember(mediaId) { mutableStateOf(false) }
+    var matchedShowTitle by remember(mediaId) { mutableStateOf<String?>(null) }
+    var playingReloadNonce by remember { mutableIntStateOf(0) }
     val extScope = rememberCoroutineScope()
 
     // Loading, partial and complete pages are one tree, so data arriving fills sections in place
@@ -343,7 +352,8 @@ fun MediaDetailsScreen(
     val overlapRampPx = with(LocalDensity.current) { 64.dp.toPx() }
     val overlappedFraction by remember(listState, overlapRampPx) {
         derivedStateOf {
-            if (listState.firstVisibleItemIndex > 0) 1f
+            if (detailsBottomTab != com.anisync.android.presentation.details.components.DetailsBottomTab.INFO) 0f
+            else if (listState.firstVisibleItemIndex > 0) 1f
             else (listState.firstVisibleItemScrollOffset / overlapRampPx).coerceIn(0f, 1f)
         }
     }
@@ -354,6 +364,7 @@ fun MediaDetailsScreen(
     // banner at all, so there is nothing for the scrim to sit over and nothing for the chrome to sit on.
     val bannerVisible = when {
         shownDetails == null -> false
+        detailsBottomTab == com.anisync.android.presentation.details.components.DetailsBottomTab.MEDIA -> true
         known?.banner == false -> true
         else -> shownDetails.headerBanner != null
     }
@@ -363,6 +374,147 @@ fun MediaDetailsScreen(
     // Everything the page draws sits inside the override: chrome, banner blend, tabs and sheets.
     MediaArtworkThemeOverride(coverColor = shownDetails?.coverColor) {
         with(sharedTransitionScope) {
+            val details = shownDetails
+            val installedSources = remember(allExtensions, isAnime) {
+                val extType = if (isAnime) {
+                    com.anisync.android.extension.ExtensionType.ANIME
+                } else {
+                    com.anisync.android.extension.ExtensionType.MANGA
+                }
+                allExtensions
+                    .filter {
+                        it.type == extType &&
+                            it.status != com.anisync.android.extension.ExtensionStatus.AVAILABLE
+                    }
+                    .sortedWith(
+                        compareByDescending<com.anisync.android.extension.ExtensionItem> { it.recommended }
+                            .thenBy { it.name }
+                    )
+            }
+            val activeSource = remember(autoSelectSource, installedSources, selectedSourceId) {
+                if (autoSelectSource) installedSources.firstOrNull()
+                else installedSources.find { it.id == selectedSourceId } ?: installedSources.firstOrNull()
+            }
+            val mediaTitle = details?.getTitle(titleLanguage).orEmpty()
+
+            val launchPlayingItem: (com.anisync.android.extension.ExtensionItem, com.anisync.android.extension.ExtensionMediaItem) -> Unit =
+                { src, item ->
+                    val targetId = details?.id ?: mediaId
+                    val dlKey = extViewModel.repository.buildDownloadKey(
+                        extensionId = src.id,
+                        mediaKey = targetId.toString(),
+                        isAnime = isAnime,
+                        itemUrl = item.url,
+                        number = item.number
+                    )
+                    val completedDl = downloadsMap[dlKey]?.takeIf {
+                        it.status == com.anisync.android.extension.ExtensionDownloadStatus.COMPLETED &&
+                            it.localPath.isNotBlank()
+                    }
+                    if (isAnime) {
+                        if (completedDl != null) {
+                            onPlayEpisode(
+                                targetId,
+                                mediaTitle,
+                                item.number,
+                                "file://${completedDl.localPath}",
+                                "",
+                                "",
+                                ""
+                            )
+                        } else {
+                            val handler = kotlinx.coroutines.CoroutineExceptionHandler { _, t ->
+                                playingError = "Stream error: ${t.message}"
+                            }
+                            extScope.launch(handler) {
+                                extViewModel.repository.loadStreamLinks(src, item.url)
+                                    .onSuccess { links ->
+                                        val best = links.firstOrNull()
+                                        if (best != null) {
+                                            onPlayEpisode(
+                                                targetId,
+                                                mediaTitle,
+                                                item.number,
+                                                best.url,
+                                                best.referer,
+                                                best.origin,
+                                                best.userAgent
+                                            )
+                                        } else {
+                                            playingError = "No playable links extracted"
+                                        }
+                                    }
+                                    .onFailure { err ->
+                                        playingError = "Stream error: ${err.message}"
+                                    }
+                            }
+                        }
+                    } else {
+                        val targetChapterUrl = completedDl?.let { "local_chapter://${it.localPath}" } ?: item.url
+                        onReadChapter(
+                            targetId,
+                            mediaTitle,
+                            item.number,
+                            src.name,
+                            targetChapterUrl
+                        )
+                    }
+                }
+
+            LaunchedEffect(details?.id, headerKnown, activeSource?.id, isAnime, playingReloadNonce) {
+                val safeDetails = details ?: return@LaunchedEffect
+                if (!headerKnown || safeDetails.type == null) return@LaunchedEffect
+                val source = activeSource
+                if (source == null) {
+                    playingItems = emptyList()
+                    matchedShowTitle = null
+                    isSearchingPlayingSource = false
+                    return@LaunchedEffect
+                }
+                val allTitleVariants = (listOfNotNull(
+                    safeDetails.titleEnglish,
+                    safeDetails.titleRomaji,
+                    safeDetails.titleUserPreferred,
+                    safeDetails.titleNative
+                ) + safeDetails.synonyms).filter { it.isNotBlank() }.distinct()
+                if (allTitleVariants.isEmpty()) return@LaunchedEffect
+
+                isSearchingPlayingSource = true
+                playingError = null
+                playingItems = emptyList()
+                matchedShowTitle = extViewModel.repository.getSavedShowTitle(source.id, safeDetails.id)
+
+                val targetUrl = extViewModel.repository.findBestCatalogMatchUrl(
+                    source = source,
+                    anilistMediaId = safeDetails.id,
+                    titleVariants = allTitleVariants
+                ).onFailure { err ->
+                    playingError = "${source.name}: ${err.message}"
+                }.getOrNull()
+
+                matchedShowTitle = extViewModel.repository.getSavedShowTitle(source.id, safeDetails.id)
+                    ?: matchedShowTitle
+                    ?: safeDetails.getTitle(titleLanguage)
+
+                if (targetUrl.isNullOrBlank()) {
+                    if (playingError == null) {
+                        playingError = "No match found in ${source.name} for ${safeDetails.getTitle(titleLanguage)}"
+                    }
+                    isSearchingPlayingSource = false
+                    return@LaunchedEffect
+                }
+
+                val listResult = if (isAnime) {
+                    extViewModel.repository.getEpisodesForShow(source, targetUrl)
+                } else {
+                    extViewModel.repository.getChaptersForManga(source, targetUrl)
+                }
+                listResult
+                    .onSuccess { playingItems = it }
+                    .onFailure { err -> playingError = "${source.name}: ${err.message}" }
+                isSearchingPlayingSource = false
+            }
+
             Box(modifier = Modifier.fillMaxSize()) {
                 Scaffold(
                     containerColor = MaterialTheme.colorScheme.background,
@@ -495,7 +647,9 @@ fun MediaDetailsScreen(
                             .padding(bottom = paddingValues.calculateBottomPadding()),
                         topInset = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding(),
                         backdrop = {
-                            if (shownDetails != null) {
+                            if (shownDetails != null &&
+                                detailsBottomTab == com.anisync.android.presentation.details.components.DetailsBottomTab.INFO
+                            ) {
                                 HeaderBanner(
                                     details = shownDetails,
                                     painter = bannerPainter,
@@ -514,39 +668,14 @@ fun MediaDetailsScreen(
                                     onBackClick = onBackClick
                                 )
                             } else {
-                                val details = shownDetails
-                                val isAnime = details.type == MediaType.ANIME
-                                val extType = if (isAnime) {
-                                    com.anisync.android.extension.ExtensionType.ANIME
-                                } else {
-                                    com.anisync.android.extension.ExtensionType.MANGA
-                                }
-                                val installedSources = remember(allExtensions, extType) {
-                                    allExtensions
-                                        .filter {
-                                            it.type == extType &&
-                                                it.status != com.anisync.android.extension.ExtensionStatus.AVAILABLE
-                                        }
-                                        .sortedWith(
-                                            compareByDescending<com.anisync.android.extension.ExtensionItem> { it.recommended }
-                                                .thenBy { it.name }
-                                        )
-                                }
-                                val activeSource = if (autoSelectSource) {
-                                    installedSources.firstOrNull()
-                                } else {
-                                    installedSources.find { it.id == selectedSourceId }
-                                        ?: installedSources.firstOrNull()
-                                }
-                                val mediaTitle = details.getTitle(titleLanguage)
-                                val totalUnits = if (isAnime) details.episodes else details.chapters
-                                val currentProgress = details.listProgress ?: 0
+                                val totalUnits = if (isAnime) shownDetails.episodes else shownDetails.chapters
+                                val currentProgress = shownDetails.listProgress ?: 0
 
                                 when (detailsBottomTab) {
                                     com.anisync.android.presentation.details.components.DetailsBottomTab.INFO -> {
                                         DetailsPageContent(
                                             placeholderCoverKey = viewModel.handoffCoverKey,
-                                            details = details,
+                                            details = shownDetails,
                                             known = known,
                                             bannerPainter = bannerPainter,
                                             bannerState = bannerState,
@@ -570,13 +699,13 @@ fun MediaDetailsScreen(
                                             onEnsureSocialLoaded = viewModel::ensureSocialLoaded,
                                             onRetryStats = viewModel::retryStats,
                                             onRankingClick = { ranking ->
-                                                onOpenSearch(ranking.presetSearch(details.type))
+                                                onOpenSearch(ranking.presetSearch(shownDetails.type))
                                             },
                                             onGenreClick = { genre ->
-                                                onOpenSearch(PresetSearch(searchMediaType(details.type), genre = genre))
+                                                onOpenSearch(PresetSearch(searchMediaType(shownDetails.type), genre = genre))
                                             },
                                             onTagClick = { tag ->
-                                                onOpenSearch(PresetSearch(searchMediaType(details.type), tag = tag.name))
+                                                onOpenSearch(PresetSearch(searchMediaType(shownDetails.type), tag = tag.name))
                                             },
                                             onRelationClick = onRelationClick,
                                             onRecommendationClick = onRecommendationClick,
@@ -586,59 +715,59 @@ fun MediaDetailsScreen(
                                             onStudioClick = onStudioClick,
                                             onRelatedSeeAllClick = {
                                                 onRelatedSeeAllClick(
-                                                    details.id,
+                                                    shownDetails.id,
                                                     mediaTitle,
-                                                    details.coverColor
+                                                    shownDetails.coverColor
                                                 )
                                             },
                                             onRecommendationsSeeAllClick = {
                                                 onRecommendationsSeeAllClick(
-                                                    details.id,
+                                                    shownDetails.id,
                                                     mediaTitle,
-                                                    details.coverColor
+                                                    shownDetails.coverColor
                                                 )
                                             },
                                             onThemesSeeAllClick = {
                                                 onThemesSeeAllClick(
-                                                    details.id,
+                                                    shownDetails.id,
                                                     mediaTitle,
-                                                    details.coverageEpisodeCount,
-                                                    details.bannerUrl ?: details.coverUrl,
-                                                    details.coverColor
+                                                    shownDetails.coverageEpisodeCount,
+                                                    shownDetails.bannerUrl ?: shownDetails.coverUrl,
+                                                    shownDetails.coverColor
                                                 )
                                             },
                                             themesState = themesState,
                                             onRetryThemes = themesViewModel::retry,
                                             onWriteReviewClick = {
                                                 onWriteReviewClick(
-                                                    details.id,
+                                                    shownDetails.id,
                                                     mediaTitle,
-                                                    details.coverColor
+                                                    shownDetails.coverColor
                                                 )
                                             },
                                             onReviewClick = { reviewId ->
-                                                onReviewClick(reviewId, details.coverColor)
+                                                onReviewClick(reviewId, shownDetails.coverColor)
                                             },
                                             onEditNotes = viewModel::openEditSheet,
                                             discussions = discussions,
                                             discussionsLoad = discussionsLoad,
                                             onRetryDiscussions = viewModel::retryDiscussions,
                                             onDiscussionClick = { threadId, threadTitle ->
-                                                onDiscussionClick(threadId, threadTitle, details.coverColor)
+                                                onDiscussionClick(threadId, threadTitle, shownDetails.coverColor)
                                             },
                                             onViewAllDiscussions = {
                                                 onViewAllDiscussions(
-                                                    details.id,
+                                                    shownDetails.id,
                                                     mediaTitle,
-                                                    details.coverColor
+                                                    shownDetails.coverColor
                                                 )
                                             },
                                             onStartDiscussion = {
                                                 onStartDiscussion(
-                                                    details.id,
+                                                    shownDetails.id,
                                                     mediaTitle,
-                                                    details.coverUrl,
-                                                    details.coverColor
+                                                    shownDetails.coverUrl,
+                                                    shownDetails.coverColor
                                                 )
                                             },
                                             onScoreExplanationClick = {
@@ -665,118 +794,97 @@ fun MediaDetailsScreen(
                                     }
 
                                     com.anisync.android.presentation.details.components.DetailsBottomTab.MEDIA -> {
-                                        var loadedItems by remember(details.id, activeSource?.id, isAnime) {
-                                            mutableStateOf<List<com.anisync.android.extension.ExtensionMediaItem>>(emptyList())
+                                        val isTracked = shownDetails.listEntryId != null || shownDetails.listStatus != null
+                                        val trackText = if (isTracked) {
+                                            val statusStr = shownDetails.listStatus?.name?.lowercase()
+                                                ?.replaceFirstChar { it.uppercase() } ?: "Tracked"
+                                            "$statusStr ($currentProgress/${totalUnits ?: "?"})"
+                                        } else {
+                                            "Track ($currentProgress/${totalUnits ?: "?"})"
                                         }
-                                        var mediaLoadError by remember(details.id, activeSource?.id, isAnime) {
-                                            mutableStateOf<String?>(null)
-                                        }
-                                        LaunchedEffect(details.id, activeSource?.id, isAnime) {
-                                            val source = activeSource ?: return@LaunchedEffect
-                                            mediaLoadError = null
-                                            val allTitleVariants = (listOfNotNull(
-                                                details.titleEnglish,
-                                                details.titleRomaji,
-                                                details.titleUserPreferred,
-                                                details.titleNative
-                                            ) + details.synonyms).filter { it.isNotBlank() }.distinct()
-                                            val targetUrl = extViewModel.repository.findBestCatalogMatchUrl(
-                                                source = source,
-                                                anilistMediaId = details.id,
-                                                titleVariants = allTitleVariants
-                                            ).onFailure { err ->
-                                                mediaLoadError = "${source.name}: ${err.message}"
-                                            }.getOrNull()
+                                        val formattedMediaStatus = shownDetails.status.lowercase()
+                                            .replace('_', ' ')
+                                            .replaceFirstChar { it.uppercase() }
 
-                                            if (targetUrl.isNullOrBlank()) {
-                                                if (mediaLoadError == null) {
-                                                    mediaLoadError = "No match found in ${source.name} for $mediaTitle"
+                                        com.anisync.android.presentation.details.components.AnymeXPlayingTabContent(
+                                            isAnime = isAnime,
+                                            mediaTitle = mediaTitle,
+                                            posterUrl = shownDetails.cover.url() ?: shownDetails.coverUrl,
+                                            fallbackBackdropUrl = shownDetails.bannerUrl ?: shownDetails.coverUrl,
+                                            statusLabel = formattedMediaStatus,
+                                            trackLabel = trackText,
+                                            trackActive = isTracked,
+                                            customListLabel = "Custom List",
+                                            inCustomList = (draftEntry?.customLists?.isNotEmpty() == true),
+                                            currentProgress = currentProgress,
+                                            sources = installedSources,
+                                            activeSource = activeSource,
+                                            autoSelect = autoSelectSource,
+                                            matchedShowTitle = matchedShowTitle,
+                                            isSearchingSource = isSearchingPlayingSource,
+                                            loadError = playingError,
+                                            onlineItems = playingItems,
+                                            downloadsMap = downloadsMap,
+                                            mediaKey = shownDetails.id.toString(),
+                                            repository = extViewModel.repository,
+                                            onCoverClick = {
+                                                detailsBottomTab = com.anisync.android.presentation.details.components.DetailsBottomTab.INFO
+                                            },
+                                            onTrackClick = viewModel::openEditSheet,
+                                            onCustomListClick = viewModel::openEditSheet,
+                                            onToggleAutoSelect = { enabled ->
+                                                extViewModel.repository.setAutoSelectSource(enabled)
+                                                if (enabled) selectedSourceId = installedSources.firstOrNull()?.id
+                                            },
+                                            onSelectSource = { src ->
+                                                extViewModel.repository.setAutoSelectSource(false)
+                                                selectedSourceId = src.id
+                                            },
+                                            onShieldClick = {
+                                                val src = activeSource ?: return@AnymeXPlayingTabContent
+                                                val url = extViewModel.repository.getSourceBaseUrl(src)
+                                                if (!url.isNullOrBlank()) {
+                                                    runCatching { uriHandler.openUri(url) }
                                                 }
-                                                return@LaunchedEffect
-                                            }
-
-                                            val listResult = if (isAnime) {
-                                                extViewModel.repository.getEpisodesForShow(source, targetUrl)
-                                            } else {
-                                                extViewModel.repository.getChaptersForManga(source, targetUrl)
-                                            }
-                                            listResult
-                                                .onSuccess { loadedItems = it }
-                                                .onFailure { err -> mediaLoadError = "${source.name}: ${err.message}" }
-                                        }
-                                        LazyColumn(
-                                            modifier = Modifier.fillMaxSize(),
-                                            contentPadding = PaddingValues(
-                                                top = paddingValues.calculateTopPadding() + 12.dp,
-                                                bottom = 110.dp
-                                            )
-                                        ) {
-                                            if (mediaLoadError != null) {
-                                                item {
-                                                    Text(
-                                                        text = mediaLoadError.orEmpty(),
-                                                        color = MaterialTheme.colorScheme.error,
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                                            },
+                                            onManageReposClick = onOpenExtensionSettings,
+                                            onWrongTitlePicked = { card ->
+                                                val src = activeSource ?: return@AnymeXPlayingTabContent
+                                                extViewModel.repository.rememberShowUrl(
+                                                    extensionId = src.id,
+                                                    anilistMediaId = shownDetails.id,
+                                                    url = card.url,
+                                                    matchedTitle = card.title
+                                                )
+                                                matchedShowTitle = card.title
+                                                playingReloadNonce++
+                                            },
+                                            onOnlineItemClick = { item, _ ->
+                                                val src = activeSource ?: return@AnymeXPlayingTabContent
+                                                launchPlayingItem(src, item)
+                                            },
+                                            onDownloadedItemClick = { dl ->
+                                                if (isAnime) {
+                                                    onPlayEpisode(
+                                                        shownDetails.id,
+                                                        mediaTitle,
+                                                        dl.itemNumber,
+                                                        "file://${dl.localPath}",
+                                                        "",
+                                                        "",
+                                                        ""
+                                                    )
+                                                } else {
+                                                    onReadChapter(
+                                                        shownDetails.id,
+                                                        mediaTitle,
+                                                        dl.itemNumber,
+                                                        activeSource?.name ?: "Offline",
+                                                        "local_chapter://${dl.localPath}"
                                                     )
                                                 }
                                             }
-                                            item {
-                                                com.anisync.android.presentation.details.components.ExtensionSourcesAndEpisodesPanel(
-                                                    isAnime = isAnime,
-                                                    sources = installedSources,
-                                                    selectedSourceId = activeSource?.id,
-                                                    autoSelect = autoSelectSource,
-                                                    items = loadedItems,
-                                                    onToggleAutoSelect = { enabled ->
-                                                        extViewModel.repository.setAutoSelectSource(enabled)
-                                                        if (enabled) selectedSourceId = installedSources.firstOrNull()?.id
-                                                    },
-                                                    onSelectSource = { src ->
-                                                        extViewModel.repository.setAutoSelectSource(false)
-                                                        selectedSourceId = src.id
-                                                    },
-                                                    onItemClick = { item, srcName ->
-                                                        if (isAnime) {
-                                                            val src = activeSource
-                                                            if (src != null) {
-                                                                extScope.launch {
-                                                                    extViewModel.repository.loadStreamLinks(src, item.url)
-                                                                        .onSuccess { links ->
-                                                                            val best = links.firstOrNull()
-                                                                            if (best != null) {
-                                                                                onPlayEpisode(
-                                                                                    details.id,
-                                                                                    mediaTitle,
-                                                                                    item.number,
-                                                                                    best.url,
-                                                                                    best.referer,
-                                                                                    best.origin,
-                                                                                    best.userAgent
-                                                                                )
-                                                                            } else {
-                                                                                mediaLoadError = "No playable links extracted"
-                                                                            }
-                                                                        }
-                                                                        .onFailure { err ->
-                                                                            mediaLoadError = "Stream error: ${err.message}"
-                                                                        }
-                                                                }
-                                                            }
-                                                        } else {
-                                                            onReadChapter(
-                                                                details.id,
-                                                                mediaTitle,
-                                                                item.number,
-                                                                srcName,
-                                                                item.url
-                                                            )
-                                                        }
-                                                    },
-                                                    onManageReposClick = onOpenExtensionSettings
-                                                )
-                                            }
-                                        }
+                                        )
                                     }
 
                                     com.anisync.android.presentation.details.components.DetailsBottomTab.COMMENTS -> {
@@ -811,11 +919,22 @@ fun MediaDetailsScreen(
                 }
 
                 // Floating AnymeX-style 3-tab bottom switcher inside Details (Info | Watching/Reading | Comments)
-                shownDetails?.let { details ->
+                shownDetails?.let { safeDetails ->
+                    val currentProgress = safeDetails.listProgress ?: 0
+                    val continueItem = remember(playingItems, currentProgress) {
+                        playingItems.firstOrNull { it.number == currentProgress + 1 }
+                            ?: playingItems.firstOrNull()
+                    }
                     com.anisync.android.presentation.details.components.AnymeXDetailsFloatingBar(
                         selectedTab = detailsBottomTab,
-                        isAnime = details.type == MediaType.ANIME,
+                        isAnime = isAnime,
                         onSelectTab = { detailsBottomTab = it },
+                        continueItem = continueItem,
+                        continueSeriesTitle = mediaTitle,
+                        continueThumbnailUrl = safeDetails.cover.url() ?: safeDetails.coverUrl,
+                        onContinueClick = if (continueItem != null && activeSource != null) {
+                            { launchPlayingItem(activeSource, continueItem) }
+                        } else null,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .navigationBarsPadding()

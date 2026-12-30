@@ -123,7 +123,12 @@ fun ExtensionBrowseScreen(
     val scope = rememberCoroutineScope()
 
     fun loadCatalog() {
-        scope.launch {
+        val handler = kotlinx.coroutines.CoroutineExceptionHandler { _, t ->
+            cards = emptyList()
+            errorMessage = "${t.javaClass.simpleName}: ${t.message ?: "Failed to load ${extension.name}"}"
+            isLoading = false
+        }
+        scope.launch(handler) {
             isLoading = true
             errorMessage = null
             if (extension.engine == ExtensionEngine.MIHON && mihonFilters.isEmpty()) {

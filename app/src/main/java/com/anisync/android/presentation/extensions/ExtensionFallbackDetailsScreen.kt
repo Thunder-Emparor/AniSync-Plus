@@ -40,18 +40,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import coil3.compose.AsyncImage
+import com.anisync.android.extension.ExtensionDownloadStatus
 import com.anisync.android.extension.ExtensionEngine
 import com.anisync.android.extension.ExtensionFallbackDetail
 import com.anisync.android.extension.ExtensionItem
+import com.anisync.android.extension.ExtensionMediaItem
 import com.anisync.android.extension.ExtensionType
 import com.anisync.android.presentation.details.components.AnymeXCommentsPanel
 import com.anisync.android.presentation.details.components.AnymeXDetailsFloatingBar
+import com.anisync.android.presentation.details.components.AnymeXPlayingTabContent
 import com.anisync.android.presentation.details.components.DetailsBottomTab
-import com.anisync.android.presentation.details.components.ExtensionSourcesAndEpisodesPanel
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.launch
 
 /**
@@ -73,7 +77,10 @@ fun ExtensionFallbackDetailsScreen(
     viewModel: ExtensionSettingsViewModel = hiltViewModel()
 ) {
     val allExtensions by viewModel.repository.extensions.collectAsState()
-    val extension = remember(allExtensions, extensionId, extensionName, isAnime) {
+    val downloadsMap by viewModel.repository.downloads.collectAsState()
+    val uriHandler = LocalUriHandler.current
+
+    val fallbackExt = remember(allExtensions, extensionId, extensionName, isAnime) {
         allExtensions.find { it.id == extensionId } ?: ExtensionItem(
             id = extensionId,
             name = extensionName,
@@ -84,6 +91,8 @@ fun ExtensionFallbackDetailsScreen(
         )
     }
 
+    var activeItemUrl by rememberSaveable(itemUrl) { mutableStateOf(itemUrl) }
+    var activeMatchedTitle by rememberSaveable(initialTitle) { mutableStateOf(initialTitle) }
     var selectedTab by rememberSaveable { mutableStateOf(DetailsBottomTab.MEDIA) }
     var isLoading by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -96,225 +105,282 @@ fun ExtensionFallbackDetailsScreen(
         )
     }
     val scope = rememberCoroutineScope()
+    val mediaKey = remember(fallbackExt.id, activeItemUrl) {
+        "fb_${fallbackExt.id}_${activeItemUrl.hashCode()}"
+    }
 
-    LaunchedEffect(extension.id, itemUrl) {
+    LaunchedEffect(fallbackExt.id, activeItemUrl) {
         isLoading = true
         errorMessage = null
         viewModel.repository.getDetailsFromExtension(
-            extension = extension,
-            itemUrl = itemUrl,
-            fallbackTitle = initialTitle,
+            extension = fallbackExt,
+            itemUrl = activeItemUrl,
+            fallbackTitle = activeMatchedTitle,
             fallbackCover = initialCoverUrl.takeIf { it.isNotBlank() }
         ).onSuccess { loaded ->
             detail = loaded
         }.onFailure { err ->
-            errorMessage = "${extension.name}: ${err.message}"
+            errorMessage = "${fallbackExt.name}: ${err.message}"
         }
         isLoading = false
+    }
+
+    val launchItem: (ExtensionMediaItem) -> Unit = { item ->
+        val dlKey = viewModel.repository.buildDownloadKey(
+            extensionId = fallbackExt.id,
+            mediaKey = mediaKey,
+            isAnime = isAnime,
+            itemUrl = item.url,
+            number = item.number
+        )
+        val completedDl = downloadsMap[dlKey]?.takeIf {
+            it.status == ExtensionDownloadStatus.COMPLETED && it.localPath.isNotBlank()
+        }
+        if (isAnime) {
+            if (completedDl != null) {
+                onPlayEpisode(0, detail.title, item.number, "file://${completedDl.localPath}", "", "", "")
+            } else {
+                val handler = CoroutineExceptionHandler { _, t -> errorMessage = "Stream error: ${t.message}" }
+                scope.launch(handler) {
+                    viewModel.repository.loadStreamLinks(fallbackExt, item.url)
+                        .onSuccess { links ->
+                            val best = links.firstOrNull()
+                            if (best != null) {
+                                onPlayEpisode(0, detail.title, item.number, best.url, best.referer, best.origin, best.userAgent)
+                            } else {
+                                errorMessage = "No playable links extracted"
+                            }
+                        }
+                        .onFailure { err -> errorMessage = "Stream error: ${err.message}" }
+                }
+            }
+        } else {
+            val targetUrl = completedDl?.let { "local_chapter://${it.localPath}" } ?: item.url
+            onReadChapter(0, detail.title, item.number, fallbackExt.name, targetUrl)
+        }
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    listOf(
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                        MaterialTheme.colorScheme.background
-                    )
-                )
-            )
+            .background(MaterialTheme.colorScheme.background)
     ) {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 110.dp)
-        ) {
-            item {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    IconButton(
-                        onClick = onBackClick,
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f))
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        verticalAlignment = Alignment.Bottom
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                            modifier = Modifier
-                                .width(106.dp)
-                                .height(150.dp)
-                        ) {
-                            if (!detail.coverUrl.isNullOrBlank()) {
-                                AsyncImage(
-                                    model = detail.coverUrl,
-                                    contentDescription = detail.title,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
+        when (selectedTab) {
+            DetailsBottomTab.MEDIA -> {
+                AnymeXPlayingTabContent(
+                    isAnime = isAnime,
+                    mediaTitle = detail.title,
+                    posterUrl = detail.coverUrl,
+                    fallbackBackdropUrl = detail.coverUrl,
+                    statusLabel = detail.status.ifBlank { fallbackExt.name },
+                    trackLabel = "Source Only",
+                    trackActive = false,
+                    customListLabel = "Overview",
+                    inCustomList = false,
+                    currentProgress = 0,
+                    sources = listOf(fallbackExt),
+                    activeSource = fallbackExt,
+                    autoSelect = false,
+                    matchedShowTitle = activeMatchedTitle,
+                    isSearchingSource = isLoading,
+                    loadError = errorMessage,
+                    onlineItems = detail.items,
+                    downloadsMap = downloadsMap,
+                    mediaKey = mediaKey,
+                    repository = viewModel.repository,
+                    topContentSpacer = true,
+                    onCoverClick = { selectedTab = DetailsBottomTab.INFO },
+                    onTrackClick = { selectedTab = DetailsBottomTab.INFO },
+                    onCustomListClick = { selectedTab = DetailsBottomTab.INFO },
+                    onToggleAutoSelect = {},
+                    onSelectSource = {},
+                    onShieldClick = {
+                        val url = viewModel.repository.getSourceBaseUrl(fallbackExt)
+                        if (!url.isNullOrBlank()) runCatching { uriHandler.openUri(url) }
+                    },
+                    onManageReposClick = onOpenExtensionSettings,
+                    onWrongTitlePicked = { card ->
+                        activeItemUrl = card.url
+                        activeMatchedTitle = card.title
+                    },
+                    onOnlineItemClick = { item, _ -> launchItem(item) },
+                    onDownloadedItemClick = { dl ->
+                        if (isAnime) {
+                            onPlayEpisode(0, detail.title, dl.itemNumber, "file://${dl.localPath}", "", "", "")
+                        } else {
+                            onReadChapter(0, detail.title, dl.itemNumber, fallbackExt.name, "local_chapter://${dl.localPath}")
                         }
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = MaterialTheme.colorScheme.secondaryContainer
-                            ) {
-                                Text(
-                                    text = "${extension.name} · Source Only",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    }
+                )
+            }
+
+            else -> {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 110.dp)
+                ) {
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(
+                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                                            MaterialTheme.colorScheme.background
+                                        )
+                                    )
                                 )
-                            }
-                            if (detail.status.isNotBlank()) {
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .statusBarsPadding()
+                                    .padding(top = 56.dp, start = 16.dp, end = 16.dp, bottom = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                verticalAlignment = Alignment.Bottom
+                            ) {
                                 Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    modifier = Modifier
+                                        .width(106.dp)
+                                        .height(150.dp)
                                 ) {
+                                    if (!detail.coverUrl.isNullOrBlank()) {
+                                        AsyncImage(
+                                            model = detail.coverUrl,
+                                            contentDescription = detail.title,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = MaterialTheme.colorScheme.secondaryContainer
+                                    ) {
+                                        Text(
+                                            text = "${fallbackExt.name} · Source Only",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                    if (detail.status.isNotBlank()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = MaterialTheme.colorScheme.surfaceContainerHigh
+                                        ) {
+                                            Text(
+                                                text = detail.status,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
                                     Text(
-                                        text = detail.status,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                        text = detail.title,
+                                        style = MaterialTheme.typography.headlineSmall,
+                                        fontWeight = FontWeight.ExtraBold
                                     )
                                 }
                             }
+                        }
+                    }
+
+                    if (isLoading) {
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(24.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator()
+                            }
+                        }
+                    } else if (errorMessage != null) {
+                        item {
                             Text(
-                                text = detail.title,
-                                style = MaterialTheme.typography.headlineSmall,
-                                fontWeight = FontWeight.ExtraBold
+                                text = errorMessage.orEmpty(),
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                             )
                         }
                     }
-                }
-            }
 
-            if (isLoading) {
-                item {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator()
-                    }
-                }
-            } else if (errorMessage != null) {
-                item {
-                    Text(
-                        text = errorMessage.orEmpty(),
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                    )
-                }
-            }
-
-            when (selectedTab) {
-                DetailsBottomTab.INFO -> {
-                    item {
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainer,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp)
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    if (selectedTab == DetailsBottomTab.INFO) {
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp)
                             ) {
-                                Text(
-                                    text = "Synopsis",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = detail.description.ifBlank { "No description provided by ${extension.name}." },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                if (detail.genres.isNotEmpty()) {
-                                    Spacer(Modifier.height(4.dp))
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
                                     Text(
-                                        text = detail.genres.joinToString(" · "),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.primary
+                                        text = "Synopsis",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
                                     )
+                                    Text(
+                                        text = detail.description.ifBlank { "No description provided by ${fallbackExt.name}." },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    if (detail.genres.isNotEmpty()) {
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            text = detail.genres.joinToString(" · "),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
                                 }
                             }
                         }
-                    }
-                }
-
-                DetailsBottomTab.MEDIA -> {
-                    item {
-                        ExtensionSourcesAndEpisodesPanel(
-                            isAnime = isAnime,
-                            sources = listOf(extension),
-                            selectedSourceId = extension.id,
-                            autoSelect = false,
-                            items = detail.items,
-                            onToggleAutoSelect = {},
-                            onSelectSource = {},
-                            onItemClick = { item, srcName ->
-                                if (isAnime) {
-                                    scope.launch {
-                                        viewModel.repository.loadStreamLinks(extension, item.url)
-                                            .onSuccess { links ->
-                                                val best = links.firstOrNull()
-                                                if (best != null) {
-                                                    onPlayEpisode(
-                                                        0,
-                                                        detail.title,
-                                                        item.number,
-                                                        best.url,
-                                                        best.referer,
-                                                        best.origin,
-                                                        best.userAgent
-                                                    )
-                                                } else {
-                                                    errorMessage = "No playable links extracted"
-                                                }
-                                            }
-                                            .onFailure { err -> errorMessage = "Stream error: ${err.message}" }
-                                    }
-                                } else {
-                                    onReadChapter(0, detail.title, item.number, srcName, item.url)
-                                }
-                            },
-                            onManageReposClick = onOpenExtensionSettings
-                        )
-                    }
-                }
-
-                DetailsBottomTab.COMMENTS -> {
-                    item {
-                        AnymeXCommentsPanel(mediaTitle = detail.title)
+                    } else {
+                        item {
+                            AnymeXCommentsPanel(mediaTitle = detail.title)
+                        }
                     }
                 }
             }
         }
 
+        // Top floating Back button
+        IconButton(
+            onClick = onBackClick,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f))
+        ) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+        }
+
+        val continueItem = remember(detail.items) { detail.items.firstOrNull() }
         AnymeXDetailsFloatingBar(
             selectedTab = selectedTab,
             isAnime = isAnime,
             onSelectTab = { selectedTab = it },
+            continueItem = continueItem,
+            continueSeriesTitle = detail.title,
+            continueThumbnailUrl = detail.coverUrl,
+            onContinueClick = continueItem?.let { item -> { launchItem(item) } },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
         )
     }
 }
+
