@@ -7,6 +7,7 @@ import android.graphics.BitmapRegionDecoder
 import android.graphics.Rect
 import android.os.Build
 import android.util.LruCache
+import com.anisync.android.data.AppSettings
 import dagger.hilt.android.qualifiers.ApplicationContext
 import eu.kanade.tachiyomi.source.model.FilterList
 import kotlinx.coroutines.Dispatchers
@@ -37,7 +38,8 @@ import javax.inject.Singleton
  */
 @Singleton
 class ExtensionRepository @Inject constructor(
-    @ApplicationContext private val context: Context
+    @ApplicationContext private val context: Context,
+    val appSettings: AppSettings
 ) {
     private val prefs = context.getSharedPreferences("extensions_store_v2", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -91,13 +93,38 @@ class ExtensionRepository @Inject constructor(
     private val _sandboxMode = MutableStateFlow(true)
     val sandboxMode: StateFlow<Boolean> = _sandboxMode.asStateFlow()
 
-    /** NSFW (18+) extensions visibility across Extension Settings and Extension Mode (hidden by default). */
-    private val _showNsfwExtensions = MutableStateFlow(prefs.getBoolean(KEY_SHOW_NSFW, false))
-    val showNsfwExtensions: StateFlow<Boolean> = _showNsfwExtensions.asStateFlow()
+    /** NSFW (18+) extensions visibility bound directly to AniList Settings -> Show adult content (18+). */
+    val showNsfwExtensions: StateFlow<Boolean> = appSettings.showAdultContent
 
     fun setShowNsfwExtensions(show: Boolean) {
-        _showNsfwExtensions.value = show
-        prefs.edit().putBoolean(KEY_SHOW_NSFW, show).apply()
+        appSettings.setShowAdultContent(show)
+    }
+
+    fun setCloudStreamCategory(item: ExtensionItem, category: ExtensionStreamCategory) {
+        if (item.engine != ExtensionEngine.CLOUDSTREAM) return
+        val map = loadCategoryOverrides().toMutableMap()
+        map[item.id] = category.name
+        prefs.edit().putString(KEY_CS_CATEGORY_OVERRIDES, json.encodeToString(map)).apply()
+        val updated = _extensions.value.map { ext ->
+            if (ext.id == item.id) ext.copy(streamCategory = category) else ext
+        }
+        _extensions.value = updated
+        saveExtensions(updated)
+    }
+
+    private fun loadCategoryOverrides(): Map<String, String> {
+        val raw = prefs.getString(KEY_CS_CATEGORY_OVERRIDES, null) ?: return emptyMap()
+        return runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrDefault(emptyMap())
+    }
+
+    private fun applyCategoryOverride(
+        item: ExtensionItem,
+        overrides: Map<String, String> = loadCategoryOverrides(),
+    ): ExtensionItem {
+        if (item.engine != ExtensionEngine.CLOUDSTREAM) return item
+        val overrideName = overrides[item.id] ?: return item
+        val cat = runCatching { ExtensionStreamCategory.valueOf(overrideName) }.getOrNull() ?: return item
+        return item.copy(streamCategory = cat)
     }
 
     private val _downloadRootPath = MutableStateFlow(
@@ -255,9 +282,16 @@ class ExtensionRepository @Inject constructor(
     }
 
     fun getInstalledFor(type: ExtensionType): List<ExtensionItem> {
-        val allowNsfw = _showNsfwExtensions.value
+        val allowNsfw = showNsfwExtensions.value
         return _extensions.value
-            .filter { it.type == type && it.status != ExtensionStatus.AVAILABLE && (allowNsfw || !it.isNsfw) }
+            .filter {
+                it.type == type &&
+                    it.status != ExtensionStatus.AVAILABLE &&
+                    (allowNsfw || !it.isNsfw) &&
+                    (type != ExtensionType.ANIME ||
+                        it.engine != ExtensionEngine.CLOUDSTREAM ||
+                        it.streamCategory == ExtensionStreamCategory.ANIME)
+            }
             .sortedWith(compareByDescending<ExtensionItem> { it.recommended }.thenBy { it.name })
     }
 
@@ -1317,7 +1351,9 @@ class ExtensionRepository @Inject constructor(
     private fun mergeDiscovered(discovered: List<ExtensionItem>) {
         val installedPkgs = mihonEngine.getInstalledExtensions().associateBy { it.pkgName }
         val byId = _extensions.value.associateBy { it.id }.toMutableMap()
-        discovered.forEach { item ->
+        val overrides = loadCategoryOverrides()
+        discovered.forEach { rawItem ->
+            val item = applyCategoryOverride(rawItem, overrides)
             val current = byId[item.id]
             val systemOrSandbox = if (item.engine == ExtensionEngine.MIHON) installedPkgs[item.pkgName] else null
             when {
@@ -1337,13 +1373,15 @@ class ExtensionRepository @Inject constructor(
                     byId[item.id] = current.copy(
                         latestVersion = item.latestVersion,
                         downloadUrl = item.downloadUrl,
-                        status = ExtensionStatus.UPDATE_AVAILABLE
+                        status = ExtensionStatus.UPDATE_AVAILABLE,
+                        streamCategory = applyCategoryOverride(item, overrides).streamCategory
                     )
                 }
                 else -> byId[item.id] = current.copy(
                     downloadUrl = item.downloadUrl,
                     iconUrl = item.iconUrl ?: current.iconUrl,
                     isNsfw = item.isNsfw || current.isNsfw,
+                    streamCategory = applyCategoryOverride(item, overrides).streamCategory,
                 )
             }
         }
@@ -1401,7 +1439,10 @@ class ExtensionRepository @Inject constructor(
 
     private fun loadExtensions(): List<ExtensionItem> {
         val saved = prefs.getString(KEY_EXTS, null) ?: return emptyList()
-        return runCatching { json.decodeFromString<List<ExtensionItem>>(saved) }.getOrDefault(emptyList())
+        val overrides = loadCategoryOverrides()
+        return runCatching {
+            json.decodeFromString<List<ExtensionItem>>(saved).map { applyCategoryOverride(it, overrides) }
+        }.getOrDefault(emptyList())
     }
 
     private fun saveExtensions(list: List<ExtensionItem>) {
@@ -1434,6 +1475,6 @@ class ExtensionRepository @Inject constructor(
         const val KEY_READER_SETTINGS = "reader_settings_json"
         const val KEY_DOWNLOAD_ROOT = "download_root_path"
         const val KEY_DOWNLOAD_FOLDER_CONFIGURED = "download_folder_configured"
-        const val KEY_SHOW_NSFW = "show_nsfw_extensions"
+        const val KEY_CS_CATEGORY_OVERRIDES = "cs_category_overrides_json"
     }
 }

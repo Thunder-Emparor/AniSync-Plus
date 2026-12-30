@@ -107,14 +107,11 @@ object AnimeStreamProbe {
         }
         try {
             var peek = peek(client, url, headers, withRange = true)
-            if (peek.code == 416 || peek.code == 400 || peek.code == 501) {
+            if (peek.code == 416 || peek.code == 400 || peek.code == 501 || peek.code == 403) {
                 peek = peek(client, url, headers, withRange = false)
             }
             if (peek.code == 404 || peek.code == 410) {
-                return@withContext StreamProbe(
-                    StreamKind.ERROR,
-                    note = "The host answered HTTP ${peek.code} for this stream (link expired or removed).",
-                )
+                return@withContext StreamProbe(byHintOrExt, detail = describe(peek))
             }
             if (peek.code !in 200..299) {
                 return@withContext StreamProbe(byHintOrExt, detail = describe(peek))

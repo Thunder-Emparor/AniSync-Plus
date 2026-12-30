@@ -154,15 +154,21 @@ private fun RowScope.NavBarStyleTile(style: NavBarStyle, selected: Boolean, onCl
     val label = when (style) {
         NavBarStyle.ANCHORED -> R.string.setting_nav_bar_style_anchored
         NavBarStyle.FLOATING -> R.string.setting_nav_bar_style_floating_short
+        NavBarStyle.SPLIT_CAPSULE -> R.string.setting_nav_bar_style_capsule_short
     }
     SettingsChoiceTile(selected = selected, onClick = onClick, modifier = Modifier.weight(1f)) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(12.dp)
+            modifier = Modifier.padding(10.dp)
         ) {
             NavBarSketch(style)
-            Text(text = stringResource(label), style = MaterialTheme.typography.labelLarge)
+            Text(
+                text = stringResource(label),
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -185,36 +191,88 @@ private fun NavBarSketch(style: NavBarStyle) {
             Box(Modifier.fillMaxWidth(0.75f).height(8.dp).background(colors.surfaceContainerHighest, CircleShape))
             Box(Modifier.fillMaxWidth(0.5f).height(8.dp).background(colors.surfaceContainerHighest, CircleShape))
         }
-        val barModifier = when (style) {
-            NavBarStyle.ANCHORED -> Modifier
-                .fillMaxWidth()
-                .height(26.dp)
-                .background(colors.surfaceContainerHigh, RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp))
-            NavBarStyle.FLOATING -> Modifier
-                .padding(start = 12.dp, end = 12.dp, bottom = 8.dp)
-                .fillMaxWidth()
-                .height(24.dp)
-                .shadow(3.dp, RoundedCornerShape(12.dp))
-                .background(colors.surfaceContainerHigh, RoundedCornerShape(12.dp))
-        }
-        Row(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .then(barModifier),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            repeat(5) { index ->
+        if (style == NavBarStyle.SPLIT_CAPSULE) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(start = 10.dp, end = 10.dp, bottom = 8.dp)
+                    .fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(22.dp)
+                        .shadow(3.dp, CircleShape)
+                        .background(colors.surfaceContainerHigh, CircleShape)
+                        .padding(horizontal = 5.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(20.dp)
+                            .height(14.dp)
+                            .background(colors.surfaceContainerHighest, CircleShape)
+                    )
+                    repeat(3) {
+                        Box(
+                            modifier = Modifier
+                                .width(7.dp)
+                                .height(7.dp)
+                                .background(colors.onSurfaceVariant.copy(alpha = 0.5f), CircleShape)
+                        )
+                    }
+                }
                 Box(
                     modifier = Modifier
-                        .width(if (index == 0) 20.dp else 8.dp)
-                        .height(8.dp)
-                        .background(
-                            if (index == 0) colors.secondaryContainer
-                            else colors.onSurfaceVariant.copy(alpha = 0.5f),
-                            CircleShape
-                        )
-                )
+                        .width(22.dp)
+                        .height(22.dp)
+                        .shadow(3.dp, CircleShape)
+                        .background(colors.surfaceContainerHigh, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(9.dp)
+                            .height(9.dp)
+                            .background(colors.primary, CircleShape)
+                    )
+                }
+            }
+        } else {
+            val barModifier = when (style) {
+                NavBarStyle.ANCHORED -> Modifier
+                    .fillMaxWidth()
+                    .height(26.dp)
+                    .background(colors.surfaceContainerHigh, RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp))
+                NavBarStyle.FLOATING, NavBarStyle.SPLIT_CAPSULE -> Modifier
+                    .padding(start = 12.dp, end = 12.dp, bottom = 8.dp)
+                    .fillMaxWidth()
+                    .height(24.dp)
+                    .shadow(3.dp, RoundedCornerShape(12.dp))
+                    .background(colors.surfaceContainerHigh, RoundedCornerShape(12.dp))
+            }
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .then(barModifier),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                repeat(5) { index ->
+                    Box(
+                        modifier = Modifier
+                            .width(if (index == 0) 20.dp else 8.dp)
+                            .height(8.dp)
+                            .background(
+                                if (index == 0) colors.secondaryContainer
+                                else colors.onSurfaceVariant.copy(alpha = 0.5f),
+                                CircleShape
+                            )
+                    )
+                }
             }
         }
     }

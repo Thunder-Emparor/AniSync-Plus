@@ -125,7 +125,8 @@ enum class RecapDelivery {
  */
 enum class NavBarStyle {
     ANCHORED,
-    FLOATING
+    FLOATING,
+    SPLIT_CAPSULE
 }
 
 /**

@@ -107,6 +107,10 @@ import com.anisync.android.presentation.components.alert.RateLimitNotice
 import com.anisync.android.presentation.components.alert.TopToastHost
 import com.anisync.android.presentation.components.navigation.CompactNavBar
 import com.anisync.android.presentation.components.navigation.CompactNavBarItem
+import com.anisync.android.presentation.components.navigation.HaloOneThumbSwitcher
+import com.anisync.android.presentation.components.navigation.SplitCapsuleLeftItem
+import com.anisync.android.presentation.components.navigation.SplitCapsuleNavBar
+import com.anisync.android.presentation.components.navigation.SplitCapsuleTrailingButton
 import com.anisync.android.presentation.navigation.AniSyncNavHost
 import com.anisync.android.presentation.navigation.Discover
 import com.anisync.android.presentation.navigation.Downloads
@@ -351,6 +355,7 @@ fun MainScreen(
     val navBarCornerRadius by viewModel.navBarCornerRadius.collectAsStateWithLifecycle()
     val navTabOrder by viewModel.navTabOrder.collectAsStateWithLifecycle()
     val hiddenNavTabs by viewModel.hiddenNavTabs.collectAsStateWithLifecycle()
+    val activeMediaType by viewModel.activeMediaType.collectAsStateWithLifecycle()
     val navBarSuppressor = remember { MainNavBarSuppressor() }
 
     // Cold-launch restore: open on the tab pinned under Open on, or else the tab the user
@@ -437,6 +442,9 @@ fun MainScreen(
                     navBarCornerRadius = navBarCornerRadius,
                     navTabOrder = navTabOrder,
                     hiddenNavTabs = hiddenNavTabs,
+                    activeMediaType = activeMediaType,
+                    onSelectMediaType = viewModel::switchAppMediaMode,
+                    onHaloComingSoon = viewModel::showHaloComingSoon,
                     onTabSelected = viewModel::onMainTabSelected,
                     onTabTapped = viewModel::onTabTapped,
                     onTabSearch = viewModel::onTabSearchRequested,
@@ -450,6 +458,9 @@ fun MainScreen(
                     unreadNotificationCount = unreadNotificationCount,
                     navTabOrder = navTabOrder,
                     hiddenNavTabs = hiddenNavTabs,
+                    activeMediaType = activeMediaType,
+                    onSelectMediaType = viewModel::switchAppMediaMode,
+                    onHaloComingSoon = viewModel::showHaloComingSoon,
                     onTabSelected = viewModel::onMainTabSelected,
                     onTabTapped = viewModel::onTabTapped,
                     onTabSearch = viewModel::onTabSearchRequested,
@@ -494,6 +505,9 @@ private fun CompactNavLayout(
     navBarCornerRadius: Float,
     navTabOrder: List<String>,
     hiddenNavTabs: Set<String>,
+    activeMediaType: com.anisync.android.type.MediaType,
+    onSelectMediaType: (com.anisync.android.type.MediaType) -> Unit,
+    onHaloComingSoon: (String) -> Unit,
     onTabSelected: (String) -> Unit,
     onTabTapped: (MainTab, Boolean) -> Unit,
     onTabSearch: (MainTab) -> Unit,
@@ -501,6 +515,16 @@ private fun CompactNavLayout(
     toastHost: @Composable () -> Unit
 ) {
     var barHeightPx by remember { mutableIntStateOf(0) }
+    val navBackStackEntryState = navController.currentBackStackEntryAsState()
+    val navBarSuppressor = LocalMainNavBarSuppressor.current
+    val showHalo by remember(navBarSuppressor) {
+        derivedStateOf {
+            val entry = navBackStackEntryState.value
+            entry?.destination?.isMainTab() == true &&
+                navBarSuppressor?.isSuppressed != true &&
+                navBarSuppressor?.hidesOn(entry.id) != true
+        }
+    }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
@@ -549,7 +573,7 @@ private fun CompactNavLayout(
                 )
             }
 
-            if (navBarStyle == NavBarStyle.FLOATING) {
+            if (navBarStyle == NavBarStyle.FLOATING || navBarStyle == NavBarStyle.SPLIT_CAPSULE) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -558,7 +582,7 @@ private fun CompactNavLayout(
                     MainBottomBar(
                         navController = navController,
                         unreadNotificationCount = unreadNotificationCount,
-                        style = NavBarStyle.FLOATING,
+                        style = navBarStyle,
                         showLabels = navBarShowLabels,
                         cornerRadius = navBarCornerRadius,
                         navTabOrder = navTabOrder,
@@ -570,6 +594,14 @@ private fun CompactNavLayout(
                     )
                 }
             }
+
+            HaloOneThumbSwitcher(
+                visible = showHalo,
+                activeMediaType = activeMediaType,
+                onSelectMediaType = onSelectMediaType,
+                onComingSoon = onHaloComingSoon,
+                bottomClearance = barInset,
+            )
 
             supportPrompt(barInset + 12.dp)
 
@@ -591,6 +623,9 @@ private fun RailNavLayout(
     unreadNotificationCount: Int,
     navTabOrder: List<String>,
     hiddenNavTabs: Set<String>,
+    activeMediaType: com.anisync.android.type.MediaType,
+    onSelectMediaType: (com.anisync.android.type.MediaType) -> Unit,
+    onHaloComingSoon: (String) -> Unit,
     onTabSelected: (String) -> Unit,
     onTabTapped: (MainTab, Boolean) -> Unit,
     onTabSearch: (MainTab) -> Unit,
@@ -602,6 +637,10 @@ private fun RailNavLayout(
     // active tab can publish into it and the rail can render it.
     val railFabState = remember { RailFabState() }
     val railInset = remember { RailInset() }
+    val railBackStackEntry by navController.currentBackStackEntryAsState()
+    val railSuppressor = LocalMainNavBarSuppressor.current
+    val showHaloRail = (railBackStackEntry?.destination?.isMainTab() == true) &&
+        railSuppressor?.isSuppressed != true
 
     Box(
         modifier = Modifier
@@ -631,6 +670,13 @@ private fun RailNavLayout(
                 }
             }
         }
+        HaloOneThumbSwitcher(
+            visible = showHaloRail,
+            activeMediaType = activeMediaType,
+            onSelectMediaType = onSelectMediaType,
+            onComingSoon = onHaloComingSoon,
+            bottomClearance = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
+        )
         supportPrompt(WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 24.dp)
         toastHost()
     }
@@ -718,64 +764,137 @@ private fun MainBottomBar(
         enter = enterAnim,
         exit = exitAnim
     ) {
-        CompactNavBar(
-            style = style,
-            cornerRadius = cornerRadius,
-            modifier = Modifier.onSizeChanged { onHeightChanged(it.height) }
-        ) {
-            val currentDestination = navBackStackEntryState.value?.destination
-
-            navItems.forEach { item ->
-                val isSelected = tabSwitches.isSelected(item, currentDestination)
-                val isProfile = item.routeClass == Profile::class
-                val showBadge = isProfile && unreadNotificationCount > 0
-                val iconVector =
-                    if (isSelected) item.selectedIcon else item.unselectedIcon
-                val itemTitle = stringResource(item.titleResId)
-
-                CompactNavBarItem(
-                    selected = isSelected,
-                    onClick = {
-                        // Every tap reaches the handler, since both taps of the double-tap
-                        // shortcut count whether or not they land on the open tab.
-                        if (!isSelected) {
-                            tabSwitches.request(item, onTabSelected)
-                        }
-                        onTabTapped(item.tab, isSelected)
-                    },
-                    modifier = navItemModifier(item.tab, itemTitle, onTabSearch),
-                    icon = {
-                        Icon(
-                            imageVector = iconVector,
-                            contentDescription = itemTitle
-                        )
-                    },
-                    label = {
-                        Text(
-                            text = itemTitle,
-                            style = if (navItems.size >= 6) {
-                                MaterialTheme.typography.labelSmall
-                            } else {
-                                MaterialTheme.typography.labelMedium
+        val currentDestination = navBackStackEntryState.value?.destination
+        if (style == NavBarStyle.SPLIT_CAPSULE && navItems.size >= 2) {
+            val leftItems = navItems.dropLast(1)
+            val trailingItem = navItems.last()
+            SplitCapsuleNavBar(
+                cornerRadius = cornerRadius,
+                modifier = Modifier.onSizeChanged { onHeightChanged(it.height) },
+                leftContent = {
+                    leftItems.forEach { item ->
+                        val isSelected = tabSwitches.isSelected(item, currentDestination)
+                        val isProfile = item.routeClass == Profile::class
+                        val showBadge = isProfile && unreadNotificationCount > 0
+                        val iconVector = if (isSelected) item.selectedIcon else item.unselectedIcon
+                        val itemTitle = stringResource(item.titleResId)
+                        SplitCapsuleLeftItem(
+                            selected = isSelected,
+                            onClick = {
+                                if (!isSelected) tabSwitches.request(item, onTabSelected)
+                                onTabTapped(item.tab, isSelected)
                             },
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
+                            modifier = navItemModifier(item.tab, itemTitle, onTabSearch),
+                            icon = { Icon(imageVector = iconVector, contentDescription = itemTitle) },
+                            label = {
+                                Text(
+                                    text = itemTitle,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            showLabel = showLabels,
+                            badge = if (showBadge) {
+                                {
+                                    ProfileNavBarIconWithBadge(
+                                        iconVector = iconVector,
+                                        title = itemTitle,
+                                        unreadCount = unreadNotificationCount,
+                                        isSelected = isSelected,
+                                    )
+                                }
+                            } else null,
                         )
-                    },
-                    showLabel = showLabels,
-                    badge = if (showBadge) {
-                        {
-                            ProfileNavBarIconWithBadge(
-                                iconVector = iconVector,
-                                title = itemTitle,
-                                unreadCount = unreadNotificationCount,
-                                isSelected = isSelected
+                    }
+                },
+                trailingContent = {
+                    val isSelected = tabSwitches.isSelected(trailingItem, currentDestination)
+                    val isProfile = trailingItem.routeClass == Profile::class
+                    val showBadge = isProfile && unreadNotificationCount > 0
+                    val iconVector = if (isSelected) trailingItem.selectedIcon else trailingItem.unselectedIcon
+                    val itemTitle = stringResource(trailingItem.titleResId)
+                    SplitCapsuleTrailingButton(
+                        selected = isSelected,
+                        onClick = {
+                            if (!isSelected) tabSwitches.request(trailingItem, onTabSelected)
+                            onTabTapped(trailingItem.tab, isSelected)
+                        },
+                        modifier = navItemModifier(trailingItem.tab, itemTitle, onTabSearch),
+                        icon = { Icon(imageVector = iconVector, contentDescription = itemTitle) },
+                        badge = if (showBadge) {
+                            {
+                                ProfileNavBarIconWithBadge(
+                                    iconVector = iconVector,
+                                    title = itemTitle,
+                                    unreadCount = unreadNotificationCount,
+                                    isSelected = isSelected,
+                                )
+                            }
+                        } else null,
+                    )
+                },
+            )
+        } else {
+            CompactNavBar(
+                style = style,
+                cornerRadius = cornerRadius,
+                modifier = Modifier.onSizeChanged { onHeightChanged(it.height) }
+            ) {
+                navItems.forEach { item ->
+                    val isSelected = tabSwitches.isSelected(item, currentDestination)
+                    val isProfile = item.routeClass == Profile::class
+                    val showBadge = isProfile && unreadNotificationCount > 0
+                    val iconVector =
+                        if (isSelected) item.selectedIcon else item.unselectedIcon
+                    val itemTitle = stringResource(item.titleResId)
+
+                    CompactNavBarItem(
+                        selected = isSelected,
+                        onClick = {
+                            // Every tap reaches the handler, since both taps of the double-tap
+                            // shortcut count whether or not they land on the open tab.
+                            if (!isSelected) {
+                                tabSwitches.request(item, onTabSelected)
+                            }
+                            onTabTapped(item.tab, isSelected)
+                        },
+                        modifier = navItemModifier(item.tab, itemTitle, onTabSearch),
+                        icon = {
+                            Icon(
+                                imageVector = iconVector,
+                                contentDescription = itemTitle
                             )
-                        }
-                    } else null
-                )
+                        },
+                        label = {
+                            Text(
+                                text = itemTitle,
+                                style = if (navItems.size >= 6) {
+                                    MaterialTheme.typography.labelSmall
+                                } else {
+                                    MaterialTheme.typography.labelMedium
+                                },
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        showLabel = showLabels,
+                        badge = if (showBadge) {
+                            {
+                                ProfileNavBarIconWithBadge(
+                                    iconVector = iconVector,
+                                    title = itemTitle,
+                                    unreadCount = unreadNotificationCount,
+                                    isSelected = isSelected
+                                )
+                            }
+                        } else null
+                    )
+                }
             }
         }
     }

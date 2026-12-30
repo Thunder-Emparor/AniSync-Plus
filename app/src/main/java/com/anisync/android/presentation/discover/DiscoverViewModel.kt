@@ -19,6 +19,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.Calendar
@@ -55,9 +59,15 @@ class DiscoverViewModel @Inject constructor(
     private val parked = HashMap<MediaType, DiscoverFeeds>()
 
     init {
+        com.anisync.android.extension.AppModeSync.onLibraryModeChanged(_uiState.value.mediaType)
         observeSectionOrder()
         loadRails(rails.dueOnOpen(_uiState.value.mediaType, _uiState.value.sectionOrder), keepOnError = true)
         observeTabReselect()
+        appSettings.discoverMediaType
+            .drop(1)
+            .distinctUntilChanged()
+            .onEach { type -> onMediaTypeChange(type) }
+            .launchIn(viewModelScope)
     }
 
     /** The bottom bar's reselect gestures: scroll back to the top, or open the search overlay. */

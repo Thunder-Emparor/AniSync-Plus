@@ -386,7 +386,9 @@ fun MediaDetailsScreen(
                     .filter {
                         it.type == extType &&
                             it.status != com.anisync.android.extension.ExtensionStatus.AVAILABLE &&
-                            (showNsfwExtensions || !it.isNsfw)
+                            (showNsfwExtensions || !it.isNsfw) &&
+                            (!isAnime || it.engine != com.anisync.android.extension.ExtensionEngine.CLOUDSTREAM ||
+                                it.streamCategory == com.anisync.android.extension.ExtensionStreamCategory.ANIME)
                     }
                     .sortedWith(
                         compareByDescending<com.anisync.android.extension.ExtensionItem> { it.recommended }

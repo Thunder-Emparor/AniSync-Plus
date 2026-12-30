@@ -123,7 +123,7 @@ fun DiscoverBrowseRail(
             )
             ConnectedToggleSegment(
                 icon = Icons.Default.Extension,
-                label = "Extension Mode",
+                label = "Extensions",
                 selected = extensionModeActive,
                 leading = false,
                 showLabel = true,

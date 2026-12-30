@@ -17,6 +17,7 @@ import androidx.compose.material.icons.outlined.DataUsage
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.DynamicFeed
 import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Info
@@ -255,6 +256,7 @@ private fun screenRow(destination: NavDestination): TrailRow {
         destination.hasRoute<SettingsDeveloperTools>() -> Icons.Outlined.Build to R.string.settings_developer_tools
         destination.hasRoute<SettingsFontPlayground>() -> Icons.Outlined.TextFields to R.string.font_playground_title
         destination.hasRoute<SettingsRecapBuilder>() -> Icons.Outlined.Build to R.string.dev_recap_builder
+        destination.hasRoute<ExtensionSettings>() -> Icons.Outlined.Extension to R.string.extensions_title
         else -> Icons.AutoMirrored.Outlined.ArrowBack to R.string.back
     }
     return TrailRow(icon, stringResource(title))

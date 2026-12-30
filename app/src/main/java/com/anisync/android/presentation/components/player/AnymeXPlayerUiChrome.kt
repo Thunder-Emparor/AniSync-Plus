@@ -1,6 +1,12 @@
 package com.anisync.android.presentation.components.player
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -15,6 +21,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -37,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -48,16 +56,21 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
@@ -116,7 +129,8 @@ fun AnymeXFlowerBadge(
 
 /**
  * Material 3 Expressive seek slider matching AnymeX's player & reader bars:
- * thick rounded progress track + tall vertical pill handle with subtle framing gap.
+ * supports DefaultM3 (pill thumb), Capsule, and Wavy animated styles, buffered track,
+ * OP/ED skip segment highlights, and optional scrubbing preview tooltip.
  */
 @Composable
 fun AnymeXExpressiveSlider(
@@ -129,13 +143,34 @@ fun AnymeXExpressiveSlider(
     inactiveTrackColor: Color = MaterialTheme.colorScheme.surfaceContainerHighest,
     bufferedTrackColor: Color = activeTrackColor.copy(alpha = 0.35f),
     thumbColor: Color = MaterialTheme.colorScheme.primary,
+    segmentColor: Color = MaterialTheme.colorScheme.tertiary,
     trackHeight: Dp = 8.dp,
     thumbHeight: Dp = 26.dp,
+    sliderStyle: String = "DefaultM3",
+    isPlaying: Boolean = false,
+    skipSegments: List<Pair<Float, Float>> = emptyList(),
+    totalDurationMs: Long = 0L,
+    onScrubStart: (() -> Unit)? = null,
+    onScrubEnd: (() -> Unit)? = null,
 ) {
     val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
-    val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
+    val externalFraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
     var widthPx by remember { mutableIntStateOf(1) }
-    var dragFraction by remember { mutableFloatStateOf(fraction) }
+    var isDragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableFloatStateOf(externalFraction) }
+    val displayFraction = if (isDragging) dragFraction else externalFraction
+    val density = LocalDensity.current
+
+    val wavePhase by rememberInfiniteTransition(label = "wavePhase").animateFloat(
+        initialValue = 0f,
+        targetValue = (2f * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "waveOffset",
+    )
+    val showWave = sliderStyle.equals("Wavy", ignoreCase = true)
 
     Box(
         modifier = modifier
@@ -144,14 +179,18 @@ fun AnymeXExpressiveSlider(
             .onSizeChanged { widthPx = it.width.coerceAtLeast(1) }
             .pointerInput(valueRange) {
                 detectTapGestures { offset ->
+                    onScrubStart?.invoke()
                     val nextFrac = (offset.x / widthPx.toFloat()).coerceIn(0f, 1f)
                     dragFraction = nextFrac
                     onValueChange(valueRange.start + nextFrac * span)
+                    onScrubEnd?.invoke()
                 }
             }
             .pointerInput(valueRange) {
                 detectHorizontalDragGestures(
                     onDragStart = { startOffset ->
+                        isDragging = true
+                        onScrubStart?.invoke()
                         val nextFrac = (startOffset.x / widthPx.toFloat()).coerceIn(0f, 1f)
                         dragFraction = nextFrac
                         onValueChange(valueRange.start + nextFrac * span)
@@ -161,62 +200,157 @@ fun AnymeXExpressiveSlider(
                         val nextFrac = (change.position.x / widthPx.toFloat()).coerceIn(0f, 1f)
                         dragFraction = nextFrac
                         onValueChange(valueRange.start + nextFrac * span)
-                    }
+                    },
+                    onDragEnd = {
+                        isDragging = false
+                        onScrubEnd?.invoke()
+                    },
+                    onDragCancel = {
+                        isDragging = false
+                        onScrubEnd?.invoke()
+                    },
                 )
             },
         contentAlignment = Alignment.Center,
     ) {
+        if (isDragging && totalDurationMs > 0L) {
+            val previewSec = ((displayFraction * totalDurationMs) / 1000L).coerceAtLeast(0L)
+            val m = previewSec / 60L
+            val s = previewSec % 60L
+            val h = m / 60L
+            val previewStr = if (h > 0L) "%d:%02d:%02d".format(h, m % 60L, s) else "%02d:%02d".format(m, s)
+            val thumbOffsetX = ((widthPx * displayFraction) - with(density) { 28.dp.toPx() })
+                .coerceIn(0f, (widthPx - with(density) { 58.dp.toPx() }).coerceAtLeast(0f))
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.inverseSurface,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .offset { IntOffset(thumbOffsetX.roundToInt(), with(density) { (-38).dp.roundToPx() }) },
+            ) {
+                Text(
+                    text = previewStr,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.inverseOnSurface,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                )
+            }
+        }
+
         Canvas(modifier = Modifier.fillMaxWidth().height(thumbHeight)) {
             val w = size.width
             val h = size.height
             val cy = h / 2f
-            val trkH = trackHeight.toPx().coerceAtMost(h)
+            val trkH = if (sliderStyle.equals("Capsule", ignoreCase = true)) 12.dp.toPx().coerceAtMost(h) else trackHeight.toPx().coerceAtMost(h)
             val trkTop = cy - trkH / 2f
             val corner = CornerRadius(trkH / 2f, trkH / 2f)
             val thumbW = 5.dp.toPx()
-            val gap = 4.dp.toPx()
+            val gap = if (sliderStyle.equals("Capsule", ignoreCase = true)) 0f else 4.dp.toPx()
             val usableW = (w - thumbW).coerceAtLeast(1f)
-            val thumbX = (usableW * fraction).coerceIn(0f, usableW)
+            val thumbX = (usableW * displayFraction).coerceIn(0f, usableW)
 
-            // Active track on left of thumb
-            val activeEnd = (thumbX - gap).coerceAtLeast(0f)
-            if (activeEnd > 1f) {
-                drawRoundRect(
-                    color = activeTrackColor,
-                    topLeft = Offset(0f, trkTop),
-                    size = Size(activeEnd, trkH),
-                    cornerRadius = corner,
-                )
-            }
-
-            // Inactive track on right of thumb
-            val inactiveStart = (thumbX + thumbW + gap).coerceAtMost(w)
-            val inactiveW = (w - inactiveStart).coerceAtLeast(0f)
-            if (inactiveW > 1f) {
+            // Base full background for Capsule style
+            if (sliderStyle.equals("Capsule", ignoreCase = true)) {
                 drawRoundRect(
                     color = inactiveTrackColor,
-                    topLeft = Offset(inactiveStart, trkTop),
-                    size = Size(inactiveW, trkH),
+                    topLeft = Offset(0f, trkTop),
+                    size = Size(w, trkH),
                     cornerRadius = corner,
                 )
                 val bufEnd = (w * bufferedFraction.coerceIn(0f, 1f))
-                if (bufEnd > inactiveStart + 2f) {
+                if (bufEnd > 2f) {
                     drawRoundRect(
                         color = bufferedTrackColor,
+                        topLeft = Offset(0f, trkTop),
+                        size = Size(bufEnd, trkH),
+                        cornerRadius = corner,
+                    )
+                }
+                val activeW = (w * displayFraction).coerceAtLeast(trkH)
+                drawRoundRect(
+                    color = activeTrackColor,
+                    topLeft = Offset(0f, trkTop),
+                    size = Size(activeW.coerceAtMost(w), trkH),
+                    cornerRadius = corner,
+                )
+            } else {
+                // Active track on left of thumb (Wavy or Straight)
+                val activeEnd = (thumbX - gap).coerceAtLeast(0f)
+                if (activeEnd > 1f) {
+                    if (showWave && activeEnd > 12f) {
+                        val amp = if (isPlaying) 3.dp.toPx() else 1.5.dp.toPx()
+                        val freq = 0.085f
+                        val phase = if (isPlaying) wavePhase else 0f
+                        val wavePath = Path()
+                        val step = 4.dp.toPx().coerceAtLeast(4f)
+                        var x = 0f
+                        while (x <= activeEnd) {
+                            val y = cy + amp * sin(x * freq - phase)
+                            if (x == 0f) wavePath.moveTo(x, y) else wavePath.lineTo(x, y)
+                            x += step
+                        }
+                        wavePath.lineTo(activeEnd, cy + amp * sin(activeEnd * freq - phase))
+                        drawPath(
+                            path = wavePath,
+                            color = activeTrackColor,
+                            style = Stroke(width = trkH * 0.72f, cap = StrokeCap.Round),
+                        )
+                    } else {
+                        drawRoundRect(
+                            color = activeTrackColor,
+                            topLeft = Offset(0f, trkTop),
+                            size = Size(activeEnd, trkH),
+                            cornerRadius = corner,
+                        )
+                    }
+                }
+
+                // Inactive track on right of thumb
+                val inactiveStart = (thumbX + thumbW + gap).coerceAtMost(w)
+                val inactiveW = (w - inactiveStart).coerceAtLeast(0f)
+                if (inactiveW > 1f) {
+                    drawRoundRect(
+                        color = inactiveTrackColor,
                         topLeft = Offset(inactiveStart, trkTop),
-                        size = Size((bufEnd - inactiveStart).coerceAtMost(inactiveW), trkH),
+                        size = Size(inactiveW, trkH),
+                        cornerRadius = corner,
+                    )
+                    val bufEnd = (w * bufferedFraction.coerceIn(0f, 1f))
+                    if (bufEnd > inactiveStart + 2f) {
+                        drawRoundRect(
+                            color = bufferedTrackColor,
+                            topLeft = Offset(inactiveStart, trkTop),
+                            size = Size((bufEnd - inactiveStart).coerceAtMost(inactiveW), trkH),
+                            cornerRadius = corner,
+                        )
+                    }
+                }
+            }
+
+            // Skip Intro/Outro OP/ED segment markers on track
+            skipSegments.forEach { (startFrac, endFrac) ->
+                val sx = (w * startFrac.coerceIn(0f, 1f))
+                val ex = (w * endFrac.coerceIn(0f, 1f))
+                if (ex > sx + 2f) {
+                    drawRoundRect(
+                        color = segmentColor.copy(alpha = 0.85f),
+                        topLeft = Offset(sx, trkTop),
+                        size = Size((ex - sx).coerceAtLeast(4f), trkH),
                         cornerRadius = corner,
                     )
                 }
             }
 
-            // Expressive vertical pill thumb
-            drawRoundRect(
-                color = thumbColor,
-                topLeft = Offset(thumbX, 0f),
-                size = Size(thumbW, h),
-                cornerRadius = CornerRadius(thumbW / 2f, thumbW / 2f),
-            )
+            // Expressive vertical pill thumb (unless pure Capsule without pill handle)
+            if (!sliderStyle.equals("Capsule", ignoreCase = true) || isDragging) {
+                drawRoundRect(
+                    color = thumbColor,
+                    topLeft = Offset(thumbX, 0f),
+                    size = Size(thumbW, h),
+                    cornerRadius = CornerRadius(thumbW / 2f, thumbW / 2f),
+                )
+            }
         }
     }
 }

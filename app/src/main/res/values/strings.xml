@@ -2696,6 +2696,8 @@
     <string name="setting_media_artwork_theming_short_desc">Tint a title’s page with its cover art</string>
     <string name="settings_section_bottom_bar">Bottom bar</string>
     <string name="setting_nav_bar_style_floating_short">Floating</string>
+    <string name="setting_nav_bar_style_capsule_short">Capsule</string>
+    <string name="extensions_title">Extensions</string>
     <string name="settings_section_avatars">Avatars</string>
     <string name="avatar_shape_short_clover">8-leaf</string>
     <string name="avatar_shape_short_clover_4_leaf">4-leaf</string>

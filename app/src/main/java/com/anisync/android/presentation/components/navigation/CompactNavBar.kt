@@ -57,7 +57,7 @@ fun CompactNavBar(
     val radiusDp = cornerRadius.dp
 
     when (style) {
-        NavBarStyle.FLOATING -> {
+        NavBarStyle.FLOATING, NavBarStyle.SPLIT_CAPSULE -> {
             // Outer padding floats the pill above the system nav bar with margins.
             Box(
                 modifier = modifier

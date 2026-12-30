@@ -212,6 +212,15 @@ class LibraryViewModel @Inject constructor(
         }.launchIn(viewModelScope)
 
         observeLibraryData()
+        appSettings.libraryMediaType
+            .drop(1)
+            .distinctUntilChanged()
+            .onEach { type ->
+                if (_uiState.value.mediaType != type) {
+                    onAction(LibraryAction.OnMediaTypeChange(type))
+                }
+            }
+            .launchIn(viewModelScope)
     }
 
     fun onAction(action: LibraryAction) {

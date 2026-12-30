@@ -180,6 +180,25 @@ class CloudStreamExtensionEngine(
                             name.contains("NSFW", ignoreCase = true) ||
                             desc.contains("NSFW", ignoreCase = true) ||
                             normalized.contains("nsfw", ignoreCase = true)
+                        val hasAnimeType = tvTypes.any {
+                            it.equals("Anime", true) ||
+                                it.equals("AnimeMovie", true) ||
+                                it.equals("OVA", true) ||
+                                it.equals("Cartoon", true)
+                        }
+                        val hasTvOrMovieOnly = tvTypes.isNotEmpty() && !hasAnimeType && tvTypes.any {
+                            it.equals("Movie", true) ||
+                                it.equals("TvSeries", true) ||
+                                it.equals("AsianDrama", true) ||
+                                it.equals("Documentary", true) ||
+                                it.equals("Live", true) ||
+                                it.equals("Torrent", true)
+                        }
+                        val streamCategory = if (hasTvOrMovieOnly) {
+                            ExtensionStreamCategory.TV_MOVIE
+                        } else {
+                            ExtensionStreamCategory.ANIME
+                        }
                         val localFile = File(pluginDir, "${safeFileName(internal)}.cs3")
                         discovered += ExtensionItem(
                             id = "cs_$internal",
@@ -198,6 +217,7 @@ class CloudStreamExtensionEngine(
                             repoUrl = normalized,
                             localPath = if (localFile.exists()) localFile.absolutePath else "",
                             isNsfw = isNsfw,
+                            streamCategory = streamCategory,
                         )
                     }
                 }

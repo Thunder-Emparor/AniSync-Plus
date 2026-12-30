@@ -141,7 +141,7 @@ fun LibraryOverflowMenu(
             }
         )
         item(
-            text = "Extension Settings",
+            text = "Extensions",
             leadingIcon = Icons.Outlined.Extension,
             onClick = {
                 onDismiss()

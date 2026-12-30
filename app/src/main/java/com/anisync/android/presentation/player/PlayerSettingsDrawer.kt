@@ -40,8 +40,10 @@ import androidx.compose.material.icons.filled.PlayCircleOutline
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Waves
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -89,6 +91,7 @@ fun PlayerSettingsDrawer(
     config: PlayerSettingsConfig,
     onUpdateConfig: ((PlayerSettingsConfig) -> PlayerSettingsConfig) -> Unit,
     onOpenSubtitles: () -> Unit,
+    onOpenSyncSubtitles: () -> Unit,
     onOpenAudioTracks: () -> Unit,
     onOpenExternalNow: () -> Unit,
     onDismiss: () -> Unit,
@@ -102,7 +105,10 @@ fun PlayerSettingsDrawer(
     var showSpeedDialog by remember { mutableStateOf(false) }
     var showResizeDialog by remember { mutableStateOf(false) }
     var showSeekDialog by remember { mutableStateOf(false) }
+    var showMegaSeekDialog by remember { mutableStateOf(false) }
     var showVisualDialog by remember { mutableStateOf(false) }
+    var showSliderStyleDialog by remember { mutableStateOf(false) }
+    var showDecoderDialog by remember { mutableStateOf(false) }
 
     Box(modifier = Modifier.fillMaxSize()) {
         AnimatedVisibility(visible = visible, enter = fadeIn(), exit = fadeOut()) {
@@ -208,6 +214,26 @@ fun PlayerSettingsDrawer(
                                 icon = Icons.Default.FastForward,
                                 onClick = { showSeekDialog = true },
                             )
+                            AnymeXSettingsTile(
+                                title = "Mega / Intro Skip",
+                                subtitle = "+${config.megaSeekDurationSeconds} seconds",
+                                icon = Icons.Default.FastForward,
+                                onClick = { showMegaSeekDialog = true },
+                            )
+                            AnymeXSettingsToggleTile(
+                                title = "Slide to Seek",
+                                subtitle = "Horizontal scrub gesture with preview pill",
+                                icon = Icons.Default.TouchApp,
+                                checked = config.slideToSeekEnabled,
+                                onCheckedChange = { v -> onUpdateConfig { it.copy(slideToSeekEnabled = v) } },
+                            )
+                            AnymeXSettingsToggleTile(
+                                title = "Hold for 2x Speed",
+                                subtitle = "Press and hold; slide vertically to vary speed",
+                                icon = Icons.Default.Speed,
+                                checked = config.holdFor2xEnabled,
+                                onCheckedChange = { v -> onUpdateConfig { it.copy(holdFor2xEnabled = v) } },
+                            )
                             AnymeXSettingsToggleTile(
                                 title = "Swipe Gestures",
                                 subtitle = "Vertical slide for brightness & volume",
@@ -216,6 +242,20 @@ fun PlayerSettingsDrawer(
                                 onCheckedChange = { v ->
                                     onUpdateConfig { it.copy(swipeGesturesEnabled = v) }
                                 },
+                            )
+                            AnymeXSettingsToggleTile(
+                                title = "Auto-Skip Intro (OP)",
+                                subtitle = "5s countdown when Opening segment begins",
+                                icon = Icons.Default.FastForward,
+                                checked = config.autoSkipIntro,
+                                onCheckedChange = { v -> onUpdateConfig { it.copy(autoSkipIntro = v) } },
+                            )
+                            AnymeXSettingsToggleTile(
+                                title = "Auto-Skip Outro (ED)",
+                                subtitle = "5s countdown when Ending segment begins",
+                                icon = Icons.Default.FastForward,
+                                checked = config.autoSkipOutro,
+                                onCheckedChange = { v -> onUpdateConfig { it.copy(autoSkipOutro = v) } },
                             )
                             AnymeXSettingsToggleTile(
                                 title = "Auto-Play Next Episode",
@@ -228,7 +268,7 @@ fun PlayerSettingsDrawer(
 
                         AnymeXSettingsAccordionCard(
                             title = "Subtitles & Audio",
-                            subtitle = "Track selection, text size & readability",
+                            subtitle = "Track selection, sync offset, text size & readability",
                             icon = Icons.Default.Subtitles,
                             expanded = subtitlesExpanded,
                             onToggleExpand = { subtitlesExpanded = !subtitlesExpanded },
@@ -238,6 +278,12 @@ fun PlayerSettingsDrawer(
                                 subtitle = "Choose active embedded or external captions",
                                 icon = Icons.Default.Subtitles,
                                 onClick = onOpenSubtitles,
+                            )
+                            AnymeXSettingsTile(
+                                title = "Sync Subtitles",
+                                subtitle = "Offset: ${if (config.subtitleDelayMs >= 0) "+${config.subtitleDelayMs}" else config.subtitleDelayMs} ms",
+                                icon = Icons.Default.Sync,
+                                onClick = onOpenSyncSubtitles,
                             )
                             AnymeXSettingsTile(
                                 title = "Audio Track",
@@ -269,11 +315,17 @@ fun PlayerSettingsDrawer(
 
                         AnymeXSettingsAccordionCard(
                             title = "Shaders & Engine",
-                            subtitle = "Visual tone preset & Media3 OkHttp pipeline",
+                            subtitle = "Progress slider, decoder mode & color presets",
                             icon = Icons.Default.AutoAwesome,
                             expanded = engineExpanded,
                             onToggleExpand = { engineExpanded = !engineExpanded },
                         ) {
+                            AnymeXSettingsTile(
+                                title = "Progress Slider Style",
+                                subtitle = config.sliderStyle,
+                                icon = Icons.Default.Waves,
+                                onClick = { showSliderStyleDialog = true },
+                            )
                             AnymeXSettingsTile(
                                 title = "Visual Preset",
                                 subtitle = config.visualPreset,
@@ -281,9 +333,14 @@ fun PlayerSettingsDrawer(
                                 onClick = { showVisualDialog = true },
                             )
                             AnymeXSettingsTile(
-                                title = "Playback Engine",
-                                subtitle = "Jetpack Media3 ExoPlayer + OkHttp Headers",
+                                title = "Hardware Decoding",
+                                subtitle = when (config.hardwareDecodingMode) {
+                                    "yes" -> "Hardware Strict (MediaCodec)"
+                                    "no" -> "Software Preferred"
+                                    else -> "Auto (HW with Fallback)"
+                                },
                                 icon = Icons.Default.Memory,
+                                onClick = { showDecoderDialog = true },
                             )
                         }
 
@@ -348,8 +405,56 @@ fun PlayerSettingsDrawer(
             onDismiss = { showSeekDialog = false },
         )
     }
+    if (showMegaSeekDialog) {
+        val seeks = listOf(60, 85, 90, 120)
+        OptionPickerDialog(
+            title = "Mega / Intro Skip Duration",
+            options = seeks,
+            selected = config.megaSeekDurationSeconds,
+            labelOf = { "+$it seconds" },
+            onSelect = { sec ->
+                onUpdateConfig { it.copy(megaSeekDurationSeconds = sec) }
+                showMegaSeekDialog = false
+            },
+            onDismiss = { showMegaSeekDialog = false },
+        )
+    }
+    if (showSliderStyleDialog) {
+        val styles = listOf("Wavy", "Capsule", "DefaultM3")
+        OptionPickerDialog(
+            title = "Progress Slider Style",
+            options = styles,
+            selected = config.sliderStyle,
+            labelOf = { it },
+            onSelect = { st ->
+                onUpdateConfig { it.copy(sliderStyle = st) }
+                showSliderStyleDialog = false
+            },
+            onDismiss = { showSliderStyleDialog = false },
+        )
+    }
+    if (showDecoderDialog) {
+        val modes = listOf("auto", "yes", "no")
+        OptionPickerDialog(
+            title = "Hardware Decoding Mode",
+            options = modes,
+            selected = config.hardwareDecodingMode,
+            labelOf = {
+                when (it) {
+                    "yes" -> "HW Only (MediaCodec)"
+                    "no" -> "SW Preferred"
+                    else -> "Auto (HW + Fallback)"
+                }
+            },
+            onSelect = { m ->
+                onUpdateConfig { it.copy(hardwareDecodingMode = m) }
+                showDecoderDialog = false
+            },
+            onDismiss = { showDecoderDialog = false },
+        )
+    }
     if (showVisualDialog) {
-        val presets = listOf("Off", "Crisp", "Vivid", "Warm Cinema")
+        val presets = listOf("Off", "Crisp", "Vivid", "Warm Cinema", "Darkroom")
         OptionPickerDialog(
             title = "Visual Color Preset",
             options = presets,

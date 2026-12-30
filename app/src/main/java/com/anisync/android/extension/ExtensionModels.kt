@@ -13,6 +13,11 @@ enum class ExtensionEngine(val displayName: String) {
     MIHON("Mihon")
 }
 
+enum class ExtensionStreamCategory(val label: String) {
+    ANIME("Anime"),
+    TV_MOVIE("TV / Movie")
+}
+
 enum class ExtensionStatus {
     INSTALLED,
     AVAILABLE,
@@ -61,7 +66,8 @@ data class ExtensionItem(
     val localPath: String = "",
     val sourceClass: String = "",
     val sourceCount: Int = 1,
-    val isNsfw: Boolean = false
+    val isNsfw: Boolean = false,
+    val streamCategory: ExtensionStreamCategory = ExtensionStreamCategory.ANIME
 )
 
 data class ExtensionCatalogCard(
@@ -211,9 +217,17 @@ data class PlayerSettingsConfig(
     val ambientMode: Boolean = false,
     val autoPlayNext: Boolean = true,
     val doubleTapSeekSeconds: Int = 10,
+    val megaSeekDurationSeconds: Int = 85,
     val swipeGesturesEnabled: Boolean = true,
+    val slideToSeekEnabled: Boolean = true,
+    val holdFor2xEnabled: Boolean = true,
+    val autoSkipIntro: Boolean = false,
+    val autoSkipOutro: Boolean = false,
+    val hardwareDecodingMode: String = "auto",
+    val sliderStyle: String = "Wavy",
     val subtitleFontSizeSp: Float = 18f,
     val subtitleBgOpacity: Float = 0.5f,
+    val subtitleDelayMs: Long = 0L,
     val visualPreset: String = "Off"
 )
 

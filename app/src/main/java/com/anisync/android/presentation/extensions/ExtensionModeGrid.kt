@@ -2,7 +2,6 @@ package com.anisync.android.presentation.extensions
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,20 +17,16 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -49,16 +44,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import coil3.compose.AsyncImage
+import com.anisync.android.extension.ExtensionEngine
 import com.anisync.android.extension.ExtensionIconRequest
 import com.anisync.android.extension.ExtensionItem
 import com.anisync.android.extension.ExtensionStatus
+import com.anisync.android.extension.ExtensionStreamCategory
 import com.anisync.android.extension.ExtensionType
 import com.anisync.android.type.MediaType
 
 /**
- * Categorized Extension Grid shown inside Discovery when Extension Mode is toggled active.
- * Strictly labels providers as CloudStream / Mihon, groups NSFW (18+) into its own category,
- * and respects the Show/Hide NSFW preference (hidden by default).
+ * Categorized Extension Grid shown inside Discovery when Extensions is toggled active.
+ * - Mode-locked: when Anime mode is active, displays ONLY Anime-categorized extensions
+ *   (TV/Movie CloudStream plugins are excluded until re-tagged in Extensions settings).
+ * - Centralizes NSFW visibility directly to AniList Settings (`AppSettings.showAdultContent`).
  */
 @Composable
 fun ExtensionModeGrid(
@@ -70,15 +68,31 @@ fun ExtensionModeGrid(
 ) {
     val allExtensions by viewModel.repository.extensions.collectAsState()
     val showNsfw by viewModel.repository.showNsfwExtensions.collectAsState()
-    var categoryFilter by remember(mediaType, showNsfw) { mutableIntStateOf(0) } // 0 = All, 1 = Safe, 2 = NSFW
+    var categoryFilter by remember(mediaType, showNsfw) { mutableIntStateOf(0) } // 0 = All, 1 = General, 2 = NSFW
 
     val targetType = if (mediaType == MediaType.MANGA) ExtensionType.MANGA else ExtensionType.ANIME
     val allInstalledForType = remember(allExtensions, targetType) {
         allExtensions
-            .filter { it.type == targetType && it.status != ExtensionStatus.AVAILABLE }
+            .filter {
+                it.type == targetType &&
+                    it.status != ExtensionStatus.AVAILABLE &&
+                    (targetType != ExtensionType.ANIME ||
+                        it.engine != ExtensionEngine.CLOUDSTREAM ||
+                        it.streamCategory == ExtensionStreamCategory.ANIME)
+            }
             .sortedWith(compareByDescending<ExtensionItem> { it.recommended }.thenBy { it.name })
     }
-    val hiddenNsfwCount = remember(allInstalledForType) {
+    val hiddenTvMovieCount = remember(allExtensions, targetType, showNsfw) {
+        if (targetType != ExtensionType.ANIME) 0
+        else allExtensions.count {
+            it.type == ExtensionType.ANIME &&
+                it.status != ExtensionStatus.AVAILABLE &&
+                (showNsfw || !it.isNsfw) &&
+                it.engine == ExtensionEngine.CLOUDSTREAM &&
+                it.streamCategory != ExtensionStreamCategory.ANIME
+        }
+    }
+    val visibleNsfwCount = remember(allInstalledForType) {
         allInstalledForType.count { it.isNsfw }
     }
     val visibleInstalled = remember(allInstalledForType, showNsfw, categoryFilter) {
@@ -104,47 +118,31 @@ fun ExtensionModeGrid(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (targetType == ExtensionType.ANIME) "CloudStream" else "Mihon",
+                    text = if (targetType == ExtensionType.ANIME) "CloudStream · Anime" else "Mihon · Manga",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = if (!showNsfw && hiddenNsfwCount > 0) {
-                        "${visibleInstalled.size} installed · $hiddenNsfwCount NSFW hidden"
-                    } else {
-                        "${visibleInstalled.size} installed · Tap any source to browse"
+                    text = buildString {
+                        append("${visibleInstalled.size} installed")
+                        if (hiddenTvMovieCount > 0) append(" · $hiddenTvMovieCount TV/Movie filtered")
+                        if (!showNsfw && visibleNsfwCount > 0) append(" · $visibleNsfwCount 18+ hidden")
                     },
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                FilterChip(
-                    selected = showNsfw,
-                    onClick = { viewModel.repository.setShowNsfwExtensions(!showNsfw) },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = if (showNsfw) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                            contentDescription = if (showNsfw) "Hide NSFW" else "Show NSFW",
-                            modifier = Modifier.size(16.dp)
-                        )
-                    },
-                    label = { Text(if (showNsfw) "18+ On" else "18+ Off") }
-                )
-                IconButton(onClick = onOpenSettings) {
-                    Icon(Icons.Default.Settings, contentDescription = "Extension Settings")
-                }
+            IconButton(onClick = onOpenSettings) {
+                Icon(Icons.Default.Settings, contentDescription = "Extensions")
             }
         }
 
-        if (showNsfw && allInstalledForType.isNotEmpty()) {
+        if (showNsfw && allInstalledForType.isNotEmpty() && visibleNsfwCount > 0) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -161,7 +159,7 @@ fun ExtensionModeGrid(
                 FilterChip(
                     selected = categoryFilter == 2,
                     onClick = { categoryFilter = 2 },
-                    label = { Text("NSFW 18+ ($hiddenNsfwCount)") }
+                    label = { Text("NSFW ($visibleNsfwCount)") }
                 )
             }
         }
@@ -175,24 +173,21 @@ fun ExtensionModeGrid(
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        text = if (!showNsfw && hiddenNsfwCount > 0) {
-                            "Only NSFW (18+) extensions are installed and currently hidden"
-                        } else if (categoryFilter == 2) {
-                            "No installed NSFW (18+) extensions"
-                        } else {
-                            "No ${if (targetType == ExtensionType.ANIME) "CloudStream" else "Mihon"} extensions installed"
+                        text = when {
+                            !showNsfw && visibleNsfwCount > 0 ->
+                                "18+ extensions are hidden by AniList Content Filter"
+                            hiddenTvMovieCount > 0 ->
+                                "Installed CloudStream plugins are tagged TV / Movie"
+                            categoryFilter == 2 ->
+                                "No installed NSFW (18+) extensions"
+                            else ->
+                                "No ${if (targetType == ExtensionType.ANIME) "Anime CloudStream" else "Mihon"} extensions installed"
                         },
                         style = MaterialTheme.typography.titleSmall
                     )
                     Spacer(Modifier.height(10.dp))
-                    if (!showNsfw && hiddenNsfwCount > 0) {
-                        OutlinedButton(onClick = { viewModel.repository.setShowNsfwExtensions(true) }) {
-                            Text("Show NSFW ($hiddenNsfwCount)")
-                        }
-                        Spacer(Modifier.height(8.dp))
-                    }
                     Button(onClick = onOpenSettings) {
-                        Text("Open Extension Settings")
+                        Text("Open Extensions")
                     }
                 }
             }
