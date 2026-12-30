@@ -12,10 +12,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -25,23 +21,25 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Core extension, repository, and fast manga page preloading/caching engine.
- *
- * - Supports CloudStream repository indexes (repo.json) for Anime.
- * - Supports Mihon repository indexes (index.min.json) for Manga.
- * - Modeled after Yugen's PageLoader.kt with LruCache memory + disk cache + OkHttp headers.
+ * Production extension repository & Yugen-style fast manga page cache.
+ * - Zero hardcoded/dummy repositories or pre-installed placeholder extensions.
+ * - Delegates Mihon (Manga) repos, APK install/uninstall, and PathClassLoader calls to [MihonExtensionEngine].
+ * - Delegates CloudStream (Anime) `repo.json -> plugins.json`, `.cs3` downloads, and DexClassLoader calls to [CloudStreamExtensionEngine].
  */
 @Singleton
 class ExtensionRepository @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
-    private val prefs = context.getSharedPreferences("extensions_store", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences("extensions_store_v2", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
+
+    val mihonEngine = MihonExtensionEngine(context, httpClient, json)
+    val cloudStreamEngine = CloudStreamExtensionEngine(context, httpClient, json)
 
     private val pageCacheDir = File(context.cacheDir, "manga_page_cache").apply { mkdirs() }
     private val memoryCache = object : LruCache<String, Bitmap>(
@@ -53,7 +51,7 @@ class ExtensionRepository @Inject constructor(
     private val _repos = MutableStateFlow(loadRepos())
     val repos: StateFlow<List<ExtensionRepo>> = _repos.asStateFlow()
 
-    private val _extensions = MutableStateFlow(loadExtensions())
+    private val _extensions = MutableStateFlow(mergeWithSystemInstalled(loadExtensions()))
     val extensions: StateFlow<List<ExtensionItem>> = _extensions.asStateFlow()
 
     private val _autoSelectSource = MutableStateFlow(prefs.getBoolean(KEY_AUTO_SELECT, true))
@@ -64,152 +62,147 @@ class ExtensionRepository @Inject constructor(
         prefs.edit().putBoolean(KEY_AUTO_SELECT, enabled).apply()
     }
 
+    /**
+     * Re-scans PackageManager for newly installed or uninstalled Mihon `tachiyomi.extension` APKs.
+     */
+    fun rescanInstalledPackages() {
+        val merged = mergeWithSystemInstalled(_extensions.value)
+        _extensions.value = merged
+        saveExtensions(merged)
+    }
+
     fun getInstalledFor(type: ExtensionType): List<ExtensionItem> =
         _extensions.value
             .filter { it.type == type && it.status != ExtensionStatus.AVAILABLE }
             .sortedWith(compareByDescending<ExtensionItem> { it.recommended }.thenBy { it.name })
 
-    fun addRepository(url: String, type: ExtensionType): ExtensionRepo {
+    /**
+     * Adds a repository URL, fetches its live manifest (`repo.json -> plugins.json` or `index.min.json`),
+     * and merges discovered extensions into the local catalog.
+     */
+    suspend fun addAndSyncRepository(url: String, type: ExtensionType): Result<Int> {
         val cleanUrl = url.trim()
         val engine = if (type == ExtensionType.ANIME) ExtensionEngine.CLOUDSTREAM else ExtensionEngine.MIHON
-        val name = cleanUrl
-            .removePrefix("https://")
-            .removePrefix("http://")
-            .substringBefore("/")
-            .ifBlank { engine.displayName }
-        val repo = ExtensionRepo(url = cleanUrl, name = name, type = type, engine = engine)
-        val updated = (_repos.value.filterNot { it.url == cleanUrl } + repo)
-        _repos.value = updated
-        saveRepos(updated)
-        return repo
-    }
-
-    fun removeRepository(url: String) {
-        val updated = _repos.value.filterNot { it.url == url }
-        _repos.value = updated
-        saveRepos(updated)
-    }
-
-    /**
-     * Fetches and parses CloudStream repo.json or Mihon index.min.json manifests.
-     * Merges newly discovered plugins into the local catalog while keeping installed states.
-     */
-    suspend fun refreshRepository(repo: ExtensionRepo): Result<Int> = withContext(Dispatchers.IO) {
-        runCatching {
-            val request = Request.Builder()
-                .url(repo.url)
-                .header("User-Agent", ExtensionMediaItem.DEFAULT_USER_AGENT)
-                .build()
-            httpClient.newCall(request).execute().use { response ->
-                check(response.isSuccessful) { "HTTP ${response.code} fetching ${repo.url}" }
-                val body = response.body.string()
-                val discovered = when (repo.engine) {
-                    ExtensionEngine.CLOUDSTREAM -> parseCloudStreamManifest(body, repo.url)
-                    ExtensionEngine.MIHON -> parseMihonIndex(body, repo.url)
+        val placeholderRepo = ExtensionRepo(
+            url = cleanUrl,
+            name = cleanUrl.removePrefix("https://").removePrefix("http://").substringBefore("/"),
+            type = type,
+            engine = engine
+        )
+        return when (engine) {
+            ExtensionEngine.CLOUDSTREAM -> {
+                cloudStreamEngine.fetchRepository(cleanUrl).map { (resolvedRepo, items) ->
+                    saveRepoList((_repos.value.filterNot { it.url == cleanUrl } + resolvedRepo))
+                    mergeDiscovered(items)
+                    items.size
                 }
-                val existingById = _extensions.value.associateBy { it.id }.toMutableMap()
-                discovered.forEach { item ->
-                    val current = existingById[item.id]
-                    if (current == null) {
-                        existingById[item.id] = item
-                    } else if (current.status != ExtensionStatus.AVAILABLE && current.version != item.latestVersion) {
-                        existingById[item.id] = current.copy(
-                            latestVersion = item.latestVersion,
-                            status = ExtensionStatus.UPDATE_AVAILABLE
-                        )
-                    }
+            }
+            ExtensionEngine.MIHON -> {
+                mihonEngine.fetchRepository(cleanUrl).map { items ->
+                    saveRepoList((_repos.value.filterNot { it.url == cleanUrl } + placeholderRepo))
+                    mergeDiscovered(items)
+                    items.size
                 }
-                val merged = existingById.values.toList()
-                _extensions.value = merged
-                saveExtensions(merged)
-                discovered.size
             }
         }
     }
 
-    fun installOrUpdate(id: String) {
-        val updated = _extensions.value.map { ext ->
-            if (ext.id == id) {
-                ext.copy(
-                    version = ext.latestVersion,
-                    status = ExtensionStatus.INSTALLED
-                )
-            } else ext
-        }
-        _extensions.value = updated
-        saveExtensions(updated)
+    suspend fun refreshRepository(repo: ExtensionRepo): Result<Int> =
+        addAndSyncRepository(repo.url, repo.type)
+
+    fun removeRepository(url: String) {
+        saveRepoList(_repos.value.filterNot { it.url == url })
+        val pruned = _extensions.value.filterNot { it.repoUrl == url && it.status == ExtensionStatus.AVAILABLE }
+        _extensions.value = pruned
+        saveExtensions(pruned)
     }
 
-    fun uninstall(id: String) {
-        val updated = _extensions.value.map { ext ->
-            if (ext.id == id) ext.copy(status = ExtensionStatus.AVAILABLE) else ext
-        }
-        _extensions.value = updated
-        saveExtensions(updated)
-    }
-
-    fun getEpisodesFor(mediaId: Int, sourceName: String, currentProgress: Int, total: Int?): List<ExtensionMediaItem> {
-        val start = (currentProgress + 1).coerceAtLeast(1)
-        val end = (total ?: (start + 11)).coerceAtMost(start + 23)
-        return (start..end).map { ep ->
-            ExtensionMediaItem(
-                number = ep,
-                title = "Episode $ep",
-                subtitle = "$sourceName · 1080p HLS · Sub",
-                // Sample public MP4 fallback so native Media3 ExoPlayer plays out-of-the-box during testing
-                streamOrChapterUrl = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
-                referer = "",
-                origin = ""
-            )
-        }
-    }
-
-    fun getChaptersFor(mediaId: Int, sourceName: String, currentProgress: Int, total: Int?): List<ExtensionMediaItem> {
-        val start = (currentProgress + 1).coerceAtLeast(1)
-        val end = (total ?: (start + 11)).coerceAtMost(start + 23)
-        return (start..end).map { ch ->
-            ExtensionMediaItem(
-                number = ch,
-                title = "Chapter $ch",
-                subtitle = "$sourceName · Fast Yugen Loader"
-            )
-        }
-    }
-
-    fun getCatalogFor(extension: ExtensionItem, filter: ExtensionFilterMode): List<ExtensionCatalogCard> {
-        val badgePrefix = if (extension.type == ExtensionType.ANIME) "EP" else "CH"
-        val base = listOf(
-            Triple(21, "ONE PIECE", "1111"),
-            Triple(154587, "Frieren: Beyond Journey's End", "28"),
-            Triple(151807, "Solo Leveling", "12"),
-            Triple(171018, "DAN DA DAN", "12"),
-            Triple(161645, "The Apothecary Diaries", "24"),
-            Triple(153518, "Delicious in Dungeon", "24")
-        )
-        val ordered = when (filter) {
-            ExtensionFilterMode.POPULAR -> base
-            ExtensionFilterMode.LATEST -> base.reversed()
-            ExtensionFilterMode.CUSTOM -> base.sortedBy { it.second }
-        }
-        return ordered.map { (id, title, count) ->
-            ExtensionCatalogCard(
-                id = "${extension.id}_$id",
-                anilistMediaId = id,
-                title = title,
-                subtitle = extension.name,
-                badge = "$badgePrefix $count"
-            )
+    /**
+     * Real install/update:
+     * - Mihon: downloads the real `.apk` and launches Android's Package Installer via FileProvider.
+     * - CloudStream: downloads the real `.cs3` plugin file into internal app storage.
+     */
+    suspend fun installOrUpdate(item: ExtensionItem): Result<String> {
+        return when (item.engine) {
+            ExtensionEngine.MIHON -> {
+                mihonEngine.downloadAndPromptInstall(item).map {
+                    "Downloaded ${item.name}. Complete installation in Android prompt."
+                }
+            }
+            ExtensionEngine.CLOUDSTREAM -> {
+                cloudStreamEngine.downloadPlugin(item).map { file ->
+                    val updated = _extensions.value.map { ext ->
+                        if (ext.id == item.id) {
+                            ext.copy(
+                                version = ext.latestVersion,
+                                status = ExtensionStatus.INSTALLED,
+                                localPath = file.absolutePath
+                            )
+                        } else ext
+                    }
+                    _extensions.value = updated
+                    saveExtensions(updated)
+                    "Installed ${item.name} (${item.latestVersion})"
+                }
+            }
         }
     }
 
     /**
-     * Yugen-style page fetch with memory LRU + disk caching and custom HTTP headers.
+     * Real uninstall:
+     * - Mihon: triggers Android `ACTION_DELETE` uninstall prompt.
+     * - CloudStream: deletes local `.cs3` file and marks AVAILABLE.
+     */
+    fun uninstall(item: ExtensionItem) {
+        when (item.engine) {
+            ExtensionEngine.MIHON -> mihonEngine.promptUninstall(item.pkgName)
+            ExtensionEngine.CLOUDSTREAM -> {
+                cloudStreamEngine.deletePlugin(item)
+                val updated = _extensions.value.map { ext ->
+                    if (ext.id == item.id) ext.copy(status = ExtensionStatus.AVAILABLE, localPath = "") else ext
+                }
+                _extensions.value = updated
+                saveExtensions(updated)
+            }
+        }
+    }
+
+    suspend fun getCatalog(
+        extension: ExtensionItem,
+        filter: ExtensionFilterMode,
+        query: String = "",
+        page: Int = 1
+    ): Result<List<ExtensionCatalogCard>> {
+        return when (extension.engine) {
+            ExtensionEngine.MIHON -> mihonEngine.getCatalog(extension, filter, query, page)
+            ExtensionEngine.CLOUDSTREAM -> cloudStreamEngine.getCatalog(extension, filter, query)
+        }
+    }
+
+    suspend fun getChaptersForManga(
+        extension: ExtensionItem,
+        mangaUrl: String
+    ): Result<List<ExtensionMediaItem>> = mihonEngine.getChapterList(extension, mangaUrl)
+
+    suspend fun getPagesForChapter(
+        extension: ExtensionItem,
+        chapterUrl: String
+    ): Result<List<ExtensionPage>> = mihonEngine.getPageList(extension, chapterUrl)
+
+    suspend fun loadStreamLinks(
+        extension: ExtensionItem,
+        episodeUrl: String
+    ): Result<List<ExtensionStreamLink>> = cloudStreamEngine.loadLinks(extension, episodeUrl)
+
+    /**
+     * Yugen-style page fetch with LruCache memory + disk caching and custom HTTP headers.
      */
     suspend fun loadPageBitmap(
         url: String,
         referer: String = "",
         userAgent: String = ExtensionMediaItem.DEFAULT_USER_AGENT
     ): Bitmap? = withContext(Dispatchers.IO) {
+        if (url.isBlank()) return@withContext null
         val key = sha256(url)
         memoryCache.get(key)?.let { return@withContext it }
 
@@ -220,8 +213,6 @@ class ExtensionRepository @Inject constructor(
                 return@withContext bmp
             }
         }
-
-        if (url.isBlank()) return@withContext null
 
         runCatching {
             val req = Request.Builder()
@@ -242,155 +233,94 @@ class ExtensionRepository @Inject constructor(
         }.getOrNull()
     }
 
-    private fun parseCloudStreamManifest(raw: String, repoUrl: String): List<ExtensionItem> {
-        val arr: JsonArray = json.parseToJsonElement(raw).jsonArray
-        return arr.mapNotNull { el ->
-            val obj = el.jsonObject
-            val internal = obj["internalName"]?.jsonPrimitive?.content ?: return@mapNotNull null
-            val name = obj["name"]?.jsonPrimitive?.content ?: internal
-            val version = obj["version"]?.jsonPrimitive?.content ?: "1"
-            val lang = obj["language"]?.jsonPrimitive?.content?.uppercase() ?: "EN"
-            val url = obj["url"]?.jsonPrimitive?.content.orEmpty()
-            ExtensionItem(
-                id = "cs_$internal",
-                name = name,
-                type = ExtensionType.ANIME,
-                engine = ExtensionEngine.CLOUDSTREAM,
-                language = lang,
-                version = "v$version",
-                latestVersion = "v$version",
-                status = ExtensionStatus.AVAILABLE,
-                baseUrl = url,
-                repoUrl = repoUrl
-            )
+    private fun mergeDiscovered(discovered: List<ExtensionItem>) {
+        val installedPkgs = mihonEngine.getInstalledExtensions().associateBy { it.pkgName }
+        val byId = _extensions.value.associateBy { it.id }.toMutableMap()
+        discovered.forEach { item ->
+            val current = byId[item.id]
+            val systemInstalled = if (item.engine == ExtensionEngine.MIHON) installedPkgs[item.pkgName] else null
+            when {
+                systemInstalled != null -> {
+                    val hasUpdate = item.versionCode > systemInstalled.versionCode
+                    byId[item.id] = systemInstalled.copy(
+                        latestVersion = item.latestVersion,
+                        downloadUrl = item.downloadUrl,
+                        iconUrl = item.iconUrl,
+                        repoUrl = item.repoUrl,
+                        language = item.language,
+                        status = if (hasUpdate) ExtensionStatus.UPDATE_AVAILABLE else ExtensionStatus.INSTALLED
+                    )
+                }
+                current == null -> byId[item.id] = item
+                current.status != ExtensionStatus.AVAILABLE && item.versionCode > current.versionCode -> {
+                    byId[item.id] = current.copy(
+                        latestVersion = item.latestVersion,
+                        downloadUrl = item.downloadUrl,
+                        status = ExtensionStatus.UPDATE_AVAILABLE
+                    )
+                }
+                else -> byId[item.id] = current.copy(
+                    downloadUrl = item.downloadUrl,
+                    iconUrl = item.iconUrl ?: current.iconUrl
+                )
+            }
         }
+        val merged = byId.values.toList()
+        _extensions.value = merged
+        saveExtensions(merged)
     }
 
-    private fun parseMihonIndex(raw: String, repoUrl: String): List<ExtensionItem> {
-        val arr: JsonArray = json.parseToJsonElement(raw).jsonArray
-        return arr.mapNotNull { el ->
-            val obj = el.jsonObject
-            val pkg = obj["pkg"]?.jsonPrimitive?.content ?: return@mapNotNull null
-            val name = obj["name"]?.jsonPrimitive?.content?.removePrefix("Tachiyomi: ") ?: pkg
-            val version = obj["version"]?.jsonPrimitive?.content ?: "1.0"
-            val lang = obj["lang"]?.jsonPrimitive?.content?.uppercase() ?: "EN"
-            ExtensionItem(
-                id = "mh_$pkg",
-                name = name,
-                type = ExtensionType.MANGA,
-                engine = ExtensionEngine.MIHON,
-                language = lang,
-                version = "v$version",
-                latestVersion = "v$version",
-                status = ExtensionStatus.AVAILABLE,
-                repoUrl = repoUrl
-            )
+    private fun mergeWithSystemInstalled(saved: List<ExtensionItem>): List<ExtensionItem> {
+        val byId = saved.associateBy { it.id }.toMutableMap()
+        // Reset any stale Mihon INSTALLED entry if package was uninstalled on device
+        val systemMihon = mihonEngine.getInstalledExtensions().associateBy { it.id }
+        byId.keys.toList().forEach { id ->
+            val existing = byId[id] ?: return@forEach
+            if (existing.engine == ExtensionEngine.MIHON &&
+                existing.status != ExtensionStatus.AVAILABLE &&
+                !systemMihon.containsKey(id)
+            ) {
+                byId[id] = existing.copy(status = ExtensionStatus.AVAILABLE)
+            }
         }
+        systemMihon.forEach { (id, pkgItem) ->
+            val existing = byId[id]
+            byId[id] = if (existing == null) {
+                pkgItem
+            } else {
+                existing.copy(
+                    version = pkgItem.version,
+                    versionCode = pkgItem.versionCode,
+                    sourceClass = pkgItem.sourceClass,
+                    status = if (existing.versionCode > pkgItem.versionCode && existing.downloadUrl.isNotBlank()) {
+                        ExtensionStatus.UPDATE_AVAILABLE
+                    } else {
+                        ExtensionStatus.INSTALLED
+                    }
+                )
+            }
+        }
+        return byId.values.toList()
     }
 
-    private fun loadRepos(): List<ExtensionRepo> {
-        val saved = prefs.getString(KEY_REPOS, null)
-        if (!saved.isNullOrBlank()) {
-            runCatching { return json.decodeFromString<List<ExtensionRepo>>(saved) }
-        }
-        return listOf(
-            ExtensionRepo(
-                url = "https://raw.githubusercontent.com/recloudstream/extensions/master/repo.json",
-                name = "CloudStream Official",
-                type = ExtensionType.ANIME,
-                engine = ExtensionEngine.CLOUDSTREAM
-            ),
-            ExtensionRepo(
-                url = "https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.min.json",
-                name = "Keiyoushi (Mihon)",
-                type = ExtensionType.MANGA,
-                engine = ExtensionEngine.MIHON
-            )
-        )
-    }
-
-    private fun saveRepos(list: List<ExtensionRepo>) {
+    private fun saveRepoList(list: List<ExtensionRepo>) {
+        _repos.value = list
         prefs.edit().putString(KEY_REPOS, json.encodeToString(list)).apply()
     }
 
+    private fun loadRepos(): List<ExtensionRepo> {
+        val saved = prefs.getString(KEY_REPOS, null) ?: return emptyList()
+        return runCatching { json.decodeFromString<List<ExtensionRepo>>(saved) }.getOrDefault(emptyList())
+    }
+
     private fun loadExtensions(): List<ExtensionItem> {
-        val saved = prefs.getString(KEY_EXTS, null)
-        if (!saved.isNullOrBlank()) {
-            runCatching { return json.decodeFromString<List<ExtensionItem>>(saved) }
-        }
-        return defaultSeedExtensions()
+        val saved = prefs.getString(KEY_EXTS, null) ?: return emptyList()
+        return runCatching { json.decodeFromString<List<ExtensionItem>>(saved) }.getOrDefault(emptyList())
     }
 
     private fun saveExtensions(list: List<ExtensionItem>) {
         prefs.edit().putString(KEY_EXTS, json.encodeToString(list)).apply()
     }
-
-    private fun defaultSeedExtensions(): List<ExtensionItem> = listOf(
-        ExtensionItem(
-            id = "cs_animepahe",
-            name = "AnimePahe",
-            type = ExtensionType.ANIME,
-            engine = ExtensionEngine.CLOUDSTREAM,
-            language = "EN",
-            version = "v24",
-            latestVersion = "v24",
-            status = ExtensionStatus.INSTALLED,
-            recommended = true
-        ),
-        ExtensionItem(
-            id = "cs_hianime",
-            name = "HiAnime",
-            type = ExtensionType.ANIME,
-            engine = ExtensionEngine.CLOUDSTREAM,
-            language = "EN",
-            version = "v18",
-            latestVersion = "v19",
-            status = ExtensionStatus.UPDATE_AVAILABLE,
-            recommended = true
-        ),
-        ExtensionItem(
-            id = "cs_allanime",
-            name = "AllAnime",
-            type = ExtensionType.ANIME,
-            engine = ExtensionEngine.CLOUDSTREAM,
-            language = "EN",
-            version = "v12",
-            latestVersion = "v12",
-            status = ExtensionStatus.AVAILABLE
-        ),
-        ExtensionItem(
-            id = "mh_mangadex",
-            name = "MangaDex",
-            type = ExtensionType.MANGA,
-            engine = ExtensionEngine.MIHON,
-            language = "MULTI",
-            version = "v1.4.3",
-            latestVersion = "v1.4.3",
-            status = ExtensionStatus.INSTALLED,
-            recommended = true
-        ),
-        ExtensionItem(
-            id = "mh_mangasee",
-            name = "MangaSee",
-            type = ExtensionType.MANGA,
-            engine = ExtensionEngine.MIHON,
-            language = "EN",
-            version = "v1.4.8",
-            latestVersion = "v1.5.0",
-            status = ExtensionStatus.UPDATE_AVAILABLE,
-            recommended = true
-        ),
-        ExtensionItem(
-            id = "mh_comick",
-            name = "Comick",
-            type = ExtensionType.MANGA,
-            engine = ExtensionEngine.MIHON,
-            language = "EN",
-            version = "v1.4.5",
-            latestVersion = "v1.4.5",
-            status = ExtensionStatus.AVAILABLE
-        )
-    )
 
     private fun sha256(input: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray())

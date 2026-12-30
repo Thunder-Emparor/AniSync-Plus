@@ -333,22 +333,7 @@ fun AnymeXCommentsPanel(
     modifier: Modifier = Modifier
 ) {
     val comments = remember(mediaTitle) {
-        mutableStateListOf(
-            ExtensionComment(
-                id = "1",
-                author = "SoraKuro",
-                scopeLabel = "Series",
-                body = "The pacing and direction in $mediaTitle are top tier — easily one of the highlights of the season.",
-                likes = 84
-            ),
-            ExtensionComment(
-                id = "2",
-                author = "RenjiV",
-                scopeLabel = "Latest",
-                body = "That ending scene hit so hard. Cannot wait for the next release!",
-                likes = 42
-            )
-        )
+        mutableStateListOf<ExtensionComment>()
     }
     var draft by remember { mutableStateOf("") }
 

@@ -662,12 +662,36 @@ fun MediaDetailsScreen(
                                     }
 
                                     com.anisync.android.presentation.details.components.DetailsBottomTab.MEDIA -> {
-                                        val units = remember(details.id, activeSource?.name, currentProgress, totalUnits, isAnime) {
-                                            val sourceName = activeSource?.name ?: "Source"
-                                            if (isAnime) {
-                                                extViewModel.repository.getEpisodesFor(details.id, sourceName, currentProgress, totalUnits)
+                                        var loadedItems by remember(details.id, activeSource?.id, isAnime) {
+                                            mutableStateOf<List<com.anisync.android.extension.ExtensionMediaItem>>(emptyList())
+                                        }
+                                        LaunchedEffect(details.id, activeSource?.id, isAnime) {
+                                            val source = activeSource ?: return@LaunchedEffect
+                                            if (!isAnime) {
+                                                extViewModel.repository.getCatalog(
+                                                    extension = source,
+                                                    filter = com.anisync.android.extension.ExtensionFilterMode.CUSTOM,
+                                                    query = mediaTitle
+                                                ).onSuccess { cards ->
+                                                    val first = cards.firstOrNull() ?: return@onSuccess
+                                                    extViewModel.repository.getChaptersForManga(source, first.url)
+                                                        .onSuccess { loadedItems = it }
+                                                }
                                             } else {
-                                                extViewModel.repository.getChaptersFor(details.id, sourceName, currentProgress, totalUnits)
+                                                extViewModel.repository.getCatalog(
+                                                    extension = source,
+                                                    filter = com.anisync.android.extension.ExtensionFilterMode.CUSTOM,
+                                                    query = mediaTitle
+                                                ).onSuccess { cards ->
+                                                    loadedItems = cards.mapIndexed { idx, card ->
+                                                        com.anisync.android.extension.ExtensionMediaItem(
+                                                            number = idx + 1,
+                                                            title = card.title,
+                                                            subtitle = source.name,
+                                                            url = card.url
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                         LazyColumn(
@@ -683,7 +707,7 @@ fun MediaDetailsScreen(
                                                     sources = installedSources,
                                                     selectedSourceId = activeSource?.id,
                                                     autoSelect = autoSelectSource,
-                                                    items = units,
+                                                    items = loadedItems,
                                                     onToggleAutoSelect = { enabled ->
                                                         extViewModel.repository.setAutoSelectSource(enabled)
                                                         if (enabled) selectedSourceId = installedSources.firstOrNull()?.id
@@ -698,7 +722,7 @@ fun MediaDetailsScreen(
                                                                 details.id,
                                                                 mediaTitle,
                                                                 item.number,
-                                                                item.streamOrChapterUrl,
+                                                                item.url,
                                                                 item.referer,
                                                                 item.origin,
                                                                 item.userAgent

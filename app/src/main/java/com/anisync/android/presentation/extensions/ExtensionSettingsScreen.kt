@@ -104,6 +104,11 @@ fun ExtensionSettingsScreen(
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    var isSyncing by remember { mutableStateOf(false) }
+
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        repository.rescanInstalledPackages()
+    }
 
     val tabLabels = listOf("Installed", "Available", "Updates")
     val targetStatus = when (selectedTab) {
@@ -135,13 +140,14 @@ fun ExtensionSettingsScreen(
             selectedType = selectedType,
             onDismiss = { showRepoDialog = false },
             onAdd = { url ->
-                val added = repository.addRepository(url, selectedType)
                 scope.launch {
-                    val result = repository.refreshRepository(added)
+                    isSyncing = true
+                    val result = repository.addAndSyncRepository(url, selectedType)
+                    isSyncing = false
                     snackbarHostState.showSnackbar(
                         result.fold(
-                            onSuccess = { "Synced $it extensions from ${added.name}" },
-                            onFailure = { "Saved repo URL (offline or parse note: ${it.message})" }
+                            onSuccess = { "Synced $it extensions from repository" },
+                            onFailure = { "Repo sync failed: ${it.message}" }
                         )
                     )
                 }
@@ -181,11 +187,20 @@ fun ExtensionSettingsScreen(
                 actions = {
                     IconButton(onClick = {
                         scope.launch {
+                            isSyncing = true
+                            repository.rescanInstalledPackages()
                             var count = 0
+                            var lastError: String? = null
                             repos.filter { it.type == selectedType }.forEach { repo ->
-                                repository.refreshRepository(repo).onSuccess { count += it }
+                                repository.refreshRepository(repo)
+                                    .onSuccess { count += it }
+                                    .onFailure { lastError = it.message }
                             }
-                            snackbarHostState.showSnackbar("Refreshed repositories ($count items)")
+                            isSyncing = false
+                            snackbarHostState.showSnackbar(
+                                if (lastError != null && count == 0) "Sync error: $lastError"
+                                else "Refreshed repositories ($count items)"
+                            )
                         }
                     }) {
                         Icon(Icons.Default.Refresh, contentDescription = "Refresh repositories")
@@ -293,16 +308,16 @@ fun ExtensionSettingsScreen(
                             onAction = {
                                 when (item.status) {
                                     ExtensionStatus.INSTALLED -> {
-                                        repository.uninstall(item.id)
-                                        scope.launch { snackbarHostState.showSnackbar("Uninstalled ${item.name}") }
+                                        repository.uninstall(item)
+                                        scope.launch { snackbarHostState.showSnackbar("Uninstalling ${item.name}…") }
                                     }
-                                    ExtensionStatus.AVAILABLE -> {
-                                        repository.installOrUpdate(item.id)
-                                        scope.launch { snackbarHostState.showSnackbar("Installed ${item.name}") }
-                                    }
-                                    ExtensionStatus.UPDATE_AVAILABLE -> {
-                                        repository.installOrUpdate(item.id)
-                                        scope.launch { snackbarHostState.showSnackbar("Updated ${item.name} to ${item.latestVersion}") }
+                                    ExtensionStatus.AVAILABLE, ExtensionStatus.UPDATE_AVAILABLE -> {
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("Downloading ${item.name}…")
+                                            repository.installOrUpdate(item)
+                                                .onSuccess { msg -> snackbarHostState.showSnackbar(msg) }
+                                                .onFailure { err -> snackbarHostState.showSnackbar("Failed: ${err.message}") }
+                                        }
                                     }
                                 }
                             }

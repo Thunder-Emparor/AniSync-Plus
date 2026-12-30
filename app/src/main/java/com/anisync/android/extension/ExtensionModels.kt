@@ -1,5 +1,6 @@
 package com.anisync.android.extension
 
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.Serializable
 
 enum class ExtensionType {
@@ -21,7 +22,7 @@ enum class ExtensionStatus {
 enum class ExtensionFilterMode(val label: String) {
     POPULAR("Popular"),
     LATEST("Latest"),
-    CUSTOM("Custom Filters")
+    CUSTOM("Search / Custom")
 }
 
 @Serializable
@@ -29,38 +30,48 @@ data class ExtensionRepo(
     val url: String,
     val name: String,
     val type: ExtensionType,
-    val engine: ExtensionEngine
+    val engine: ExtensionEngine,
+    val description: String = "",
+    val iconUrl: String? = null
 )
 
 @Serializable
 data class ExtensionItem(
     val id: String,
     val name: String,
+    val pkgName: String = "",
     val type: ExtensionType,
     val engine: ExtensionEngine,
     val language: String,
     val version: String,
     val latestVersion: String = version,
+    val versionCode: Long = 0L,
     val status: ExtensionStatus = ExtensionStatus.AVAILABLE,
     val recommended: Boolean = false,
-    val baseUrl: String = "",
-    val repoUrl: String = ""
+    val downloadUrl: String = "",
+    val iconUrl: String? = null,
+    val repoUrl: String = "",
+    val localPath: String = "",
+    val sourceClass: String = "",
+    val sourceCount: Int = 1,
+    val isNsfw: Boolean = false
 )
 
 data class ExtensionCatalogCard(
     val id: String,
-    val anilistMediaId: Int,
+    val url: String,
     val title: String,
-    val subtitle: String,
+    val subtitle: String = "",
     val coverUrl: String? = null,
-    val badge: String = ""
+    val badge: String = "",
+    val anilistMediaId: Int? = null
 )
 
 data class ExtensionMediaItem(
     val number: Int,
     val title: String,
     val subtitle: String,
-    val streamOrChapterUrl: String = "",
+    val url: String,
     val referer: String = "",
     val userAgent: String = DEFAULT_USER_AGENT,
     val origin: String = ""
@@ -70,6 +81,24 @@ data class ExtensionMediaItem(
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
     }
 }
+
+data class ExtensionStreamLink(
+    val url: String,
+    val name: String,
+    val quality: String = "Auto",
+    val referer: String = "",
+    val origin: String = "",
+    val userAgent: String = ExtensionMediaItem.DEFAULT_USER_AGENT,
+    val subtitleUrl: String? = null,
+    val isHls: Boolean = url.contains(".m3u8", ignoreCase = true)
+)
+
+data class ExtensionPage(
+    val index: Int,
+    val imageUrl: String,
+    val referer: String = "",
+    val userAgent: String = ExtensionMediaItem.DEFAULT_USER_AGENT
+)
 
 data class ExtensionComment(
     val id: String,
@@ -84,10 +113,8 @@ data class ExtensionComment(
  * dynamic toggle (Anime | Extension Mode or Manga | Extension Mode).
  */
 object AppModeSync {
-    val activeLibraryType = kotlinx.coroutines.flow.MutableStateFlow(
-        com.anisync.android.type.MediaType.ANIME
-    )
-    val extensionModeActive = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val activeLibraryType = MutableStateFlow(com.anisync.android.type.MediaType.ANIME)
+    val extensionModeActive = MutableStateFlow(false)
 
     fun onLibraryModeChanged(mediaType: com.anisync.android.type.MediaType) {
         activeLibraryType.value = mediaType
