@@ -447,7 +447,13 @@ class CloudStreamExtensionEngine(
             worker.cancel()
 
             val firstSub = subtitles.firstOrNull()?.url
-            val finalLinks = links.values.map { it.copy(subtitleUrl = it.subtitleUrl ?: firstSub) }
+            val subCount = subtitles.size
+            val finalLinks = links.values.map {
+                it.copy(
+                    subtitleUrl = it.subtitleUrl ?: firstSub,
+                    subtitleCount = subCount
+                )
+            }
             if (finalLinks.isEmpty()) {
                 if (done.isCompleted) done.await()?.let { throw it }
                 error("${api.name}: no playable streams extracted")

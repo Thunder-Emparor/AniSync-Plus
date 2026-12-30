@@ -274,11 +274,16 @@ class SettingsViewModel @Inject constructor(
             appSettings.scoreOnComplete,
             appSettings.displaySize,
             appSettings.motionStyle,
+            combine(appSettings.navTabOrder, appSettings.hiddenNavTabs) { order, hidden ->
+                order to hidden
+            },
             ::DisplayChoices
         ),
     ) { core, fontPlayground, amoled, appLock, choices ->
         core.copy(
             fontPlayground = fontPlayground,
+            navTabOrder = choices.navTabsConfig.first,
+            hiddenNavTabs = choices.navTabsConfig.second,
             amoledEnabled = amoled,
             appLockEnabled = appLock,
             mediaArtworkTheming = choices.mediaArtworkTheming,
@@ -326,6 +331,8 @@ class SettingsViewModel @Inject constructor(
             is SettingsAction.SetNavBarShowLabels -> appSettings.setNavBarShowLabels(action.show)
             is SettingsAction.SetNavBarDoubleTapSearch ->
                 appSettings.setNavBarDoubleTapSearch(action.enabled)
+            is SettingsAction.SetNavTabsConfig ->
+                appSettings.setNavTabsConfig(action.order, action.hidden)
             is SettingsAction.SetBackTrailEnabled -> appSettings.setBackTrailEnabled(action.enabled)
             is SettingsAction.SetSearchHistoryEnabled -> appSettings.setSearchHistoryEnabled(action.enabled)
             is SettingsAction.SetNavBarCornerRadius -> appSettings.setNavBarCornerRadius(action.radius)
@@ -644,4 +651,5 @@ private data class DisplayChoices(
     val scoreOnComplete: Boolean,
     val displaySize: DisplaySize,
     val motionStyle: MotionStyle,
+    val navTabsConfig: Pair<List<String>, Set<String>>,
 )

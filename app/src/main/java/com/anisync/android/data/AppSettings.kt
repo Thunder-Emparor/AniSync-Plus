@@ -288,6 +288,19 @@ class AppSettings @Inject constructor(
         MutableStateFlow(prefs.getBoolean(KEY_NAV_BAR_DOUBLE_TAP_SEARCH, true))
     val navBarDoubleTapSearch: StateFlow<Boolean> = _navBarDoubleTapSearch.asStateFlow()
 
+    private val _navTabOrder =
+        MutableStateFlow(parseNavTabOrder(prefs.getString(KEY_NAV_TAB_ORDER, null)))
+    val navTabOrder: StateFlow<List<String>> = _navTabOrder.asStateFlow()
+
+    private val _hiddenNavTabs =
+        MutableStateFlow(
+            sanitizeHiddenNavTabs(
+                parseHiddenNavTabs(prefs.getString(KEY_HIDDEN_NAV_TABS, null)),
+                _navTabOrder.value
+            )
+        )
+    val hiddenNavTabs: StateFlow<Set<String>> = _hiddenNavTabs.asStateFlow()
+
     // Whether holding a back arrow opens the trail of pages behind it. Off, a long press is a tap.
     private val _backTrailEnabled = MutableStateFlow(prefs.getBoolean(KEY_BACK_TRAIL, true))
     val backTrailEnabled: StateFlow<Boolean> = _backTrailEnabled.asStateFlow()
@@ -1074,6 +1087,17 @@ class AppSettings @Inject constructor(
         prefs.edit().putBoolean(KEY_NAV_BAR_DOUBLE_TAP_SEARCH, enabled).apply()
     }
 
+    fun setNavTabsConfig(order: List<String>, hidden: Set<String>) {
+        val cleanOrder = sanitizeNavTabOrder(order)
+        val cleanHidden = sanitizeHiddenNavTabs(hidden, cleanOrder)
+        _navTabOrder.value = cleanOrder
+        _hiddenNavTabs.value = cleanHidden
+        prefs.edit()
+            .putString(KEY_NAV_TAB_ORDER, cleanOrder.joinToString(","))
+            .putString(KEY_HIDDEN_NAV_TABS, cleanHidden.joinToString(","))
+            .apply()
+    }
+
     fun setBackTrailEnabled(enabled: Boolean) {
         _backTrailEnabled.value = enabled
         prefs.edit().putBoolean(KEY_BACK_TRAIL, enabled).apply()
@@ -1663,6 +1687,59 @@ companion object {
         private const val KEY_NAV_BAR_LABELS = "nav_bar_show_labels"
         private const val KEY_NAV_BAR_CORNER_RADIUS = "nav_bar_corner_radius"
         private const val KEY_NAV_BAR_DOUBLE_TAP_SEARCH = "nav_bar_double_tap_search"
+        private const val KEY_NAV_TAB_ORDER = "nav_tab_order"
+        private const val KEY_HIDDEN_NAV_TABS = "hidden_nav_tabs"
+
+        const val NAV_TAB_LIBRARY = "library"
+        const val NAV_TAB_DISCOVER = "discover"
+        const val NAV_TAB_FEED = "feed"
+        const val NAV_TAB_FORUM = "forum"
+        const val NAV_TAB_PROFILE = "profile"
+        const val MIN_VISIBLE_MAIN_NAV_TABS = 2
+
+        val MAIN_NAV_TAB_KEYS = listOf(
+            NAV_TAB_LIBRARY,
+            NAV_TAB_DISCOVER,
+            NAV_TAB_FEED,
+            NAV_TAB_FORUM,
+            NAV_TAB_PROFILE,
+        )
+
+        fun sanitizeNavTabOrder(order: List<String>): List<String> {
+            val validSet = MAIN_NAV_TAB_KEYS.toSet()
+            val cleaned = order.filter { it in validSet }.distinct()
+            val missing = MAIN_NAV_TAB_KEYS.filterNot { it in cleaned }
+            return cleaned + missing
+        }
+
+        fun sanitizeHiddenNavTabs(
+            hidden: Set<String>,
+            order: List<String> = MAIN_NAV_TAB_KEYS,
+        ): Set<String> {
+            val cleanOrder = sanitizeNavTabOrder(order)
+            val result = hidden.filterTo(LinkedHashSet()) { it in cleanOrder }
+            val visibleCount = cleanOrder.count { it !in result }
+            if (visibleCount >= MIN_VISIBLE_MAIN_NAV_TABS) return result
+
+            var needed = MIN_VISIBLE_MAIN_NAV_TABS - visibleCount
+            for (key in cleanOrder) {
+                if (needed <= 0) break
+                if (result.remove(key)) {
+                    needed--
+                }
+            }
+            return result
+        }
+
+        private fun parseNavTabOrder(raw: String?): List<String> {
+            if (raw.isNullOrBlank()) return MAIN_NAV_TAB_KEYS
+            return sanitizeNavTabOrder(raw.split(",").map { it.trim() }.filter { it.isNotEmpty() })
+        }
+
+        private fun parseHiddenNavTabs(raw: String?): Set<String> {
+            if (raw.isNullOrBlank()) return emptySet()
+            return raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        }
         private const val KEY_BACK_TRAIL = "back_trail"
         private const val KEY_SEARCH_HISTORY = "search_history"
         private const val KEY_RECENT_SEARCHES_DISCOVER = "recent_searches_discover"

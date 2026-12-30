@@ -2,6 +2,7 @@ package com.anisync.android.presentation.settings
 
 import android.os.Build
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -37,11 +39,24 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Label
 import androidx.compose.material.icons.filled.Contrast
+import androidx.compose.material.icons.filled.DynamicFeed
+import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.RoundedCorner
+import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -69,9 +84,12 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.anisync.android.R
@@ -164,6 +182,7 @@ fun LookAndFeelScreen(
 
     var showColorPicker by rememberSaveable { mutableStateOf(false) }
     var showStyleSheet by rememberSaveable { mutableStateOf(false) }
+    var showReorderNavTabsDialog by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
     // A new display size relayouts the whole page. Where the tiles sat before the tap is kept, so
@@ -214,6 +233,18 @@ fun LookAndFeelScreen(
                 showStyleSheet = false
             },
             onDismiss = { showStyleSheet = false }
+        )
+    }
+
+    if (showReorderNavTabsDialog) {
+        ReorderNavigationTabsDialog(
+            initialOrder = uiState.navTabOrder,
+            initialHidden = uiState.hiddenNavTabs,
+            onSave = { order, hidden ->
+                viewModel.onAction(SettingsAction.SetNavTabsConfig(order, hidden))
+                showReorderNavTabsDialog = false
+            },
+            onDismiss = { showReorderNavTabsDialog = false }
         )
     }
 
@@ -336,6 +367,11 @@ fun LookAndFeelScreen(
             }
         },
         {
+            val visibleTabsCount = remember(uiState.navTabOrder, uiState.hiddenNavTabs) {
+                val cleanOrder = AppSettings.sanitizeNavTabOrder(uiState.navTabOrder)
+                val cleanHidden = AppSettings.sanitizeHiddenNavTabs(uiState.hiddenNavTabs, cleanOrder)
+                cleanOrder.count { it !in cleanHidden }
+            }
             SettingsSectionLabel(stringResource(R.string.settings_section_bottom_bar))
             SettingsGroup {
                 SettingsBlock {
@@ -354,6 +390,12 @@ fun LookAndFeelScreen(
                 NavBarCornerRadiusItem(
                     value = uiState.navBarCornerRadius,
                     onValueChange = { viewModel.onAction(SettingsAction.SetNavBarCornerRadius(it)) }
+                )
+                SettingsItem(
+                    icon = Icons.Default.SwapVert,
+                    title = "Reorder Navigation Tabs",
+                    subtitle = "$visibleTabsCount of ${AppSettings.MAIN_NAV_TAB_KEYS.size} tabs visible",
+                    onClick = { showReorderNavTabsDialog = true }
                 )
             }
         },
@@ -702,3 +744,285 @@ private fun AppIconPreview(icon: AppIcon, modifier: Modifier = Modifier) {
 }
 
 private const val ADAPTIVE_ICON_SCALE = 108f / 72f
+
+@Composable
+private fun navTabDisplayMeta(tabKey: String): Pair<Int, androidx.compose.ui.graphics.vector.ImageVector> =
+    when (tabKey) {
+        AppSettings.NAV_TAB_LIBRARY -> R.string.nav_library to Icons.Default.VideoLibrary
+        AppSettings.NAV_TAB_DISCOVER -> R.string.nav_discover to Icons.Default.Explore
+        AppSettings.NAV_TAB_FEED -> R.string.nav_feed to Icons.Default.DynamicFeed
+        AppSettings.NAV_TAB_FORUM -> R.string.nav_forum to Icons.Default.Forum
+        else -> R.string.nav_profile to Icons.Default.Person
+    }
+
+/**
+ * Dialog matching the AnymeX "Reorder Navigation Tabs" UI: users can reorder visible bottom/rail
+ * tabs with up/down controls and toggle visibility while enforcing at least two visible tabs.
+ */
+@Composable
+private fun ReorderNavigationTabsDialog(
+    initialOrder: List<String>,
+    initialHidden: Set<String>,
+    onSave: (order: List<String>, hidden: Set<String>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val cleanInitialOrder = remember(initialOrder) { AppSettings.sanitizeNavTabOrder(initialOrder) }
+    val cleanInitialHidden = remember(cleanInitialOrder, initialHidden) {
+        AppSettings.sanitizeHiddenNavTabs(initialHidden, cleanInitialOrder)
+    }
+
+    var visibleOrder by remember(cleanInitialOrder, cleanInitialHidden) {
+        mutableStateOf(cleanInitialOrder.filter { it !in cleanInitialHidden })
+    }
+    var hiddenList by remember(cleanInitialOrder, cleanInitialHidden) {
+        mutableStateOf(cleanInitialOrder.filter { it in cleanInitialHidden })
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 24.dp)
+                .widthIn(max = 460.dp),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 6.dp,
+            border = BorderStroke(
+                width = 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
+            ),
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(horizontal = 20.dp, vertical = 22.dp)
+                    .heightIn(max = 560.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "Reorder Navigation Tabs",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                )
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Text(
+                    text = "Visible Tabs",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+
+                val canHide = visibleOrder.size > AppSettings.MIN_VISIBLE_MAIN_NAV_TABS
+                visibleOrder.forEachIndexed { index, key ->
+                    val (labelRes, icon) = navTabDisplayMeta(key)
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.18f),
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "${index + 1}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.width(12.dp))
+
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(20.dp),
+                            )
+
+                            Spacer(modifier = Modifier.width(10.dp))
+
+                            Text(
+                                text = stringResource(labelRes),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+
+                            IconButton(
+                                onClick = {
+                                    if (canHide) {
+                                        visibleOrder = visibleOrder.filterNot { it == key }
+                                        hiddenList = hiddenList + key
+                                    }
+                                },
+                                enabled = canHide,
+                                modifier = Modifier.size(34.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.VisibilityOff,
+                                    contentDescription = "Hide tab",
+                                    tint = if (canHide) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
+                                    },
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    if (index > 0) {
+                                        val mutable = visibleOrder.toMutableList()
+                                        mutable[index] = mutable[index - 1].also {
+                                            mutable[index - 1] = mutable[index]
+                                        }
+                                        visibleOrder = mutable
+                                    }
+                                },
+                                enabled = index > 0,
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.KeyboardArrowUp,
+                                    contentDescription = "Move up",
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    if (index < visibleOrder.lastIndex) {
+                                        val mutable = visibleOrder.toMutableList()
+                                        mutable[index] = mutable[index + 1].also {
+                                            mutable[index + 1] = mutable[index]
+                                        }
+                                        visibleOrder = mutable
+                                    }
+                                },
+                                enabled = index < visibleOrder.lastIndex,
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.KeyboardArrowDown,
+                                    contentDescription = "Move down",
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (hiddenList.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Text(
+                        text = "Hidden Tabs",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    hiddenList.forEach { key ->
+                        val (labelRes, icon) = navTabDisplayMeta(key)
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                    modifier = Modifier.size(20.dp),
+                                )
+
+                                Spacer(modifier = Modifier.width(12.dp))
+
+                                Text(
+                                    text = stringResource(labelRes),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+
+                                IconButton(
+                                    onClick = {
+                                        hiddenList = hiddenList.filterNot { it == key }
+                                        visibleOrder = visibleOrder + key
+                                    },
+                                    modifier = Modifier.size(34.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Visibility,
+                                        contentDescription = "Show tab",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Text("Cancel")
+                    }
+
+                    Button(
+                        onClick = {
+                            onSave(visibleOrder + hiddenList, hiddenList.toSet())
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Text("Save")
+                    }
+                }
+            }
+        }
+    }
+}

@@ -126,14 +126,23 @@ data class ExtensionStreamLink(
     val origin: String = "",
     val userAgent: String = ExtensionMediaItem.DEFAULT_USER_AGENT,
     val subtitleUrl: String? = null,
+    val subtitleCount: Int = 0,
     val isHls: Boolean = url.contains(".m3u8", ignoreCase = true)
 )
 
 data class ExtensionPage(
     val index: Int,
     val imageUrl: String,
+    val pageUrl: String = "",
+    val extensionId: String = "",
     val referer: String = "",
     val userAgent: String = ExtensionMediaItem.DEFAULT_USER_AGENT
+)
+
+@androidx.compose.runtime.Immutable
+data class ExtensionImageRequest(
+    val url: String,
+    val extensionId: String
 )
 
 data class ExtensionComment(

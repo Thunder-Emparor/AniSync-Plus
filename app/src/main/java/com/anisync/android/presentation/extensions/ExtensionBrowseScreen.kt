@@ -1,36 +1,54 @@
 package com.anisync.android.presentation.extensions
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -38,13 +56,11 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -53,12 +69,17 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -67,16 +88,18 @@ import coil3.compose.AsyncImage
 import com.anisync.android.extension.ExtensionCatalogCard
 import com.anisync.android.extension.ExtensionEngine
 import com.anisync.android.extension.ExtensionFilterMode
+import com.anisync.android.extension.ExtensionImageRequest
 import com.anisync.android.extension.ExtensionItem
+import com.anisync.android.extension.ExtensionStatus
+import com.anisync.android.extension.ExtensionTitleCandidate
 import com.anisync.android.extension.ExtensionType
 import eu.kanade.tachiyomi.source.model.FilterList
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.launch
 
 /**
- * Full-page extension browse view wired to real Mihon / CloudStream engines.
- * - Supports dynamic Filter Bottom Sheet (Mihon FilterList & CloudStream MainPageData sections).
- * - Resolves tapped extension cards directly to AniList IDs for the AnymeX-style Details screen.
- * - Logs and displays visible debug/error states (never fails silently).
+ * Full-page extension Explore view matching AnymeX UI (Screenshot 1) wired directly
+ * to Yugen's Mihon / CloudStream engines & ExtensionImageFetcher cover loader.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -91,22 +114,35 @@ fun ExtensionBrowseScreen(
     viewModel: ExtensionSettingsViewModel = hiltViewModel()
 ) {
     val allExtensions by viewModel.repository.extensions.collectAsState()
-    val extension = remember(allExtensions, extensionId, extensionName, isAnime) {
-        allExtensions.find { it.id == extensionId } ?: ExtensionItem(
-            id = extensionId,
-            name = extensionName,
-            type = if (isAnime) ExtensionType.ANIME else ExtensionType.MANGA,
-            engine = if (isAnime) ExtensionEngine.CLOUDSTREAM else ExtensionEngine.MIHON,
-            language = "EN",
-            version = "v1"
-        )
+    var activeExtId by rememberSaveable(extensionId) { mutableStateOf(extensionId) }
+
+    val installedPeers = remember(allExtensions, isAnime) {
+        val targetType = if (isAnime) ExtensionType.ANIME else ExtensionType.MANGA
+        allExtensions
+            .filter { it.type == targetType && it.status != ExtensionStatus.AVAILABLE }
+            .sortedWith(compareByDescending<ExtensionItem> { it.recommended }.thenBy { it.name })
     }
 
-    var filterMode by remember { mutableStateOf(ExtensionFilterMode.POPULAR) }
-    var searchQuery by remember { mutableStateOf("") }
-    var gridColumns by remember { mutableIntStateOf(2) }
+    val extension = remember(allExtensions, installedPeers, activeExtId, extensionName, isAnime) {
+        allExtensions.find { it.id == activeExtId }
+            ?: installedPeers.firstOrNull { it.id == activeExtId }
+            ?: ExtensionItem(
+                id = activeExtId,
+                name = extensionName,
+                type = if (isAnime) ExtensionType.ANIME else ExtensionType.MANGA,
+                engine = if (isAnime) ExtensionEngine.CLOUDSTREAM else ExtensionEngine.MIHON,
+                language = "EN",
+                version = "v1"
+            )
+    }
+
+    var filterMode by rememberSaveable(activeExtId) { mutableStateOf(ExtensionFilterMode.POPULAR) }
+    var searchQuery by rememberSaveable(activeExtId) { mutableStateOf("") }
+    var gridColumns by rememberSaveable { mutableIntStateOf(3) }
+    var sortAlphabetical by rememberSaveable { mutableStateOf(false) }
     var showLayoutMenu by remember { mutableStateOf(false) }
     var showFilterSheet by remember { mutableStateOf(false) }
+    var showSwitchExtensionSheet by remember { mutableStateOf(false) }
 
     var mihonFilters by remember(extension.id) { mutableStateOf(FilterList()) }
     var activeMihonFilters by remember(extension.id) { mutableStateOf<FilterList?>(null) }
@@ -116,14 +152,18 @@ fun ExtensionBrowseScreen(
     var isLoading by remember { mutableStateOf(false) }
     var isResolvingCard by remember { mutableStateOf(false) }
     var pendingCard by remember { mutableStateOf<ExtensionCatalogCard?>(null) }
-    var candidateMatches by remember { mutableStateOf<List<com.anisync.android.extension.ExtensionTitleCandidate>>(emptyList()) }
+    var candidateMatches by remember { mutableStateOf<List<ExtensionTitleCandidate>>(emptyList()) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
-    var cards by remember { mutableStateOf<List<ExtensionCatalogCard>>(emptyList()) }
+    var cards by remember(extension.id) { mutableStateOf<List<ExtensionCatalogCard>>(emptyList()) }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
+    val displayedCards = remember(cards, sortAlphabetical) {
+        if (sortAlphabetical) cards.sortedBy { it.title.lowercase() } else cards
+    }
+
     fun loadCatalog() {
-        val handler = kotlinx.coroutines.CoroutineExceptionHandler { _, t ->
+        val handler = CoroutineExceptionHandler { _, t ->
             cards = emptyList()
             errorMessage = "${t.javaClass.simpleName}: ${t.message ?: "Failed to load ${extension.name}"}"
             isLoading = false
@@ -180,6 +220,65 @@ fun ExtensionBrowseScreen(
         )
     }
 
+    if (showSwitchExtensionSheet) {
+        ModalBottomSheet(onDismissRequest = { showSwitchExtensionSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = if (isAnime) "Anime Extensions" else "Manga Extensions",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(installedPeers, key = { it.id }) { peer ->
+                        val selected = peer.id == extension.id
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable {
+                                    activeExtId = peer.id
+                                    showSwitchExtensionSheet = false
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    if (!peer.iconUrl.isNullOrBlank()) {
+                                        AsyncImage(model = peer.iconUrl, contentDescription = peer.name, contentScale = ContentScale.Crop)
+                                    } else {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(Icons.Default.Extension, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(peer.name, fontWeight = FontWeight.Bold)
+                                    Text("${peer.engine.displayName} · ${peer.language}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                if (selected) Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     if (pendingCard != null && candidateMatches.isNotEmpty()) {
         val card = pendingCard!!
         ModalBottomSheet(onDismissRequest = {
@@ -214,7 +313,7 @@ fun ExtensionBrowseScreen(
                                 val targetCard = card
                                 pendingCard = null
                                 candidateMatches = emptyList()
-                                viewModel.repository.rememberShowUrl(extension.id, candidate.mediaId, targetCard.url)
+                                viewModel.repository.rememberShowUrl(extension.id, candidate.mediaId, targetCard.url, targetCard.title)
                                 viewModel.repository.cacheAniListMatch(
                                     targetCard.title,
                                     isAnime,
@@ -299,247 +398,407 @@ fun ExtensionBrowseScreen(
     Scaffold(
         modifier = modifier.fillMaxSize(),
         snackbarHost = { SnackbarHost(snackbarHostState) },
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(
-                            text = extension.name,
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+        containerColor = MaterialTheme.colorScheme.background
+    ) { _ ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.24f),
+                            MaterialTheme.colorScheme.background,
+                            MaterialTheme.colorScheme.background
                         )
-                        Text(
-                            text = "${extension.engine.displayName} · $gridColumns-col grid",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    )
+                )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+            ) {
+                // AnymeX Top Search Row: Back circle + pill search field
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+                        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f)),
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onBackClick)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        }
                     }
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBackClick) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+                        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Box(modifier = Modifier.weight(1f)) {
+                                if (searchQuery.isEmpty()) {
+                                    Text(
+                                        text = "Search ${extension.name}...",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                BasicTextField(
+                                    value = searchQuery,
+                                    onValueChange = { searchQuery = it },
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                    keyboardActions = KeyboardActions(onSearch = { loadCatalog() }),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(
+                                    onClick = {
+                                        searchQuery = ""
+                                        loadCatalog()
+                                    },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = "Clear search", modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
                     }
-                },
-                actions = {
-                    IconButton(onClick = { showFilterSheet = true }) {
-                        Icon(Icons.Default.FilterList, contentDescription = "Extension Filters")
-                    }
-                    IconButton(onClick = { loadCatalog() }) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Refresh")
-                    }
+                }
+
+                // Filter Chip Row: Popular | Latest | Filter | More
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    BrowseTopPill(
+                        label = "Popular",
+                        selected = filterMode == ExtensionFilterMode.POPULAR && activeMihonFilters == null && selectedSectionIndex == null,
+                        onClick = {
+                            activeMihonFilters = null
+                            selectedSectionIndex = null
+                            filterMode = ExtensionFilterMode.POPULAR
+                        }
+                    )
+                    BrowseTopPill(
+                        label = "Latest",
+                        selected = filterMode == ExtensionFilterMode.LATEST && activeMihonFilters == null && selectedSectionIndex == null,
+                        onClick = {
+                            activeMihonFilters = null
+                            selectedSectionIndex = null
+                            filterMode = ExtensionFilterMode.LATEST
+                        }
+                    )
+                    BrowseTopPill(
+                        label = "Filter",
+                        leadingIcon = Icons.Default.Tune,
+                        selected = filterMode == ExtensionFilterMode.CUSTOM || activeMihonFilters != null || selectedSectionIndex != null,
+                        onClick = { showFilterSheet = true }
+                    )
                     Box {
-                        IconButton(onClick = { showLayoutMenu = true }) {
-                            Icon(Icons.Default.MoreVert, contentDescription = "Grid layout options")
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+                            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)),
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .clickable { showLayoutMenu = true }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Default.MoreVert, contentDescription = "Options", modifier = Modifier.size(18.dp))
+                            }
                         }
                         DropdownMenu(
                             expanded = showLayoutMenu,
                             onDismissRequest = { showLayoutMenu = false }
                         ) {
-                            listOf(1 to "1 Column (Compact)", 2 to "2 Columns (Grid)", 3 to "3 Columns (Dense)").forEach { (cols, label) ->
+                            listOf(3 to "3 Columns (Grid)", 2 to "2 Columns (Wide)", 1 to "1 Column (List)").forEach { (cols, label) ->
                                 DropdownMenuItem(
                                     text = { Text(label) },
-                                    trailingIcon = if (gridColumns == cols) {
-                                        { Icon(Icons.Default.Check, contentDescription = null) }
-                                    } else null,
+                                    trailingIcon = if (gridColumns == cols) { { Icon(Icons.Default.Check, null) } } else null,
                                     onClick = {
                                         gridColumns = cols
                                         showLayoutMenu = false
                                     }
                                 )
                             }
+                            DropdownMenuItem(
+                                text = { Text("Refresh catalog") },
+                                onClick = {
+                                    showLayoutMenu = false
+                                    loadCatalog()
+                                }
+                            )
                         }
                     }
                 }
-            )
-        }
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FilterChip(
-                    selected = filterMode == ExtensionFilterMode.POPULAR,
-                    onClick = {
-                        activeMihonFilters = null
-                        filterMode = ExtensionFilterMode.POPULAR
-                    },
-                    label = { Text("Popular") }
-                )
-                FilterChip(
-                    selected = filterMode == ExtensionFilterMode.LATEST,
-                    onClick = {
-                        activeMihonFilters = null
-                        filterMode = ExtensionFilterMode.LATEST
-                    },
-                    label = { Text("Latest") }
-                )
-                FilterChip(
-                    selected = filterMode == ExtensionFilterMode.CUSTOM || activeMihonFilters != null || selectedSectionIndex != null,
-                    onClick = { showFilterSheet = true },
-                    label = { Text("Filters") }
-                )
-            }
 
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = { Text("Search ${extension.name}…") },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                trailingIcon = {
-                    if (searchQuery.isNotBlank()) {
-                        IconButton(onClick = { loadCatalog() }) {
-                            Icon(Icons.Default.Search, contentDescription = "Run search")
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(24.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
-            )
-
-            if (isResolvingCard) {
-                LinearProgressIndicator(
+                // "Explore" header + results count pill + sort pill
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 2.dp)
-                )
-            }
-
-            when {
-                isLoading -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator()
-                    }
-                }
-                errorMessage != null -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text(
-                                text = errorMessage.orEmpty(),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error,
-                                textAlign = TextAlign.Center
-                            )
-                            Button(onClick = { loadCatalog() }) {
-                                Text("Retry")
-                            }
-                        }
-                    }
-                }
-                cards.isEmpty() -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Explore",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
+                        border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f))
                     ) {
                         Text(
-                            text = "No results returned by ${extension.name}.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = "${displayedCards.size} results",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                         )
                     }
                 }
-                else -> {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(gridColumns),
-                        contentPadding = PaddingValues(16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        items(cards, key = { it.id }) { card ->
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainer,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .clickable(enabled = !isResolvingCard) {
-                                        val directId = card.anilistMediaId
-                                        if (directId != null) {
-                                            viewModel.repository.rememberShowUrl(extension.id, directId, card.url)
-                                            onMediaClick(directId)
-                                        } else {
-                                            scope.launch {
-                                                isResolvingCard = true
-                                                when (val res = viewModel.resolveAniListMatch(card.title, isAnime)) {
-                                                    is com.anisync.android.extension.ExtensionMatchResolution.ExactOrHigh -> {
-                                                        viewModel.repository.rememberShowUrl(extension.id, res.mediaId, card.url)
-                                                        isResolvingCard = false
-                                                        onMediaClick(res.mediaId)
-                                                    }
-                                                    is com.anisync.android.extension.ExtensionMatchResolution.Ambiguous -> {
-                                                        isResolvingCard = false
-                                                        pendingCard = card
-                                                        candidateMatches = res.candidates
-                                                    }
-                                                    com.anisync.android.extension.ExtensionMatchResolution.NoMatch -> {
-                                                        isResolvingCard = false
-                                                        onOpenFallbackDetails(
-                                                            extension.id,
-                                                            extension.name,
-                                                            isAnime,
-                                                            card.url,
-                                                            card.title,
-                                                            card.coverUrl.orEmpty()
-                                                        )
-                                                    }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 8.dp)
+                ) {
+                    BrowseTopPill(
+                        label = if (sortAlphabetical) "A–Z" else "Relevance",
+                        leadingIcon = Icons.Default.SwapVert,
+                        selected = sortAlphabetical,
+                        onClick = { sortAlphabetical = !sortAlphabetical }
+                    )
+                }
+
+                if (isResolvingCard) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 2.dp)
+                    )
+                }
+
+                when {
+                    isLoading -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
+                        }
+                    }
+                    errorMessage != null -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = errorMessage.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    textAlign = TextAlign.Center
+                                )
+                                Button(onClick = { loadCatalog() }) {
+                                    Text("Retry")
+                                }
+                            }
+                        }
+                    }
+                    displayedCards.isEmpty() -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "No results returned by ${extension.name}.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    else -> {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(gridColumns),
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 104.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            items(displayedCards, key = { it.id }) { card ->
+                                val onCardTap = {
+                                    val directId = card.anilistMediaId
+                                    if (directId != null) {
+                                        viewModel.repository.rememberShowUrl(extension.id, directId, card.url, card.title)
+                                        onMediaClick(directId)
+                                    } else {
+                                        scope.launch {
+                                            isResolvingCard = true
+                                            when (val res = viewModel.resolveAniListMatch(card.title, isAnime)) {
+                                                is com.anisync.android.extension.ExtensionMatchResolution.ExactOrHigh -> {
+                                                    viewModel.repository.rememberShowUrl(extension.id, res.mediaId, card.url, card.title)
+                                                    isResolvingCard = false
+                                                    onMediaClick(res.mediaId)
+                                                }
+                                                is com.anisync.android.extension.ExtensionMatchResolution.Ambiguous -> {
+                                                    isResolvingCard = false
+                                                    pendingCard = card
+                                                    candidateMatches = res.candidates
+                                                }
+                                                com.anisync.android.extension.ExtensionMatchResolution.NoMatch -> {
+                                                    isResolvingCard = false
+                                                    onOpenFallbackDetails(
+                                                        extension.id,
+                                                        extension.name,
+                                                        isAnime,
+                                                        card.url,
+                                                        card.title,
+                                                        card.coverUrl.orEmpty()
+                                                    )
                                                 }
                                             }
                                         }
                                     }
-                            ) {
-                                Column {
-                                    Box(
+                                }
+
+                                if (gridColumns == 1) {
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(if (gridColumns == 3) 115.dp else 156.dp)
-                                            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .clickable(enabled = !isResolvingCard, onClick = onCardTap)
                                     ) {
-                                        if (!card.coverUrl.isNullOrBlank()) {
-                                            AsyncImage(
-                                                model = card.coverUrl,
-                                                contentDescription = card.title,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.fillMaxSize()
-                                            )
+                                        Row(
+                                            modifier = Modifier.padding(10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                                modifier = Modifier
+                                                    .width(64.dp)
+                                                    .height(92.dp)
+                                            ) {
+                                                if (!card.coverUrl.isNullOrBlank()) {
+                                                    AsyncImage(
+                                                        model = ExtensionImageRequest(card.coverUrl, extension.id),
+                                                        contentDescription = card.title,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.fillMaxSize()
+                                                    )
+                                                }
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = card.title,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = card.subtitle,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
                                         }
                                     }
-                                    Column(modifier = Modifier.padding(10.dp)) {
+                                } else {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .clickable(enabled = !isResolvingCard, onClick = onCardTap),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .aspectRatio(0.68f)
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                                        ) {
+                                            if (!card.coverUrl.isNullOrBlank()) {
+                                                AsyncImage(
+                                                    model = ExtensionImageRequest(card.coverUrl, extension.id),
+                                                    contentDescription = card.title,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            }
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = Color.Black.copy(alpha = 0.65f),
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomEnd)
+                                                    .padding(6.dp)
+                                                    .size(28.dp)
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(
+                                                        imageVector = if (isAnime) Icons.Default.PlayArrow else Icons.AutoMirrored.Filled.MenuBook,
+                                                        contentDescription = null,
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(15.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
                                         Text(
                                             text = card.title,
-                                            style = MaterialTheme.typography.titleSmall,
+                                            style = MaterialTheme.typography.labelMedium,
                                             fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onBackground,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        if (card.subtitle.isNotBlank()) {
-                                            Spacer(Modifier.height(2.dp))
-                                            Text(
-                                                text = card.subtitle,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1
-                                            )
-                                        }
                                     }
                                 }
                             }
@@ -547,6 +806,136 @@ fun ExtensionBrowseScreen(
                     }
                 }
             }
+
+            // Floating bottom bar matching AnymeX Explore (Extension icon | Grid pill | Filter)
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .size(50.dp)
+                        .clip(CircleShape)
+                        .clickable { showSwitchExtensionSheet = true }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Extension,
+                            contentDescription = "Switch extension",
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.94f),
+                    shadowElevation = 10.dp,
+                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.32f)),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(50.dp)
+                        .clip(RoundedCornerShape(50))
+                        .clickable {
+                            gridColumns = when (gridColumns) {
+                                3 -> 2
+                                2 -> 1
+                                else -> 3
+                            }
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = if (gridColumns == 1) Icons.Default.ViewList else Icons.Default.GridView,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (gridColumns == 1) "List" else "Grid ($gridColumns)",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.94f),
+                    shadowElevation = 8.dp,
+                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.32f)),
+                    modifier = Modifier
+                        .size(50.dp)
+                        .clip(CircleShape)
+                        .clickable { showFilterSheet = true }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.FilterList,
+                            contentDescription = "Filters",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BrowseTopPill(
+    label: String,
+    selected: Boolean,
+    leadingIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
+        border = BorderStroke(
+            width = 0.8.dp,
+            color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
+        ),
+        modifier = Modifier
+            .height(36.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (leadingIcon != null) {
+                Icon(
+                    imageVector = leadingIcon,
+                    contentDescription = null,
+                    tint = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+            )
         }
     }
 }

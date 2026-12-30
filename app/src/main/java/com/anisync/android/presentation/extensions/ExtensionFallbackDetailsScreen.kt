@@ -48,13 +48,16 @@ import coil3.compose.AsyncImage
 import com.anisync.android.extension.ExtensionDownloadStatus
 import com.anisync.android.extension.ExtensionEngine
 import com.anisync.android.extension.ExtensionFallbackDetail
+import com.anisync.android.extension.ExtensionImageRequest
 import com.anisync.android.extension.ExtensionItem
 import com.anisync.android.extension.ExtensionMediaItem
+import com.anisync.android.extension.ExtensionStreamLink
 import com.anisync.android.extension.ExtensionType
 import com.anisync.android.presentation.details.components.AnymeXCommentsPanel
 import com.anisync.android.presentation.details.components.AnymeXDetailsFloatingBar
 import com.anisync.android.presentation.details.components.AnymeXPlayingTabContent
 import com.anisync.android.presentation.details.components.DetailsBottomTab
+import com.anisync.android.presentation.details.components.ServerSelectorBottomSheet
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.launch
 
@@ -125,7 +128,9 @@ fun ExtensionFallbackDetailsScreen(
         isLoading = false
     }
 
-    val launchItem: (ExtensionMediaItem) -> Unit = { item ->
+    var serverSheetItem by remember { mutableStateOf<ExtensionMediaItem?>(null) }
+    var serverSheetLinks by remember { mutableStateOf<List<ExtensionStreamLink>>(emptyList()) }
+    val launchItem: (ExtensionMediaItem, Boolean) -> Unit = { item, bypassRemembered ->
         val dlKey = viewModel.repository.buildDownloadKey(
             extensionId = fallbackExt.id,
             mediaKey = mediaKey,
@@ -144,11 +149,29 @@ fun ExtensionFallbackDetailsScreen(
                 scope.launch(handler) {
                     viewModel.repository.loadStreamLinks(fallbackExt, item.url)
                         .onSuccess { links ->
-                            val best = links.firstOrNull()
-                            if (best != null) {
-                                onPlayEpisode(0, detail.title, item.number, best.url, best.referer, best.origin, best.userAgent)
-                            } else {
+                            if (links.isEmpty()) {
                                 errorMessage = "No playable links extracted"
+                            } else {
+                                val remembered = if (!bypassRemembered) {
+                                    viewModel.repository.getRememberedServer(fallbackExt.id, mediaKey)
+                                } else null
+                                val autoMatched = remembered?.let { saved ->
+                                    links.firstOrNull { it.name.equals(saved, ignoreCase = true) }
+                                }
+                                if (autoMatched != null) {
+                                    onPlayEpisode(
+                                        0,
+                                        detail.title,
+                                        item.number,
+                                        autoMatched.url,
+                                        autoMatched.referer,
+                                        autoMatched.origin,
+                                        autoMatched.userAgent
+                                    )
+                                } else {
+                                    serverSheetItem = item
+                                    serverSheetLinks = links
+                                }
                             }
                         }
                         .onFailure { err -> errorMessage = "Stream error: ${err.message}" }
@@ -158,6 +181,30 @@ fun ExtensionFallbackDetailsScreen(
             val targetUrl = completedDl?.let { "local_chapter://${it.localPath}" } ?: item.url
             onReadChapter(0, detail.title, item.number, fallbackExt.name, targetUrl)
         }
+    }
+
+    if (serverSheetItem != null && serverSheetLinks.isNotEmpty()) {
+        val ep = serverSheetItem!!
+        ServerSelectorBottomSheet(
+            episodeNumber = ep.number,
+            episodeTitle = ep.title,
+            links = serverSheetLinks,
+            initialRemember = viewModel.repository.getRememberedServer(fallbackExt.id, mediaKey) != null,
+            onSelectServer = { link, rememberChoice ->
+                if (rememberChoice) {
+                    viewModel.repository.setRememberedServer(fallbackExt.id, mediaKey, link.name)
+                } else {
+                    viewModel.repository.setRememberedServer(fallbackExt.id, mediaKey, null)
+                }
+                serverSheetItem = null
+                serverSheetLinks = emptyList()
+                onPlayEpisode(0, detail.title, ep.number, link.url, link.referer, link.origin, link.userAgent)
+            },
+            onDismiss = {
+                serverSheetItem = null
+                serverSheetLinks = emptyList()
+            }
+        )
     }
 
     Box(
@@ -189,6 +236,7 @@ fun ExtensionFallbackDetailsScreen(
                     mediaKey = mediaKey,
                     repository = viewModel.repository,
                     topContentSpacer = true,
+                    posterExtensionId = fallbackExt.id,
                     onCoverClick = { selectedTab = DetailsBottomTab.INFO },
                     onTrackClick = { selectedTab = DetailsBottomTab.INFO },
                     onCustomListClick = { selectedTab = DetailsBottomTab.INFO },
@@ -203,7 +251,8 @@ fun ExtensionFallbackDetailsScreen(
                         activeItemUrl = card.url
                         activeMatchedTitle = card.title
                     },
-                    onOnlineItemClick = { item, _ -> launchItem(item) },
+                    onOnlineItemClick = { item, _ -> launchItem(item, false) },
+                    onOnlineItemLongClick = { item, _ -> launchItem(item, true) },
                     onDownloadedItemClick = { dl ->
                         if (isAnime) {
                             onPlayEpisode(0, detail.title, dl.itemNumber, "file://${dl.localPath}", "", "", "")
@@ -249,7 +298,7 @@ fun ExtensionFallbackDetailsScreen(
                                 ) {
                                     if (!detail.coverUrl.isNullOrBlank()) {
                                         AsyncImage(
-                                            model = detail.coverUrl,
+                                            model = ExtensionImageRequest(detail.coverUrl!!, fallbackExt.id),
                                             contentDescription = detail.title,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize()
@@ -376,7 +425,7 @@ fun ExtensionFallbackDetailsScreen(
             continueItem = continueItem,
             continueSeriesTitle = detail.title,
             continueThumbnailUrl = detail.coverUrl,
-            onContinueClick = continueItem?.let { item -> { launchItem(item) } },
+            onContinueClick = continueItem?.let { item -> { launchItem(item, false) } },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()

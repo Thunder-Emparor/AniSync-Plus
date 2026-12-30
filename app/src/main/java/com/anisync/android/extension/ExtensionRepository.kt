@@ -131,6 +131,7 @@ class ExtensionRepository @Inject constructor(
         fallbackCover: String?
     ): Result<ExtensionFallbackDetail> = when (extension.engine) {
         ExtensionEngine.MIHON -> mihonEngine.getDetailsAndChapters(extension, itemUrl, fallbackTitle, fallbackCover)
+            .also { res -> res.getOrNull()?.items?.let { rememberChapterSequence(extension.name, it) } }
         ExtensionEngine.CLOUDSTREAM -> cloudStreamEngine.getDetailsAndEpisodes(extension, itemUrl, fallbackTitle, fallbackCover)
     }
 
@@ -320,7 +321,11 @@ class ExtensionRepository @Inject constructor(
     suspend fun getChaptersForManga(
         extension: ExtensionItem,
         mangaUrl: String
-    ): Result<List<ExtensionMediaItem>> = mihonEngine.getChapterList(extension, mangaUrl)
+    ): Result<List<ExtensionMediaItem>> = mihonEngine.getChapterList(extension, mangaUrl).also { res ->
+        res.getOrNull()?.let { list ->
+            rememberChapterSequence(extension.name, list)
+        }
+    }
 
     suspend fun getEpisodesForShow(
         extension: ExtensionItem,
@@ -337,11 +342,61 @@ class ExtensionRepository @Inject constructor(
         episodeUrl: String
     ): Result<List<ExtensionStreamLink>> = cloudStreamEngine.loadLinks(extension, episodeUrl)
 
+    private val recentChapterLists = ConcurrentHashMap<String, List<ExtensionMediaItem>>()
+
+    fun rememberChapterSequence(sourceName: String, chapters: List<ExtensionMediaItem>) {
+        if (sourceName.isNotBlank() && chapters.isNotEmpty()) {
+            recentChapterLists[sourceName] = chapters
+        }
+    }
+
+    fun findAdjacentChapter(sourceName: String, currentChapterUrl: String, currentNumber: Int, delta: Int): ExtensionMediaItem? {
+        val list = recentChapterLists[sourceName] ?: return null
+        val curIdx = list.indexOfFirst { it.url == currentChapterUrl && it.number == currentNumber }
+            .takeIf { it >= 0 }
+            ?: list.indexOfFirst { it.url == currentChapterUrl }
+            .takeIf { it >= 0 }
+            ?: list.indexOfFirst { it.number == currentNumber }
+        if (curIdx < 0) return null
+        val nextIdx = curIdx + delta
+        return list.getOrNull(nextIdx)
+    }
+
+    fun getRememberedServer(extensionId: String, mediaKey: String): String? =
+        prefs.getString("remember_srv_${extensionId}_$mediaKey", null)?.takeIf { it.isNotBlank() }
+
+    fun setRememberedServer(extensionId: String, mediaKey: String, serverName: String?) {
+        val key = "remember_srv_${extensionId}_$mediaKey"
+        if (serverName.isNullOrBlank()) prefs.edit().remove(key).apply()
+        else prefs.edit().putString(key, serverName).apply()
+    }
+
+    /**
+     * Fetches cover/thumbnail bytes for Coil `ExtensionImageRequest` using the extension's own
+     * OkHttpClient + headers (Yugen MihonImageFetcher parity) before falling back to shared client.
+     */
+    suspend fun loadExtensionImageBytes(extensionId: String, imageUrl: String): ByteArray? = withContext(Dispatchers.IO) {
+        if (imageUrl.isBlank()) return@withContext null
+        val ext = _extensions.value.find { it.id == extensionId }
+        if (ext?.engine == ExtensionEngine.MIHON) {
+            mihonEngine.loadCoverBytes(ext, imageUrl)?.let { return@withContext it }
+        }
+        runCatching {
+            val req = Request.Builder()
+                .url(imageUrl)
+                .header("User-Agent", ExtensionMediaItem.DEFAULT_USER_AGENT)
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) resp.body.bytes() else null
+            }
+        }.getOrNull()
+    }
+
     suspend fun loadPageBitmap(
-        url: String,
-        referer: String = "",
-        userAgent: String = ExtensionMediaItem.DEFAULT_USER_AGENT
+        page: ExtensionPage,
+        chapterUrl: String = ""
     ): Bitmap? = withContext(Dispatchers.IO) {
+        val url = page.imageUrl
         if (url.isBlank()) return@withContext null
         if (url.startsWith("/") || url.startsWith("file://")) {
             val localFile = File(url.removePrefix("file://"))
@@ -349,7 +404,7 @@ class ExtensionRepository @Inject constructor(
                 return@withContext BitmapFactory.decodeFile(localFile.absolutePath)
             }
         }
-        val key = sha256(url)
+        val key = sha256("${page.extensionId}|$url")
         memoryCache.get(key)?.let { return@withContext it }
 
         val diskFile = File(pageCacheDir, "$key.img")
@@ -360,24 +415,43 @@ class ExtensionRepository @Inject constructor(
             }
         }
 
-        runCatching {
+        val ext = page.extensionId.takeIf { it.isNotBlank() }?.let { id ->
+            _extensions.value.find { it.id == id }
+        }
+        val bytes = if (ext?.engine == ExtensionEngine.MIHON) {
+            mihonEngine.loadPageBytes(ext, page, chapterUrl)
+        } else null
+
+        val resolvedBytes = bytes ?: runCatching {
             val req = Request.Builder()
                 .url(url)
-                .header("User-Agent", userAgent)
+                .header("User-Agent", page.userAgent)
                 .apply {
-                    if (referer.isNotBlank()) header("Referer", referer)
+                    if (page.referer.isNotBlank()) header("Referer", page.referer)
                 }
                 .build()
             httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@runCatching null
-                val bytes = resp.body.bytes()
-                diskFile.writeBytes(bytes)
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.also { bmp ->
-                    memoryCache.put(key, bmp)
-                }
+                if (resp.isSuccessful) resp.body.bytes() else null
             }
         }.getOrNull()
+
+        if (resolvedBytes != null && resolvedBytes.isNotEmpty()) {
+            runCatching { diskFile.writeBytes(resolvedBytes) }
+            BitmapFactory.decodeByteArray(resolvedBytes, 0, resolvedBytes.size)?.also { bmp ->
+                memoryCache.put(key, bmp)
+            }
+        } else {
+            null
+        }
     }
+
+    suspend fun loadPageBitmap(
+        url: String,
+        referer: String = "",
+        userAgent: String = ExtensionMediaItem.DEFAULT_USER_AGENT
+    ): Bitmap? = loadPageBitmap(
+        ExtensionPage(index = 0, imageUrl = url, referer = referer, userAgent = userAgent)
+    )
 
     fun buildDownloadKey(extensionId: String, mediaKey: String, isAnime: Boolean, itemUrl: String, number: Int): String =
         sha256("$extensionId|$mediaKey|$isAnime|$number|$itemUrl")
@@ -434,14 +508,21 @@ class ExtensionRepository @Inject constructor(
             val localPages = mutableListOf<ExtensionPage>()
             pages.forEachIndexed { idx, page ->
                 val file = File(targetDir, "page_${"%03d".format(idx + 1)}.img")
-                val req = Request.Builder()
-                    .url(page.imageUrl)
-                    .header("User-Agent", page.userAgent)
-                    .apply { if (page.referer.isNotBlank()) header("Referer", page.referer) }
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    check(resp.isSuccessful) { "HTTP ${resp.code} on page ${idx + 1}" }
-                    file.outputStream().use { out -> resp.body.byteStream().copyTo(out) }
+                val bytes = if (extension.engine == ExtensionEngine.MIHON) {
+                    mihonEngine.loadPageBytes(extension, page, item.url)
+                } else null
+                if (bytes != null) {
+                    file.writeBytes(bytes)
+                } else {
+                    val req = Request.Builder()
+                        .url(page.imageUrl)
+                        .header("User-Agent", page.userAgent)
+                        .apply { if (page.referer.isNotBlank()) header("Referer", page.referer) }
+                        .build()
+                    httpClient.newCall(req).execute().use { resp ->
+                        check(resp.isSuccessful) { "HTTP ${resp.code} on page ${idx + 1}" }
+                        file.outputStream().use { out -> resp.body.byteStream().copyTo(out) }
+                    }
                 }
                 localPages += page.copy(imageUrl = file.absolutePath)
                 updateDownload(

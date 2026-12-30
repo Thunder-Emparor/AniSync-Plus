@@ -8,11 +8,14 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
+import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.source.CatalogueSource
 import eu.kanade.tachiyomi.source.SourceFactory
 import eu.kanade.tachiyomi.source.model.FilterList
+import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
+import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.util.system.ChildFirstPathClassLoader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -43,6 +46,11 @@ class MihonExtensionEngine(
     private val sandboxDir = File(context.filesDir, "extensions/mihon").apply { mkdirs() }
     private val systemApkCacheDir = File(context.externalCacheDir ?: context.cacheDir, "apk").apply { mkdirs() }
     private val loadedSources = ConcurrentHashMap<String, LoadedMihonExtension>()
+
+    /** Yugen-style sidecar stores preserving `SManga.memo`, `SChapter.memo`, and `Page` objects. */
+    private val mangaMemoCache = ConcurrentHashMap<String, SManga>()
+    private val chapterMemoCache = ConcurrentHashMap<String, SChapter>()
+    private val pageCache = ConcurrentHashMap<String, Page>()
 
     private class LoadedMihonExtension(
         val apkPath: String,
@@ -419,6 +427,7 @@ class MihonExtensionEngine(
     ): Result<List<ExtensionCatalogCard>> = withContext(Dispatchers.IO) {
         runCatching {
             val source = loadSource(item)
+            val httpSrc = source as? HttpSource
             val effectiveFilters = filterList ?: source.getFilterList()
             val mangasPage = when {
                 query.isNotBlank() || filterList != null -> {
@@ -435,12 +444,21 @@ class MihonExtensionEngine(
                 }
             }
             mangasPage.mangas.mapIndexed { idx, manga ->
+                val rawUrl = runCatching { manga.url }.getOrDefault("")
+                if (rawUrl.isNotBlank()) {
+                    mangaMemoCache["${item.id}|$rawUrl"] = manga
+                }
+                val thumb = normalizeUrl(
+                    httpSrc?.baseUrl,
+                    runCatching { manga.thumbnail_url }.getOrNull()
+                )
+                if (!thumb.isNullOrBlank()) manga.thumbnail_url = thumb
                 ExtensionCatalogCard(
-                    id = "${item.id}_${idx}_${manga.url.hashCode()}",
-                    url = manga.url,
-                    title = manga.title,
+                    id = "${item.id}_${idx}_${rawUrl.hashCode()}",
+                    url = rawUrl,
+                    title = runCatching { manga.title }.getOrDefault(""),
                     subtitle = source.name,
-                    coverUrl = manga.thumbnail_url
+                    coverUrl = thumb
                 )
             }
         }
@@ -454,16 +472,33 @@ class MihonExtensionEngine(
     ): Result<ExtensionFallbackDetail> = withContext(Dispatchers.IO) {
         runCatching {
             val source = loadSource(item)
-            val smanga = SManga.create().apply { url = mangaUrl; title = fallbackTitle }
-            val details = runCatching {
+            val httpSrc = source as? HttpSource
+            val smanga = buildSourceManga(item.id, mangaUrl, fallbackTitle, fallbackCover)
+            val update = runCatching {
+                source.getMangaUpdate(smanga, emptyList(), fetchDetails = true, fetchChapters = true)
+            }.getOrNull()
+            val details = update?.manga ?: runCatching {
                 @Suppress("DEPRECATION")
                 source.getMangaDetails(smanga)
             }.getOrDefault(smanga)
-            @Suppress("DEPRECATION")
-            val chapters: List<SChapter> = source.getChapterList(smanga)
-            val items = chapters.mapIndexed { idx, ch ->
-                ch.toMediaItem(chapters.size - idx, source.name)
-            }
+            val detailsUrl = runCatching { details.url }.getOrDefault("").ifBlank { mangaUrl }
+            details.url = detailsUrl
+            mangaMemoCache["${item.id}|$detailsUrl"] = details
+
+            val rawChapters: List<SChapter> = update?.chapters ?: runCatching {
+                @Suppress("DEPRECATION")
+                source.getChapterList(smanga)
+            }.getOrDefault(emptyList())
+
+            val items = normalizeAndCacheChapters(item.id, rawChapters, details, source, httpSrc)
+
+            val detailsThumb = normalizeUrl(
+                httpSrc?.baseUrl,
+                runCatching { details.thumbnail_url }.getOrNull()
+            )?.takeUnless { it == detailsUrl || it == mangaUrl }
+                ?: normalizeUrl(httpSrc?.baseUrl, runCatching { smanga.thumbnail_url }.getOrNull())
+                ?: normalizeUrl(httpSrc?.baseUrl, fallbackCover)
+
             val statusLabel = when (details.status) {
                 SManga.ONGOING -> "Publishing"
                 SManga.COMPLETED -> "Completed"
@@ -471,9 +506,11 @@ class MihonExtensionEngine(
                 SManga.CANCELLED -> "Cancelled"
                 else -> "Manga"
             }
+            val resolvedTitle = runCatching { details.title }.getOrDefault("")
+                .takeIf { it.isNotBlank() } ?: fallbackTitle
             ExtensionFallbackDetail(
-                title = details.title.takeIf { it.isNotBlank() } ?: fallbackTitle,
-                coverUrl = details.thumbnail_url ?: fallbackCover,
+                title = resolvedTitle,
+                coverUrl = detailsThumb,
                 description = details.description.orEmpty(),
                 genres = details.genre.orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() },
                 status = statusLabel,
@@ -486,14 +523,54 @@ class MihonExtensionEngine(
         withContext(Dispatchers.IO) {
             runCatching {
                 val source = loadSource(item)
-                val smanga = SManga.create().apply { url = mangaUrl }
-                @Suppress("DEPRECATION")
-                val chapters: List<SChapter> = source.getChapterList(smanga)
-                chapters.mapIndexed { idx, ch ->
-                    ch.toMediaItem(chapters.size - idx, source.name)
-                }
+                val httpSrc = source as? HttpSource
+                val smanga = buildSourceManga(item.id, mangaUrl, "", null)
+                val update = runCatching {
+                    source.getMangaUpdate(smanga, emptyList(), fetchDetails = false, fetchChapters = true)
+                }.getOrNull()
+                val rawChapters: List<SChapter> = update?.chapters ?: @Suppress("DEPRECATION") source.getChapterList(smanga)
+                normalizeAndCacheChapters(item.id, rawChapters, smanga, source, httpSrc)
             }
         }
+
+    private fun buildSourceManga(
+        extensionId: String,
+        mangaUrl: String,
+        fallbackTitle: String,
+        fallbackCover: String?
+    ): SManga {
+        val cached = mangaMemoCache["$extensionId|$mangaUrl"]
+        return SManga.create().apply {
+            url = mangaUrl
+            if (cached != null) {
+                copyFrom(cached)
+                memo = cached.memo
+            } else {
+                title = fallbackTitle
+                thumbnail_url = fallbackCover
+            }
+            if (runCatching { title }.getOrDefault("").isBlank()) title = fallbackTitle
+        }
+    }
+
+    private fun normalizeAndCacheChapters(
+        extensionId: String,
+        rawChapters: List<SChapter>,
+        smanga: SManga,
+        source: CatalogueSource,
+        httpSrc: HttpSource?
+    ): List<ExtensionMediaItem> {
+        val unique = rawChapters.distinctBy { it.url }
+        if (httpSrc != null) {
+            unique.forEach { runCatching { httpSrc.prepareNewChapter(it, smanga) } }
+        }
+        // Reverse Mihon's newest-first order once into chronological chapter order (Yugen/AnymeX parity).
+        val ordered = unique.asReversed()
+        return ordered.mapIndexed { idx, ch ->
+            chapterMemoCache["$extensionId|${ch.url}"] = ch
+            ch.toMediaItem(idx + 1, source.name)
+        }
+    }
 
     private fun SChapter.toMediaItem(fallbackNum: Int, sourceName: String): ExtensionMediaItem {
         val num = if (chapter_number >= 0f) chapter_number.toInt() else fallbackNum
@@ -516,35 +593,111 @@ class MihonExtensionEngine(
         withContext(Dispatchers.IO) {
             runCatching {
                 val source = loadSource(item)
-                val schapter = SChapter.create().apply { url = chapterUrl }
+                val httpSrc = source as? HttpSource
+                val cachedChapter = chapterMemoCache["${item.id}|$chapterUrl"]
+                val schapter = SChapter.create().apply {
+                    url = chapterUrl
+                    if (cachedChapter != null) {
+                        copyFrom(cachedChapter)
+                        memo = cachedChapter.memo
+                    } else {
+                        name = ""
+                    }
+                }
                 @Suppress("DEPRECATION")
-                val pages = source.getPageList(schapter)
+                val rawPages = source.getPageList(schapter)
+                @Suppress("UNCHECKED_CAST")
+                val pages = (rawPages as List<Page?>).filterNotNull()
                 pages.mapIndexedNotNull { idx, page ->
-                    val httpSrc = source as? eu.kanade.tachiyomi.source.online.HttpSource
-                    val resolvedImageUrl = page.imageUrl?.takeIf { it.isNotBlank() }
-                        ?: (if (httpSrc != null && page.url.isNotBlank()) {
-                            runCatching { httpSrc.getImageUrl(page) }.getOrNull()
-                        } else null)
-                        ?: page.url.takeIf { it.isNotBlank() }
+                    val pageNumber = idx + 1
+                    pageCache["${item.id}|$chapterUrl|$pageNumber"] = page
+                    val resolvedImageUrl = normalizeUrl(
+                        httpSrc?.baseUrl,
+                        page.imageUrl?.takeIf { it.isNotBlank() }
+                            ?: (if (httpSrc != null && page.url.isNotBlank()) {
+                                runCatching { httpSrc.getImageUrl(page) }.getOrNull()
+                            } else null)
+                            ?: page.url.takeIf { it.isNotBlank() }
+                    )?.takeIf { it.isNotBlank() }
                         ?: return@mapIndexedNotNull null
+                    if (page.imageUrl.isNullOrBlank()) page.imageUrl = resolvedImageUrl
                     val hdrs = runCatching {
                         httpSrc?.getImageHeaders(
-                            eu.kanade.tachiyomi.source.model.Page(
-                                index = page.index,
-                                url = page.url,
-                                imageUrl = resolvedImageUrl
-                            )
+                            Page(index = page.index, url = page.url, imageUrl = resolvedImageUrl)
                         )
                     }.getOrNull()
                     ExtensionPage(
-                        index = idx + 1,
+                        index = pageNumber,
                         imageUrl = resolvedImageUrl,
+                        pageUrl = page.url,
+                        extensionId = item.id,
                         referer = hdrs?.get("Referer").orEmpty(),
                         userAgent = hdrs?.get("User-Agent") ?: ExtensionMediaItem.DEFAULT_USER_AGENT
                     )
                 }
             }
         }
+
+    /**
+     * Yugen-style page fetcher: routes through `HttpSource.getImage(page)` so `httpSource.client`
+     * (cookies, Cloudflare, Referer, custom headers, and extension image unscramblers) all execute.
+     */
+    suspend fun loadPageBytes(item: ExtensionItem, extensionPage: ExtensionPage, chapterUrl: String = ""): ByteArray? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val source = loadSource(item)
+                val httpSrc = source as? HttpSource ?: return@runCatching null
+                val realPage = (if (chapterUrl.isNotBlank()) pageCache["${item.id}|$chapterUrl|${extensionPage.index}"] else null)
+                    ?: Page(
+                        index = (extensionPage.index - 1).coerceAtLeast(0),
+                        url = extensionPage.pageUrl.ifBlank { extensionPage.imageUrl },
+                        imageUrl = extensionPage.imageUrl
+                    )
+                val targetImageUrl = normalizeUrl(
+                    httpSrc.baseUrl,
+                    realPage.imageUrl?.takeIf { it.isNotBlank() }
+                        ?: (if (realPage.url.isNotBlank()) runCatching { httpSrc.getImageUrl(realPage) }.getOrNull() else null)
+                        ?: extensionPage.imageUrl
+                )
+                if (!targetImageUrl.isNullOrBlank()) {
+                    realPage.imageUrl = targetImageUrl
+                }
+                httpSrc.getImage(realPage).use { resp ->
+                    check(resp.isSuccessful) { "HTTP ${resp.code} loading page ${extensionPage.index}" }
+                    resp.body.bytes()
+                }
+            }.getOrNull()
+        }
+
+    /**
+     * Yugen-style cover/thumbnail fetcher: uses `httpSource.client` + `httpSource.headers` instead of
+     * the bare host client so sources behind 403/Cloudflare serve cover artwork reliably.
+     */
+    suspend fun loadCoverBytes(item: ExtensionItem, coverUrl: String): ByteArray? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val source = loadSource(item)
+                val httpSrc = source as? HttpSource ?: return@runCatching null
+                val fullUrl = normalizeUrl(httpSrc.baseUrl, coverUrl) ?: return@runCatching null
+                val req = Request.Builder()
+                    .url(fullUrl)
+                    .headers(httpSrc.headers)
+                    .build()
+                httpSrc.client.newCall(req).awaitSuccess().use { resp ->
+                    resp.body.bytes()
+                }
+            }.getOrNull()
+        }
+
+    private fun normalizeUrl(baseUrl: String?, raw: String?): String? {
+        val clean = raw?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        return when {
+            clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true) -> clean
+            clean.startsWith("//") -> "https:$clean"
+            clean.startsWith("/") && !baseUrl.isNullOrBlank() -> baseUrl.trimEnd('/') + clean
+            else -> clean
+        }
+    }
 
     private fun resolveApkPath(item: ExtensionItem, pkg: String): String {
         val sandboxFile = File(sandboxDir, "${pkg.replace(Regex("[^a-zA-Z0-9._-]"), "_")}.apk")

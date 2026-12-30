@@ -33,6 +33,7 @@ sealed interface SettingsAction {
     data class SetAppIcon(val icon: AppIcon) : SettingsAction
     data class SetNavBarShowLabels(val show: Boolean) : SettingsAction
     data class SetNavBarDoubleTapSearch(val enabled: Boolean) : SettingsAction
+    data class SetNavTabsConfig(val order: List<String>, val hidden: Set<String>) : SettingsAction
     data class SetBackTrailEnabled(val enabled: Boolean) : SettingsAction
     data class SetSearchHistoryEnabled(val enabled: Boolean) : SettingsAction
     data class SetNavBarCornerRadius(val radius: Float) : SettingsAction
@@ -156,6 +157,8 @@ data class SettingsUiState(
     val navBarShowLabels: Boolean = true,
     val navBarDoubleTapSearch: Boolean = true,
     val navBarCornerRadius: Float = 28f,
+    val navTabOrder: List<String> = listOf("library", "discover", "feed", "forum", "profile"),
+    val hiddenNavTabs: Set<String> = emptySet(),
     val avatarShape: AvatarShape = AvatarShape.CLOVER_8_LEAF,
     val avatarBackgroundEnabled: Boolean = true,
     val disableAvatarShapeProfile: Boolean = false,

@@ -93,6 +93,7 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.anisync.android.R
+import com.anisync.android.data.AppSettings
 import com.anisync.android.data.NavBarStyle
 import com.anisync.android.data.WhatsNewItem
 import com.anisync.android.domain.MainTab
@@ -134,6 +135,7 @@ import kotlin.math.roundToInt
 import kotlin.reflect.KClass
 
 private data class BottomNavItem<T : Any>(
+    val tabKey: String,
     val titleResId: Int,
     val route: T,
     val routeClass: KClass<T>,
@@ -149,68 +151,87 @@ private data class BottomNavItem<T : Any>(
 )
 
 /**
- * The five top-level destinations, shared by every navigation container (bottom bar, rail) so the
- * destination set, ordering, and badge logic never diverge across form factors.
+ * The top-level destinations, filtered and ordered by user appearance settings, shared across
+ * every navigation container (bottom bar, rail).
  */
 @Composable
-private fun rememberMainNavItems(): List<BottomNavItem<*>> = remember {
-    listOf(
-        BottomNavItem(
-            R.string.nav_library,
-            Library,
-            Library::class,
-            MainTab.LIBRARY,
-            Icons.Filled.VideoLibrary,
-            Icons.Outlined.VideoLibrary,
-            persistKey = "library"
-        ),
-        BottomNavItem(
-            R.string.nav_discover,
-            Discover,
-            Discover::class,
-            MainTab.DISCOVER,
-            Icons.Filled.Explore,
-            Icons.Outlined.Explore,
-            persistKey = "discover"
-        ),
-        BottomNavItem(
-            R.string.nav_feed,
-            Feed,
-            Feed::class,
-            MainTab.FEED,
-            Icons.Filled.DynamicFeed,
-            Icons.Outlined.DynamicFeed,
-            persistKey = "feed"
-        ),
-        BottomNavItem(
-            R.string.nav_forum,
-            Forum,
-            Forum::class,
-            MainTab.FORUM,
-            Icons.Filled.Forum,
-            Icons.Outlined.Forum,
-            persistKey = "forum"
-        ),
-        BottomNavItem(
-            R.string.nav_profile,
-            Profile,
-            Profile::class,
-            MainTab.PROFILE,
-            Icons.Filled.Person,
-            Icons.Outlined.Person
+private fun rememberMainNavItems(
+    navTabOrder: List<String>,
+    hiddenNavTabs: Set<String>,
+): List<BottomNavItem<*>> {
+    val itemsByKey = remember {
+        mapOf(
+            AppSettings.NAV_TAB_LIBRARY to BottomNavItem(
+                AppSettings.NAV_TAB_LIBRARY,
+                R.string.nav_library,
+                Library,
+                Library::class,
+                MainTab.LIBRARY,
+                Icons.Filled.VideoLibrary,
+                Icons.Outlined.VideoLibrary,
+                persistKey = "library"
+            ),
+            AppSettings.NAV_TAB_DISCOVER to BottomNavItem(
+                AppSettings.NAV_TAB_DISCOVER,
+                R.string.nav_discover,
+                Discover,
+                Discover::class,
+                MainTab.DISCOVER,
+                Icons.Filled.Explore,
+                Icons.Outlined.Explore,
+                persistKey = "discover"
+            ),
+            AppSettings.NAV_TAB_FEED to BottomNavItem(
+                AppSettings.NAV_TAB_FEED,
+                R.string.nav_feed,
+                Feed,
+                Feed::class,
+                MainTab.FEED,
+                Icons.Filled.DynamicFeed,
+                Icons.Outlined.DynamicFeed,
+                persistKey = "feed"
+            ),
+            AppSettings.NAV_TAB_FORUM to BottomNavItem(
+                AppSettings.NAV_TAB_FORUM,
+                R.string.nav_forum,
+                Forum,
+                Forum::class,
+                MainTab.FORUM,
+                Icons.Filled.Forum,
+                Icons.Outlined.Forum,
+                persistKey = "forum"
+            ),
+            AppSettings.NAV_TAB_PROFILE to BottomNavItem(
+                AppSettings.NAV_TAB_PROFILE,
+                R.string.nav_profile,
+                Profile,
+                Profile::class,
+                MainTab.PROFILE,
+                Icons.Filled.Person,
+                Icons.Outlined.Person
+            )
         )
-    )
+    }
+    return remember(navTabOrder, hiddenNavTabs) {
+        val cleanOrder = AppSettings.sanitizeNavTabOrder(navTabOrder)
+        val cleanHidden = AppSettings.sanitizeHiddenNavTabs(hiddenNavTabs, cleanOrder)
+        cleanOrder.filter { it !in cleanHidden }.mapNotNull { itemsByKey[it] }
+    }
 }
 
 /**
  * Top-level destinations for the wide navigation rail on tablets, foldables, and desktop windows:
- * the five primary tabs plus Settings as a direct top-level destination.
+ * the configured primary tabs plus Settings as a direct top-level destination.
  */
 @Composable
-private fun rememberRailNavItems(): List<BottomNavItem<*>> {
-    val mainItems = rememberMainNavItems()
+private fun rememberRailNavItems(
+    navTabOrder: List<String>,
+    hiddenNavTabs: Set<String>,
+): List<BottomNavItem<*>> {
+    val mainItems = rememberMainNavItems(navTabOrder, hiddenNavTabs)
     return remember(mainItems) {
         mainItems + BottomNavItem(
+            "settings",
             R.string.settings,
             Settings,
             Settings::class,
@@ -314,14 +335,28 @@ fun MainScreen(
     val navBarStyle by viewModel.navBarStyle.collectAsStateWithLifecycle()
     val navBarShowLabels by viewModel.navBarShowLabels.collectAsStateWithLifecycle()
     val navBarCornerRadius by viewModel.navBarCornerRadius.collectAsStateWithLifecycle()
+    val navTabOrder by viewModel.navTabOrder.collectAsStateWithLifecycle()
+    val hiddenNavTabs by viewModel.hiddenNavTabs.collectAsStateWithLifecycle()
     val navBarSuppressor = remember { MainNavBarSuppressor() }
 
     // Cold-launch restore: open on the tab pinned under Open on, or else the tab the user
     // last visited (Library/Discover/Feed/Forum). Compose Navigation restores its own back
     // stack across process death, so this only governs a genuinely fresh start.
     // A tab link that launched the app opens on that tab, so the start tab stays reachable under it.
-    val startDestination: Any = remember(viewModel.startTabKey) {
-        mainTabRoute((context as? com.anisync.android.MainActivity)?.tabLinks?.value ?: viewModel.startTabKey)
+    val visibleStartTabKeys = remember(navTabOrder, hiddenNavTabs) {
+        val cleanOrder = AppSettings.sanitizeNavTabOrder(navTabOrder)
+        val cleanHidden = AppSettings.sanitizeHiddenNavTabs(hiddenNavTabs, cleanOrder)
+        cleanOrder.filter { it !in cleanHidden }
+    }
+    val startDestination: Any = remember(viewModel.startTabKey, visibleStartTabKeys) {
+        val explicitLink = (context as? com.anisync.android.MainActivity)?.tabLinks?.value
+        val requested = explicitLink ?: viewModel.startTabKey
+        val resolved = if (explicitLink != null || (requested != null && requested in visibleStartTabKeys)) {
+            requested
+        } else {
+            visibleStartTabKeys.firstOrNull()
+        }
+        mainTabRoute(resolved)
     }
     LaunchedEffect(navController) {
         val activity = context as? com.anisync.android.MainActivity ?: return@LaunchedEffect
@@ -386,6 +421,8 @@ fun MainScreen(
                     navBarStyle = navBarStyle,
                     navBarShowLabels = navBarShowLabels,
                     navBarCornerRadius = navBarCornerRadius,
+                    navTabOrder = navTabOrder,
+                    hiddenNavTabs = hiddenNavTabs,
                     onTabSelected = viewModel::onMainTabSelected,
                     onTabTapped = viewModel::onTabTapped,
                     onTabSearch = viewModel::onTabSearchRequested,
@@ -397,6 +434,8 @@ fun MainScreen(
                     navController = navController,
                     startDestination = startDestination,
                     unreadNotificationCount = unreadNotificationCount,
+                    navTabOrder = navTabOrder,
+                    hiddenNavTabs = hiddenNavTabs,
                     onTabSelected = viewModel::onMainTabSelected,
                     onTabTapped = viewModel::onTabTapped,
                     onTabSearch = viewModel::onTabSearchRequested,
@@ -439,6 +478,8 @@ private fun CompactNavLayout(
     navBarStyle: NavBarStyle,
     navBarShowLabels: Boolean,
     navBarCornerRadius: Float,
+    navTabOrder: List<String>,
+    hiddenNavTabs: Set<String>,
     onTabSelected: (String) -> Unit,
     onTabTapped: (MainTab, Boolean) -> Unit,
     onTabSearch: (MainTab) -> Unit,
@@ -456,6 +497,8 @@ private fun CompactNavLayout(
                     style = NavBarStyle.ANCHORED,
                     showLabels = navBarShowLabels,
                     cornerRadius = navBarCornerRadius,
+                    navTabOrder = navTabOrder,
+                    hiddenNavTabs = hiddenNavTabs,
                     onTabSelected = onTabSelected,
                     onTabTapped = onTabTapped,
                     onTabSearch = onTabSearch,
@@ -504,6 +547,8 @@ private fun CompactNavLayout(
                         style = NavBarStyle.FLOATING,
                         showLabels = navBarShowLabels,
                         cornerRadius = navBarCornerRadius,
+                        navTabOrder = navTabOrder,
+                        hiddenNavTabs = hiddenNavTabs,
                         onTabSelected = onTabSelected,
                         onTabTapped = onTabTapped,
                         onTabSearch = onTabSearch,
@@ -530,6 +575,8 @@ private fun RailNavLayout(
     navController: NavHostController,
     startDestination: Any,
     unreadNotificationCount: Int,
+    navTabOrder: List<String>,
+    hiddenNavTabs: Set<String>,
     onTabSelected: (String) -> Unit,
     onTabTapped: (MainTab, Boolean) -> Unit,
     onTabSearch: (MainTab) -> Unit,
@@ -554,6 +601,8 @@ private fun RailNavLayout(
                 MainWideNavigationRail(
                     navController = navController,
                     unreadNotificationCount = unreadNotificationCount,
+                    navTabOrder = navTabOrder,
+                    hiddenNavTabs = hiddenNavTabs,
                     onTabSelected = onTabSelected,
                     onTabTapped = onTabTapped,
                     onTabSearch = onTabSearch,
@@ -609,12 +658,14 @@ private fun MainBottomBar(
     style: NavBarStyle,
     showLabels: Boolean,
     cornerRadius: Float,
+    navTabOrder: List<String>,
+    hiddenNavTabs: Set<String>,
     onTabSelected: (String) -> Unit,
     onTabTapped: (MainTab, Boolean) -> Unit,
     onTabSearch: (MainTab) -> Unit,
     onHeightChanged: (Int) -> Unit
 ) {
-    val navItems = rememberMainNavItems()
+    val navItems = rememberMainNavItems(navTabOrder, hiddenNavTabs)
     val tabSwitches = rememberTabSwitches(navController, onTabSelected)
 
     val navBackStackEntryState = navController.currentBackStackEntryAsState()
@@ -756,12 +807,14 @@ private fun RailHeaderFab(fab: RailFab, expanded: Boolean, modifier: Modifier = 
 private fun MainWideNavigationRail(
     navController: NavHostController,
     unreadNotificationCount: Int,
+    navTabOrder: List<String>,
+    hiddenNavTabs: Set<String>,
     onTabSelected: (String) -> Unit,
     onTabTapped: (MainTab, Boolean) -> Unit,
     onTabSearch: (MainTab) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val navItems = rememberRailNavItems()
+    val navItems = rememberRailNavItems(navTabOrder, hiddenNavTabs)
     val tabSwitches = rememberTabSwitches(navController, onTabSelected)
     val navBackStackEntryState = navController.currentBackStackEntryAsState()
     val navBarSuppressor = LocalMainNavBarSuppressor.current

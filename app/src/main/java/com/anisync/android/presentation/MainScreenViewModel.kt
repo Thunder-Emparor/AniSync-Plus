@@ -54,6 +54,8 @@ class MainScreenViewModel @Inject constructor(
     val navBarStyle: StateFlow<NavBarStyle> = appSettings.navBarStyle
     val navBarShowLabels: StateFlow<Boolean> = appSettings.navBarShowLabels
     val navBarCornerRadius: StateFlow<Float> = appSettings.navBarCornerRadius
+    val navTabOrder: StateFlow<List<String>> = appSettings.navTabOrder
+    val hiddenNavTabs: StateFlow<Set<String>> = appSettings.hiddenNavTabs
 
     /** When a navigation item was last tapped, for telling a second tap from a first. */
     private var lastTap: Pair<MainTab, Long>? = null

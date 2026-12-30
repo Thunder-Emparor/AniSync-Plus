@@ -397,8 +397,12 @@ fun MediaDetailsScreen(
             }
             val mediaTitle = details?.getTitle(titleLanguage).orEmpty()
 
-            val launchPlayingItem: (com.anisync.android.extension.ExtensionItem, com.anisync.android.extension.ExtensionMediaItem) -> Unit =
-                { src, item ->
+            var serverSheetSource by remember { mutableStateOf<com.anisync.android.extension.ExtensionItem?>(null) }
+            var serverSheetItem by remember { mutableStateOf<com.anisync.android.extension.ExtensionMediaItem?>(null) }
+            var serverSheetLinks by remember { mutableStateOf<List<com.anisync.android.extension.ExtensionStreamLink>>(emptyList()) }
+
+            val launchPlayingItem: (com.anisync.android.extension.ExtensionItem, com.anisync.android.extension.ExtensionMediaItem, Boolean) -> Unit =
+                { src, item, bypassRemembered ->
                     val targetId = details?.id ?: mediaId
                     val dlKey = extViewModel.repository.buildDownloadKey(
                         extensionId = src.id,
@@ -429,19 +433,31 @@ fun MediaDetailsScreen(
                             extScope.launch(handler) {
                                 extViewModel.repository.loadStreamLinks(src, item.url)
                                     .onSuccess { links ->
-                                        val best = links.firstOrNull()
-                                        if (best != null) {
-                                            onPlayEpisode(
-                                                targetId,
-                                                mediaTitle,
-                                                item.number,
-                                                best.url,
-                                                best.referer,
-                                                best.origin,
-                                                best.userAgent
-                                            )
-                                        } else {
+                                        if (links.isEmpty()) {
                                             playingError = "No playable links extracted"
+                                        } else {
+                                            val mediaKeyStr = targetId.toString()
+                                            val remembered = if (!bypassRemembered) {
+                                                extViewModel.repository.getRememberedServer(src.id, mediaKeyStr)
+                                            } else null
+                                            val autoMatched = remembered?.let { saved ->
+                                                links.firstOrNull { it.name.equals(saved, ignoreCase = true) }
+                                            }
+                                            if (autoMatched != null) {
+                                                onPlayEpisode(
+                                                    targetId,
+                                                    mediaTitle,
+                                                    item.number,
+                                                    autoMatched.url,
+                                                    autoMatched.referer,
+                                                    autoMatched.origin,
+                                                    autoMatched.userAgent
+                                                )
+                                            } else {
+                                                serverSheetSource = src
+                                                serverSheetItem = item
+                                                serverSheetLinks = links
+                                            }
                                         }
                                     }
                                     .onFailure { err ->
@@ -460,6 +476,42 @@ fun MediaDetailsScreen(
                         )
                     }
                 }
+
+            if (serverSheetSource != null && serverSheetItem != null && serverSheetLinks.isNotEmpty()) {
+                val src = serverSheetSource!!
+                val ep = serverSheetItem!!
+                val targetId = details?.id ?: mediaId
+                com.anisync.android.presentation.details.components.ServerSelectorBottomSheet(
+                    episodeNumber = ep.number,
+                    episodeTitle = ep.title,
+                    links = serverSheetLinks,
+                    initialRemember = extViewModel.repository.getRememberedServer(src.id, targetId.toString()) != null,
+                    onSelectServer = { link, rememberChoice ->
+                        if (rememberChoice) {
+                            extViewModel.repository.setRememberedServer(src.id, targetId.toString(), link.name)
+                        } else {
+                            extViewModel.repository.setRememberedServer(src.id, targetId.toString(), null)
+                        }
+                        serverSheetSource = null
+                        serverSheetItem = null
+                        serverSheetLinks = emptyList()
+                        onPlayEpisode(
+                            targetId,
+                            mediaTitle,
+                            ep.number,
+                            link.url,
+                            link.referer,
+                            link.origin,
+                            link.userAgent
+                        )
+                    },
+                    onDismiss = {
+                        serverSheetSource = null
+                        serverSheetItem = null
+                        serverSheetLinks = emptyList()
+                    }
+                )
+            }
 
             LaunchedEffect(details?.id, headerKnown, activeSource?.id, isAnime, playingReloadNonce) {
                 val safeDetails = details ?: return@LaunchedEffect
@@ -861,7 +913,11 @@ fun MediaDetailsScreen(
                                             },
                                             onOnlineItemClick = { item, _ ->
                                                 val src = activeSource ?: return@AnymeXPlayingTabContent
-                                                launchPlayingItem(src, item)
+                                                launchPlayingItem(src, item, false)
+                                            },
+                                            onOnlineItemLongClick = { item, _ ->
+                                                val src = activeSource ?: return@AnymeXPlayingTabContent
+                                                launchPlayingItem(src, item, true)
                                             },
                                             onDownloadedItemClick = { dl ->
                                                 if (isAnime) {
@@ -933,7 +989,7 @@ fun MediaDetailsScreen(
                         continueSeriesTitle = mediaTitle,
                         continueThumbnailUrl = safeDetails.cover.url() ?: safeDetails.coverUrl,
                         onContinueClick = if (continueItem != null && activeSource != null) {
-                            { launchPlayingItem(activeSource, continueItem) }
+                            { launchPlayingItem(activeSource, continueItem, false) }
                         } else null,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)

@@ -79,21 +79,23 @@ fun MangaReaderScreen(
     viewModel: ExtensionSettingsViewModel = hiltViewModel()
 ) {
     var activeChapter by remember(chapterNumber) { mutableIntStateOf(chapterNumber) }
+    var activeChapterUrl by remember(chapterUrl) { mutableStateOf(chapterUrl) }
     var currentPage by remember { mutableIntStateOf(1) }
     var readMode by remember { mutableStateOf(MangaReadMode.WEBTOON) }
     var hudVisible by remember { mutableStateOf(true) }
     var showSettings by remember { mutableStateOf(false) }
-    var synced by remember(activeChapter) { mutableStateOf(false) }
+    var synced by remember(activeChapter, activeChapterUrl) { mutableStateOf(false) }
 
     var pages by remember { mutableStateOf<List<ExtensionPage>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(activeChapter, sourceName, chapterUrl) {
+    LaunchedEffect(activeChapter, sourceName, activeChapterUrl) {
         isLoading = true
         errorMessage = null
-        if (chapterUrl.startsWith("local_chapter://")) {
-            val localDir = chapterUrl.removePrefix("local_chapter://")
+        val targetUrl = activeChapterUrl
+        if (targetUrl.startsWith("local_chapter://")) {
+            val localDir = targetUrl.removePrefix("local_chapter://")
             val localPages = viewModel.repository.getLocalChapterPages(localDir)
             pages = localPages
             if (localPages.isEmpty()) errorMessage = "Downloaded pages missing on disk."
@@ -104,11 +106,11 @@ fun MangaReaderScreen(
             if (source == null) {
                 errorMessage = "No installed Mihon manga extension found."
                 pages = emptyList()
-            } else if (chapterUrl.isBlank()) {
+            } else if (targetUrl.isBlank()) {
                 errorMessage = "No chapter URL provided by $sourceName."
                 pages = emptyList()
             } else {
-                viewModel.repository.getPagesForChapter(source, chapterUrl)
+                viewModel.repository.getPagesForChapter(source, targetUrl)
                     .onSuccess { list ->
                         pages = list
                         if (list.isEmpty()) errorMessage = "No pages returned for this chapter."
@@ -170,6 +172,7 @@ fun MangaReaderScreen(
                     items(pages, key = { it.index }) { page ->
                         RealMangaPage(
                             page = page,
+                            chapterUrl = activeChapterUrl,
                             viewModel = viewModel
                         )
                     }
@@ -189,6 +192,7 @@ fun MangaReaderScreen(
                 ) { index ->
                     RealMangaPage(
                         page = pages[index],
+                        chapterUrl = activeChapterUrl,
                         viewModel = viewModel,
                         modifier = Modifier.fillMaxSize()
                     )
@@ -306,7 +310,12 @@ fun MangaReaderScreen(
                         shape = RoundedCornerShape(50),
                         color = Color.White.copy(alpha = 0.1f),
                         modifier = Modifier.clickable {
-                            if (activeChapter > 1) {
+                            val adj = viewModel.repository.findAdjacentChapter(sourceName, activeChapterUrl, activeChapter, -1)
+                            if (adj != null) {
+                                activeChapter = adj.number
+                                activeChapterUrl = adj.url
+                                currentPage = 1
+                            } else if (activeChapter > 1) {
                                 activeChapter--
                                 currentPage = 1
                             }
@@ -329,8 +338,15 @@ fun MangaReaderScreen(
                         shape = RoundedCornerShape(50),
                         color = Color.White.copy(alpha = 0.1f),
                         modifier = Modifier.clickable {
-                            activeChapter++
-                            currentPage = 1
+                            val adj = viewModel.repository.findAdjacentChapter(sourceName, activeChapterUrl, activeChapter, 1)
+                            if (adj != null) {
+                                activeChapter = adj.number
+                                activeChapterUrl = adj.url
+                                currentPage = 1
+                            } else {
+                                activeChapter++
+                                currentPage = 1
+                            }
                         }
                     ) {
                         Row(
@@ -350,19 +366,16 @@ fun MangaReaderScreen(
 @Composable
 private fun RealMangaPage(
     page: ExtensionPage,
+    chapterUrl: String,
     viewModel: ExtensionSettingsViewModel,
     modifier: Modifier = Modifier
 ) {
-    var bitmap by remember(page.imageUrl) { mutableStateOf<Bitmap?>(null) }
-    var failed by remember(page.imageUrl) { mutableStateOf(false) }
+    var bitmap by remember(page.imageUrl, page.extensionId, chapterUrl) { mutableStateOf<Bitmap?>(null) }
+    var failed by remember(page.imageUrl, page.extensionId, chapterUrl) { mutableStateOf(false) }
 
-    LaunchedEffect(page.imageUrl) {
+    LaunchedEffect(page.imageUrl, page.extensionId, chapterUrl) {
         failed = false
-        val loaded = viewModel.repository.loadPageBitmap(
-            url = page.imageUrl,
-            referer = page.referer,
-            userAgent = page.userAgent
-        )
+        val loaded = viewModel.repository.loadPageBitmap(page = page, chapterUrl = chapterUrl)
         bitmap = loaded
         if (loaded == null) failed = true
     }

@@ -1,8 +1,10 @@
 package com.anisync.android.presentation.details.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,14 +33,18 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BookmarkAdded
+import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -51,6 +57,7 @@ import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -92,9 +99,11 @@ import com.anisync.android.extension.ExtensionCatalogCard
 import com.anisync.android.extension.ExtensionDownloadEntry
 import com.anisync.android.extension.ExtensionDownloadStatus
 import com.anisync.android.extension.ExtensionFilterMode
+import com.anisync.android.extension.ExtensionImageRequest
 import com.anisync.android.extension.ExtensionItem
 import com.anisync.android.extension.ExtensionMediaItem
 import com.anisync.android.extension.ExtensionRepository
+import com.anisync.android.extension.ExtensionStreamLink
 import kotlinx.coroutines.launch
 
 enum class EntryTileDensity(val label: String) {
@@ -132,6 +141,7 @@ fun AnymeXPlayingTabContent(
     mediaKey: String,
     repository: ExtensionRepository,
     topContentSpacer: Boolean = true,
+    posterExtensionId: String? = null,
     onCoverClick: () -> Unit,
     onTrackClick: () -> Unit,
     onCustomListClick: () -> Unit,
@@ -141,6 +151,7 @@ fun AnymeXPlayingTabContent(
     onManageReposClick: () -> Unit,
     onWrongTitlePicked: (ExtensionCatalogCard) -> Unit,
     onOnlineItemClick: (ExtensionMediaItem, sourceName: String) -> Unit,
+    onOnlineItemLongClick: (ExtensionMediaItem, sourceName: String) -> Unit = { _, _ -> },
     onDownloadedItemClick: (ExtensionDownloadEntry) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -275,6 +286,7 @@ fun AnymeXPlayingTabContent(
                 mediaTitle = mediaTitle,
                 posterUrl = posterUrl,
                 backdropUrl = fallbackBackdropUrl ?: posterUrl,
+                posterExtensionId = posterExtensionId,
                 statusLabel = statusLabel,
                 trackLabel = trackLabel,
                 trackActive = trackActive,
@@ -483,11 +495,13 @@ fun AnymeXPlayingTabContent(
                         isAnime = isAnime,
                         sourceName = activeSource.name,
                         fallbackThumbnailUrl = fallbackBackdropUrl ?: posterUrl,
+                        posterExtensionId = posterExtensionId,
                         density = tileDensity,
                         isCurrent = isWatchingNow,
                         isCompleted = isCompleted,
                         downloadEntry = dlEntry,
                         onClick = { onOnlineItemClick(item, activeSource.name) },
+                        onLongClick = { onOnlineItemLongClick(item, activeSource.name) },
                         onDownloadClick = {
                             if (dlEntry?.status == ExtensionDownloadStatus.COMPLETED) {
                                 repository.deleteDownload(dlKey)
@@ -514,6 +528,7 @@ private fun PlayingHeaderSection(
     mediaTitle: String,
     posterUrl: String?,
     backdropUrl: String?,
+    posterExtensionId: String?,
     statusLabel: String,
     trackLabel: String,
     trackActive: Boolean,
@@ -539,7 +554,7 @@ private fun PlayingHeaderSection(
     ) {
         if (!backdropUrl.isNullOrBlank()) {
             AsyncImage(
-                model = backdropUrl,
+                model = posterExtensionId?.let { ExtensionImageRequest(backdropUrl, it) } ?: backdropUrl,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -585,7 +600,7 @@ private fun PlayingHeaderSection(
                 ) {
                     if (!posterUrl.isNullOrBlank()) {
                         AsyncImage(
-                            model = posterUrl,
+                            model = posterExtensionId?.let { ExtensionImageRequest(posterUrl, it) } ?: posterUrl,
                             contentDescription = mediaTitle,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
@@ -1112,18 +1127,20 @@ private fun FilterDropdownPill(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun ExpressiveMediaEntryCard(
     item: ExtensionMediaItem,
     isAnime: Boolean,
     sourceName: String,
     fallbackThumbnailUrl: String?,
+    posterExtensionId: String?,
     density: EntryTileDensity,
     isCurrent: Boolean,
     isCompleted: Boolean,
     downloadEntry: ExtensionDownloadEntry?,
     onClick: () -> Unit,
+    onLongClick: () -> Unit = {},
     onDownloadClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1131,7 +1148,12 @@ private fun ExpressiveMediaEntryCard(
     val accentBg = if (isCurrent) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
     val accentFg = if (isCurrent) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onPrimary
     val thumbUrl = item.thumbnailUrl ?: if (isAnime) fallbackThumbnailUrl else null
-    val showThumb = density != EntryTileDensity.MINIMAL && !thumbUrl.isNullOrBlank()
+    val thumbModel: Any? = if (thumbUrl != null && item.thumbnailUrl == null && posterExtensionId != null) {
+        ExtensionImageRequest(thumbUrl, posterExtensionId)
+    } else {
+        thumbUrl
+    }
+    val showThumb = density != EntryTileDensity.MINIMAL && thumbModel != null
     val showDesc = density == EntryTileDensity.DETAILED && item.description.isNotBlank()
 
     Surface(
@@ -1142,7 +1164,7 @@ private fun ExpressiveMediaEntryCard(
             .fillMaxWidth()
             .alpha(if (isCompleted && !isCurrent) 0.68f else 1f)
             .clip(RoundedCornerShape(22.dp))
-            .clickable(onClick = onClick)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
@@ -1161,7 +1183,7 @@ private fun ExpressiveMediaEntryCard(
                             .background(MaterialTheme.colorScheme.surfaceContainerHighest)
                     ) {
                         AsyncImage(
-                            model = thumbUrl,
+                            model = thumbModel,
                             contentDescription = item.title,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
@@ -1552,7 +1574,7 @@ private fun WrongTitleBottomSheet(
                                 ) {
                                     if (!card.coverUrl.isNullOrBlank()) {
                                         AsyncImage(
-                                            model = card.coverUrl,
+                                            model = ExtensionImageRequest(card.coverUrl, source.id),
                                             contentDescription = card.title,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize()
@@ -1597,7 +1619,11 @@ private fun WrongTitleBottomSheet(
                                             .height(64.dp)
                                     ) {
                                         if (!card.coverUrl.isNullOrBlank()) {
-                                            AsyncImage(model = card.coverUrl, contentDescription = card.title, contentScale = ContentScale.Crop)
+                                            AsyncImage(
+                                                model = ExtensionImageRequest(card.coverUrl, source.id),
+                                                contentDescription = card.title,
+                                                contentScale = ContentScale.Crop
+                                            )
                                         }
                                     }
                                     Column(modifier = Modifier.weight(1f)) {
@@ -1662,6 +1688,198 @@ private fun TileLayoutSettingsSheet(
                             )
                         }
                         if (selected) Icon(Icons.Default.Check, contentDescription = null)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * AnymeX-style Server / Quality selector sheet shown before launching the built-in VideoPlayer
+ * when multiple extracted stream links exist or no remembered server matches.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ServerSelectorBottomSheet(
+    episodeNumber: Int,
+    episodeTitle: String,
+    links: List<ExtensionStreamLink>,
+    initialRemember: Boolean,
+    onSelectServer: (link: ExtensionStreamLink, rememberServer: Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var rememberChoice by remember(episodeNumber) { mutableStateOf(initialRemember) }
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 26.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                modifier = Modifier.size(40.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Episode $episodeNumber",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                if (episodeTitle.isNotBlank()) {
+                    Text(
+                        text = episodeTitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .clickable { rememberChoice = !rememberChoice }
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.BookmarkBorder,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Remember Server",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Auto-select this server quality for this anime",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Checkbox(
+                        checked = rememberChoice,
+                        onCheckedChange = { rememberChoice = it }
+                    )
+                }
+            }
+
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(links) { link ->
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable { onSelectServer(link, rememberChoice) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.PlayArrow,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                            }
+
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                val label = buildString {
+                                    append("[${link.name.uppercase()}]")
+                                    if (link.quality.isNotBlank() && link.quality != "0p") {
+                                        append(" (${link.quality})")
+                                    }
+                                }
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.8f)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.ClosedCaption,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        Text(
+                                            text = link.subtitleCount.toString(),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                    }
+                                }
+                            }
+
+                            Icon(
+                                imageVector = Icons.Default.ChevronRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }

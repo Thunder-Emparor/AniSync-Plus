@@ -3,21 +3,32 @@ package com.anisync.android.di
 import android.content.Context
 import android.os.Build
 import coil3.ImageLoader
+import coil3.decode.DataSource
+import coil3.decode.ImageSource
 import coil3.disk.DiskCache
 import coil3.disk.directory
+import coil3.fetch.FetchResult
+import coil3.fetch.Fetcher
+import coil3.fetch.SourceFetchResult
 import coil3.gif.AnimatedImageDecoder
 import coil3.gif.GifDecoder
+import coil3.key.Keyer
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.request.Options
 import coil3.request.allowHardware
 import coil3.request.crossfade
 import coil3.svg.SvgDecoder
 import com.anisync.android.data.media.MediaHttp
+import com.anisync.android.extension.ExtensionImageRequest
+import com.anisync.android.extension.ExtensionRepository
+import dagger.Lazy
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import okio.Buffer
 import javax.inject.Singleton
 
 /**
@@ -27,6 +38,7 @@ import javax.inject.Singleton
  * - 200ms crossfade animation for smooth loading
  * - Hardware bitmaps, uploaded to the GPU as they decode instead of on the first frame that draws them
  * - GIF decoding (hardware-accelerated on API 28+)
+ * - Yugen-style Mihon extension cover fetcher routing through HttpSource.client & headers
  */
 @Module
 @InstallIn(SingletonComponent::class)
@@ -42,13 +54,16 @@ object ImageLoaderModule {
     @Provides
     @Singleton
     fun provideImageLoader(
-        @ApplicationContext context: Context
+        @ApplicationContext context: Context,
+        extensionRepository: Lazy<ExtensionRepository>
     ): ImageLoader {
         return ImageLoader.Builder(context)
             // Browser User-Agent + flaky-network timeouts/retry. CDNs that bot-filter the
             // default OkHttp UA (catbox, imgur, …) are the main reason embedded images
             // "sometimes don't load". See [MediaHttp].
             .components {
+                add(ExtensionImageKeyer())
+                add(ExtensionImageFetcher.Factory(extensionRepository))
                 add(OkHttpNetworkFetcherFactory(callFactory = { MediaHttp.imageClient }))
                 if (Build.VERSION.SDK_INT >= 28) {
                     add(AnimatedImageDecoder.Factory())
@@ -85,5 +100,74 @@ object ImageLoaderModule {
             // would re-fetch on every view. Coil 3's default CacheStrategy already serves the
             // disk copy whenever one exists, so covers load instantly on revisit and offline.
             .build()
+    }
+
+    private class ExtensionImageKeyer : Keyer<ExtensionImageRequest> {
+        override fun key(data: ExtensionImageRequest, options: Options): String =
+            "ext_${data.extensionId}|${data.url}"
+    }
+
+    private class ExtensionImageFetcher(
+        private val data: ExtensionImageRequest,
+        private val options: Options,
+        private val imageLoader: ImageLoader,
+        private val extensionRepository: Lazy<ExtensionRepository>
+    ) : Fetcher {
+        override suspend fun fetch(): FetchResult? {
+            val cacheKey = "ext_${data.extensionId}|${data.url}"
+            if (options.diskCachePolicy.readEnabled) {
+                imageLoader.diskCache?.openSnapshot(cacheKey)?.let { snapshot ->
+                    return SourceFetchResult(
+                        source = ImageSource(
+                            file = snapshot.data,
+                            fileSystem = imageLoader.diskCache!!.fileSystem,
+                            diskCacheKey = cacheKey,
+                            closeable = snapshot
+                        ),
+                        mimeType = null,
+                        dataSource = DataSource.DISK
+                    )
+                }
+            }
+            val bytes = extensionRepository.get().loadExtensionImageBytes(data.extensionId, data.url)
+                ?: return null
+            if (options.diskCachePolicy.writeEnabled) {
+                val diskCache = imageLoader.diskCache
+                val editor = diskCache?.openEditor(cacheKey)
+                if (editor != null) {
+                    val committed = runCatching {
+                        diskCache.fileSystem.write(editor.data) { write(bytes) }
+                        editor.commitAndOpenSnapshot()
+                    }.onFailure { runCatching { editor.abort() } }.getOrNull()
+                    if (committed != null) {
+                        return SourceFetchResult(
+                            source = ImageSource(
+                                file = committed.data,
+                                fileSystem = diskCache.fileSystem,
+                                diskCacheKey = cacheKey,
+                                closeable = committed
+                            ),
+                            mimeType = null,
+                            dataSource = DataSource.NETWORK
+                        )
+                    }
+                }
+            }
+            return SourceFetchResult(
+                source = ImageSource(Buffer().write(bytes), options.fileSystem),
+                mimeType = null,
+                dataSource = DataSource.NETWORK
+            )
+        }
+
+        class Factory(
+            private val extensionRepository: Lazy<ExtensionRepository>
+        ) : Fetcher.Factory<ExtensionImageRequest> {
+            override fun create(
+                data: ExtensionImageRequest,
+                options: Options,
+                imageLoader: ImageLoader
+            ): Fetcher = ExtensionImageFetcher(data, options, imageLoader, extensionRepository)
+        }
     }
 }
