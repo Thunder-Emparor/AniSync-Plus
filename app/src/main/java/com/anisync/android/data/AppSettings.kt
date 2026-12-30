@@ -1694,6 +1694,7 @@ companion object {
         const val NAV_TAB_DISCOVER = "discover"
         const val NAV_TAB_FEED = "feed"
         const val NAV_TAB_FORUM = "forum"
+        const val NAV_TAB_DOWNLOADS = "downloads"
         const val NAV_TAB_PROFILE = "profile"
         const val MIN_VISIBLE_MAIN_NAV_TABS = 2
 
@@ -1702,6 +1703,7 @@ companion object {
             NAV_TAB_DISCOVER,
             NAV_TAB_FEED,
             NAV_TAB_FORUM,
+            NAV_TAB_DOWNLOADS,
             NAV_TAB_PROFILE,
         )
 

@@ -45,6 +45,7 @@ class ExtensionRepository @Inject constructor(
 
     val mihonEngine = MihonExtensionEngine(context, httpClient, json)
     val cloudStreamEngine = CloudStreamExtensionEngine(context, httpClient, json)
+    val gopeedEngine = GopeedDownloadEngine(context, json)
 
     private val pageCacheDir = File(context.cacheDir, "manga_page_cache").apply { mkdirs() }
     private val memoryCache = object : LruCache<String, Bitmap>(
@@ -81,8 +82,39 @@ class ExtensionRepository @Inject constructor(
     private val _autoSelectSource = MutableStateFlow(prefs.getBoolean(KEY_AUTO_SELECT, true))
     val autoSelectSource: StateFlow<Boolean> = _autoSelectSource.asStateFlow()
 
-    private val _sandboxMode = MutableStateFlow(prefs.getBoolean(KEY_SANDBOX_MODE, true))
+    /** Sandbox Mode is enabled automatically in the background for Mihon extensions. */
+    private val _sandboxMode = MutableStateFlow(true)
     val sandboxMode: StateFlow<Boolean> = _sandboxMode.asStateFlow()
+
+    private val _downloadRootPath = MutableStateFlow(
+        prefs.getString(KEY_DOWNLOAD_ROOT, null)?.takeIf { it.isNotBlank() }
+            ?: GopeedDownloadEngine.defaultDownloadRoot(context).absolutePath
+    )
+    val downloadRootPath: StateFlow<String> = _downloadRootPath.asStateFlow()
+
+    private val _hasDownloadFolderConfigured = MutableStateFlow(
+        prefs.getBoolean(KEY_DOWNLOAD_FOLDER_CONFIGURED, false)
+    )
+    val hasDownloadFolderConfigured: StateFlow<Boolean> = _hasDownloadFolderConfigured.asStateFlow()
+
+    fun setDownloadRootPath(path: String) {
+        val clean = path.trim()
+        if (clean.isBlank()) return
+        val dir = File(clean)
+        GopeedDownloadEngine.ensureDownloadSubfolders(dir)
+        _downloadRootPath.value = dir.absolutePath
+        _hasDownloadFolderConfigured.value = true
+        prefs.edit()
+            .putString(KEY_DOWNLOAD_ROOT, dir.absolutePath)
+            .putBoolean(KEY_DOWNLOAD_FOLDER_CONFIGURED, true)
+            .apply()
+    }
+
+    fun ensureDefaultDownloadFolder(): String {
+        val dir = GopeedDownloadEngine.defaultDownloadRoot(context)
+        setDownloadRootPath(dir.absolutePath)
+        return dir.absolutePath
+    }
 
     private val _playerSettings = MutableStateFlow(loadPlayerSettings())
     val playerSettings: StateFlow<PlayerSettingsConfig> = _playerSettings.asStateFlow()
@@ -110,9 +142,9 @@ class ExtensionRepository @Inject constructor(
         prefs.edit().putBoolean(KEY_AUTO_SELECT, enabled).apply()
     }
 
-    fun setSandboxMode(enabled: Boolean) {
-        _sandboxMode.value = enabled
-        prefs.edit().putBoolean(KEY_SANDBOX_MODE, enabled).apply()
+    fun setSandboxMode(@Suppress("UNUSED_PARAMETER") enabled: Boolean) {
+        _sandboxMode.value = true
+        prefs.edit().putBoolean(KEY_SANDBOX_MODE, true).apply()
     }
 
     fun rememberShowUrl(extensionId: String, anilistMediaId: Int, url: String, matchedTitle: String? = null) {
@@ -475,6 +507,74 @@ class ExtensionRepository @Inject constructor(
         }.getOrNull()
     }
 
+    /**
+     * Fetches icon bytes for Coil `ExtensionIconRequest`: tries repo `iconUrl` first, then falls back
+     * to extracting the native launcher icon from installed/sandboxed Mihon APKs (`PackageManager`).
+     */
+    suspend fun loadExtensionIconBytes(extensionId: String, iconUrl: String?): ByteArray? = withContext(Dispatchers.IO) {
+        if (!iconUrl.isNullOrBlank()) {
+            runCatching {
+                val req = Request.Builder()
+                    .url(iconUrl)
+                    .header("User-Agent", ExtensionMediaItem.DEFAULT_USER_AGENT)
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) resp.body.bytes() else null
+                }
+            }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { return@withContext it }
+        }
+        val ext = _extensions.value.find { it.id == extensionId } ?: return@withContext null
+        if (ext.engine == ExtensionEngine.MIHON) {
+            mihonEngine.loadExtensionIconBytes(ext)
+        } else null
+    }
+
+    suspend fun getExtensionPreferences(item: ExtensionItem): List<ExtensionPreferenceItem> = when (item.engine) {
+        ExtensionEngine.MIHON -> mihonEngine.readPreferences(item)
+        ExtensionEngine.CLOUDSTREAM -> listOf(
+            ExtensionPreferenceItem.Category("cs_source", "CloudStream Source"),
+            ExtensionPreferenceItem.TextValue(
+                key = "main_url",
+                title = "Source Domain / Mirror URL",
+                summary = "Override base domain if mirror changed",
+                value = cloudStreamEngine.getCustomBaseUrl(item)
+                    ?: cloudStreamEngine.getBaseUrl(item).orEmpty(),
+            ),
+        )
+    }
+
+    suspend fun updateExtensionPreference(item: ExtensionItem, prefKey: String, newValue: Any) {
+        when (item.engine) {
+            ExtensionEngine.MIHON -> mihonEngine.updatePreference(item, prefKey, newValue)
+            ExtensionEngine.CLOUDSTREAM -> {
+                if (prefKey == "main_url") {
+                    cloudStreamEngine.setCustomBaseUrl(item, newValue.toString())
+                }
+            }
+        }
+    }
+
+    fun openExtensionNativeSettings(item: ExtensionItem, activityContext: Context? = null): Boolean =
+        when (item.engine) {
+            ExtensionEngine.CLOUDSTREAM -> cloudStreamEngine.openPluginSettings(item, activityContext)
+            ExtensionEngine.MIHON -> false
+        }
+
+    fun hasExtensionNativeSettings(item: ExtensionItem): Boolean =
+        when (item.engine) {
+            ExtensionEngine.CLOUDSTREAM -> cloudStreamEngine.hasPluginNativeSettings(item)
+            ExtensionEngine.MIHON -> false
+        }
+
+    fun clearExtensionData(item: ExtensionItem, clearPrefs: Boolean = false) {
+        when (item.engine) {
+            ExtensionEngine.MIHON -> mihonEngine.clearSourceCookiesAndPrefs(item, clearPrefs)
+            ExtensionEngine.CLOUDSTREAM -> {
+                if (clearPrefs) cloudStreamEngine.setCustomBaseUrl(item, null)
+            }
+        }
+    }
+
     suspend fun loadPageBitmap(
         page: ExtensionPage,
         chapterUrl: String = ""
@@ -544,7 +644,8 @@ class ExtensionRepository @Inject constructor(
         mediaKey: String,
         mediaTitle: String,
         item: ExtensionMediaItem,
-        isAnime: Boolean
+        isAnime: Boolean,
+        posterUrl: String? = null,
     ) {
         val key = buildDownloadKey(extension.id, mediaKey, isAnime, item.url, item.number)
         val current = _downloads.value[key]
@@ -557,145 +658,277 @@ class ExtensionRepository @Inject constructor(
             ExtensionDownloadEntry(
                 key = key,
                 extensionId = extension.id,
+                extensionName = extension.name,
                 mediaKey = mediaKey,
                 mediaTitle = mediaTitle,
                 itemTitle = item.title,
                 itemNumber = item.number,
                 itemUrl = item.url,
                 isAnime = isAnime,
-                thumbnailUrl = item.thumbnailUrl,
+                thumbnailUrl = posterUrl ?: item.thumbnailUrl,
                 progress = 0f,
                 status = ExtensionDownloadStatus.QUEUED
             )
         )
+        GopeedDownloadService.start(context)
         downloadScope.launch {
             if (isAnime) {
-                downloadAnimeEpisode(key, extension, item)
+                downloadAnimeEpisode(key, extension, item, mediaTitle)
             } else {
-                downloadMangaChapter(key, extension, item)
+                downloadMangaChapter(key, extension, item, mediaTitle)
             }
         }
+    }
+
+    private fun effectiveDownloadRoot(): File {
+        val dir = File(_downloadRootPath.value)
+        GopeedDownloadEngine.ensureDownloadSubfolders(dir)
+        return dir
     }
 
     private suspend fun downloadMangaChapter(
         key: String,
         extension: ExtensionItem,
-        item: ExtensionMediaItem
+        item: ExtensionMediaItem,
+        mediaTitle: String,
     ) {
         val entry = _downloads.value[key] ?: return
         updateDownload(entry.copy(status = ExtensionDownloadStatus.DOWNLOADING, error = null))
-        val targetDir = File(downloadsRootDir, "manga/$key").apply { mkdirs() }
+        val rootDir = effectiveDownloadRoot()
+        val seriesSlug = GopeedDownloadEngine.sanitizePathSegment(mediaTitle)
+        val chSlug = "Ch_${item.number}_${GopeedDownloadEngine.sanitizePathSegment(item.title, 36)}"
+        val targetDir = File(rootDir, "Manga/$seriesSlug/$chSlug").apply { mkdirs() }
         runCatching {
             val pages = getPagesForChapter(extension, item.url).getOrThrow()
             check(pages.isNotEmpty()) { "Chapter returned 0 pages" }
             val localPages = mutableListOf<ExtensionPage>()
             pages.forEachIndexed { idx, page ->
-                val file = File(targetDir, "page_${"%03d".format(idx + 1)}.img")
-                val bytes = if (extension.engine == ExtensionEngine.MIHON) {
-                    mihonEngine.loadPageBytes(extension, page, item.url)
-                } else null
-                if (bytes != null) {
-                    file.writeBytes(bytes)
-                } else {
-                    val req = Request.Builder()
-                        .url(page.imageUrl)
-                        .header("User-Agent", page.userAgent)
-                        .apply { if (page.referer.isNotBlank()) header("Referer", page.referer) }
-                        .build()
-                    httpClient.newCall(req).execute().use { resp ->
-                        check(resp.isSuccessful) { "HTTP ${resp.code} on page ${idx + 1}" }
-                        file.outputStream().use { out -> resp.body.byteStream().copyTo(out) }
+                val cur = _downloads.value[key] ?: error("Download removed")
+                while (_downloads.value[key]?.status == ExtensionDownloadStatus.PAUSED) {
+                    kotlinx.coroutines.delay(500L)
+                }
+                if (_downloads.value[key] == null) error("Download cancelled")
+
+                val fileName = "page_${"%03d".format(idx + 1)}.img"
+                val file = File(targetDir, fileName)
+                val headers = buildMap {
+                    put("User-Agent", page.userAgent)
+                    if (page.referer.isNotBlank()) put("Referer", page.referer)
+                }
+
+                // Prefer direct Gopeed task for standard HTTP page URLs; fallback to HttpSource.getImage
+                // for Mihon extensions that decrypt/descramble images via custom interceptors.
+                val usedGopeed = if (page.imageUrl.startsWith("http", ignoreCase = true)) {
+                    runCatching {
+                        val taskId = gopeedEngine.createHttpTask(
+                            url = page.imageUrl,
+                            targetDir = targetDir,
+                            fileName = fileName,
+                            headers = headers,
+                            downloadRoot = rootDir,
+                            connections = 4,
+                        )
+                        updateDownload((_downloads.value[key] ?: cur).copy(gopeedTaskId = taskId))
+                        gopeedEngine.awaitTaskCompletion(taskId) { snap ->
+                            val baseFrac = idx.toFloat() / pages.size.toFloat()
+                            val stepFrac = if (snap.totalBytes > 0L) {
+                                (snap.downloadedBytes.toFloat() / snap.totalBytes.toFloat()).coerceIn(0f, 1f) / pages.size.toFloat()
+                            } else 0f
+                            updateDownload(
+                                (_downloads.value[key] ?: cur).copy(
+                                    status = if (snap.status == "pause") ExtensionDownloadStatus.PAUSED else ExtensionDownloadStatus.DOWNLOADING,
+                                    progress = (baseFrac + stepFrac).coerceIn(0f, 0.99f),
+                                    downloadedBytes = snap.downloadedBytes,
+                                    totalBytes = snap.totalBytes,
+                                    speedBytesPerSec = snap.speedBytesPerSec,
+                                )
+                            )
+                        }
+                        file.isFile && file.length() > 0L
+                    }.getOrDefault(false)
+                } else false
+
+                if (!usedGopeed) {
+                    val bytes = if (extension.engine == ExtensionEngine.MIHON) {
+                        mihonEngine.loadPageBytes(extension, page, item.url)
+                    } else null
+                    if (bytes != null && bytes.isNotEmpty()) {
+                        file.writeBytes(bytes)
+                    } else {
+                        val req = Request.Builder()
+                            .url(page.imageUrl)
+                            .header("User-Agent", page.userAgent)
+                            .apply { if (page.referer.isNotBlank()) header("Referer", page.referer) }
+                            .build()
+                        httpClient.newCall(req).execute().use { resp ->
+                            check(resp.isSuccessful) { "HTTP ${resp.code} on page ${idx + 1}" }
+                            file.outputStream().use { out -> resp.body.byteStream().copyTo(out) }
+                        }
                     }
                 }
                 localPages += page.copy(imageUrl = file.absolutePath)
                 updateDownload(
-                    entry.copy(
+                    (_downloads.value[key] ?: cur).copy(
                         status = ExtensionDownloadStatus.DOWNLOADING,
-                        progress = (idx + 1).toFloat() / pages.size.toFloat()
+                        progress = (idx + 1).toFloat() / pages.size.toFloat(),
                     )
                 )
             }
             val pageUrls = localPages.map { it.imageUrl }
             File(targetDir, "pages.json").writeText(json.encodeToString(pageUrls))
             updateDownload(
-                entry.copy(
+                (_downloads.value[key] ?: entry).copy(
                     localPath = targetDir.absolutePath,
                     progress = 1f,
+                    speedBytesPerSec = 0L,
                     status = ExtensionDownloadStatus.COMPLETED,
                     error = null
                 )
             )
         }.onFailure { err ->
             targetDir.deleteRecursively()
-            updateDownload(
-                entry.copy(
-                    status = ExtensionDownloadStatus.FAILED,
-                    error = err.message ?: "Download failed"
+            if (_downloads.value.containsKey(key)) {
+                updateDownload(
+                    (_downloads.value[key] ?: entry).copy(
+                        status = ExtensionDownloadStatus.FAILED,
+                        speedBytesPerSec = 0L,
+                        error = err.message ?: "Download failed"
+                    )
                 )
-            )
+            }
         }
     }
 
     private suspend fun downloadAnimeEpisode(
         key: String,
         extension: ExtensionItem,
-        item: ExtensionMediaItem
+        item: ExtensionMediaItem,
+        mediaTitle: String,
     ) {
         val entry = _downloads.value[key] ?: return
         updateDownload(entry.copy(status = ExtensionDownloadStatus.DOWNLOADING, error = null))
-        val targetDir = File(downloadsRootDir, "anime").apply { mkdirs() }
-        val targetFile = File(targetDir, "$key.mp4")
+        val rootDir = effectiveDownloadRoot()
+        val seriesSlug = GopeedDownloadEngine.sanitizePathSegment(mediaTitle)
+        val targetDir = File(rootDir, "Anime/$seriesSlug").apply { mkdirs() }
+        val fileName = "Ep_${item.number}_${GopeedDownloadEngine.sanitizePathSegment(item.title, 36)}.mp4"
+        val targetFile = File(targetDir, fileName)
         runCatching {
             val links = loadStreamLinks(extension, item.url).getOrThrow()
-            val direct = links.firstOrNull { !it.isHls && !it.url.contains(".m3u8", ignoreCase = true) }
-                ?: error("HLS (.m3u8) streams require online playback")
-            val req = Request.Builder()
-                .url(direct.url)
-                .header("User-Agent", direct.userAgent)
-                .apply {
-                    if (direct.referer.isNotBlank()) header("Referer", direct.referer)
-                    if (direct.origin.isNotBlank()) header("Origin", direct.origin)
-                }
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                check(resp.isSuccessful) { "HTTP ${resp.code} downloading stream" }
-                val totalBytes = resp.body.contentLength().coerceAtLeast(1L)
-                var copied = 0L
-                val buf = ByteArray(16 * 1024)
-                resp.body.byteStream().use { input ->
-                    targetFile.outputStream().use { out ->
-                        while (true) {
-                            val read = input.read(buf)
-                            if (read <= 0) break
-                            out.write(buf, 0, read)
-                            copied += read
-                            updateDownload(
-                                entry.copy(
-                                    status = ExtensionDownloadStatus.DOWNLOADING,
-                                    progress = (copied.toFloat() / totalBytes.toFloat()).coerceIn(0f, 0.99f)
-                                )
-                            )
-                        }
-                    }
-                }
+            val chosen = links.firstOrNull { !it.isHls && !it.url.contains(".m3u8", ignoreCase = true) }
+                ?: links.firstOrNull()
+                ?: error("No stream link available for ${item.title}")
+
+            val headers = buildMap {
+                put("User-Agent", chosen.userAgent)
+                if (chosen.referer.isNotBlank()) put("Referer", chosen.referer)
+                if (chosen.origin.isNotBlank()) put("Origin", chosen.origin)
             }
+
+            val taskId = gopeedEngine.createHttpTask(
+                url = chosen.url,
+                targetDir = targetDir,
+                fileName = fileName,
+                headers = headers,
+                downloadRoot = rootDir,
+                connections = 8,
+            )
+            updateDownload((_downloads.value[key] ?: entry).copy(gopeedTaskId = taskId))
+
+            val finalSnap = gopeedEngine.awaitTaskCompletion(taskId) { snap ->
+                val cur = _downloads.value[key] ?: return@awaitTaskCompletion
+                val progress = if (snap.totalBytes > 0L) {
+                    (snap.downloadedBytes.toFloat() / snap.totalBytes.toFloat()).coerceIn(0f, 0.99f)
+                } else cur.progress
+                updateDownload(
+                    cur.copy(
+                        status = if (snap.status == "pause") ExtensionDownloadStatus.PAUSED else ExtensionDownloadStatus.DOWNLOADING,
+                        progress = progress,
+                        downloadedBytes = snap.downloadedBytes,
+                        totalBytes = snap.totalBytes,
+                        speedBytesPerSec = snap.speedBytesPerSec,
+                    )
+                )
+            }
+            val finalPath = finalSnap.outputFilePath?.takeIf { File(it).exists() }
+                ?: targetFile.absolutePath
             updateDownload(
-                entry.copy(
-                    localPath = targetFile.absolutePath,
+                (_downloads.value[key] ?: entry).copy(
+                    localPath = finalPath,
                     progress = 1f,
+                    downloadedBytes = finalSnap.totalBytes.coerceAtLeast(finalSnap.downloadedBytes),
+                    totalBytes = finalSnap.totalBytes.coerceAtLeast(finalSnap.downloadedBytes),
+                    speedBytesPerSec = 0L,
                     status = ExtensionDownloadStatus.COMPLETED,
                     error = null
                 )
             )
         }.onFailure { err ->
             targetFile.delete()
-            updateDownload(
-                entry.copy(
-                    status = ExtensionDownloadStatus.FAILED,
-                    error = err.message ?: "Download failed"
+            if (_downloads.value.containsKey(key)) {
+                updateDownload(
+                    (_downloads.value[key] ?: entry).copy(
+                        status = ExtensionDownloadStatus.FAILED,
+                        speedBytesPerSec = 0L,
+                        error = err.message ?: "Download failed"
+                    )
                 )
-            )
+            }
         }
+    }
+
+    fun pauseDownload(key: String) {
+        val entry = _downloads.value[key] ?: return
+        downloadScope.launch {
+            entry.gopeedTaskId?.let { gopeedEngine.pauseTask(it) }
+            updateDownload(entry.copy(status = ExtensionDownloadStatus.PAUSED, speedBytesPerSec = 0L))
+        }
+    }
+
+    fun resumeDownload(key: String) {
+        val entry = _downloads.value[key] ?: return
+        downloadScope.launch {
+            if (!entry.gopeedTaskId.isNullOrBlank()) {
+                gopeedEngine.continueTask(entry.gopeedTaskId)
+                updateDownload(entry.copy(status = ExtensionDownloadStatus.DOWNLOADING))
+                GopeedDownloadService.start(context)
+            } else {
+                val ext = _extensions.value.find { it.id == entry.extensionId } ?: return@launch
+                enqueueDownload(
+                    extension = ext,
+                    mediaKey = entry.mediaKey,
+                    mediaTitle = entry.mediaTitle,
+                    item = ExtensionMediaItem(
+                        number = entry.itemNumber,
+                        title = entry.itemTitle,
+                        subtitle = ext.name,
+                        url = entry.itemUrl,
+                        thumbnailUrl = entry.thumbnailUrl,
+                    ),
+                    isAnime = entry.isAnime,
+                    posterUrl = entry.thumbnailUrl,
+                )
+            }
+        }
+    }
+
+    fun retryDownload(key: String) {
+        val entry = _downloads.value[key] ?: return
+        val ext = _extensions.value.find { it.id == entry.extensionId } ?: return
+        deleteDownload(key)
+        enqueueDownload(
+            extension = ext,
+            mediaKey = entry.mediaKey,
+            mediaTitle = entry.mediaTitle,
+            item = ExtensionMediaItem(
+                number = entry.itemNumber,
+                title = entry.itemTitle,
+                subtitle = ext.name,
+                url = entry.itemUrl,
+                thumbnailUrl = entry.thumbnailUrl,
+            ),
+            isAnime = entry.isAnime,
+            posterUrl = entry.thumbnailUrl,
+        )
     }
 
     fun getLocalChapterPages(localDirPath: String): List<ExtensionPage> {
@@ -716,6 +949,9 @@ class ExtensionRepository @Inject constructor(
 
     fun deleteDownload(key: String) {
         val entry = _downloads.value[key] ?: return
+        entry.gopeedTaskId?.let { tid ->
+            downloadScope.launch { gopeedEngine.deleteTask(tid, force = true) }
+        }
         if (entry.localPath.isNotBlank()) {
             val file = File(entry.localPath)
             if (file.isDirectory) file.deleteRecursively() else file.delete()
@@ -723,6 +959,12 @@ class ExtensionRepository @Inject constructor(
         val next = _downloads.value.toMutableMap().apply { remove(key) }
         _downloads.value = next
         saveDownloads(next)
+    }
+
+    fun deleteMediaDownloads(mediaKey: String, isAnime: Boolean) {
+        _downloads.value.values
+            .filter { it.mediaKey == mediaKey && it.isAnime == isAnime }
+            .forEach { deleteDownload(it.key) }
     }
 
     private fun updateDownload(entry: ExtensionDownloadEntry) {
@@ -864,5 +1106,7 @@ class ExtensionRepository @Inject constructor(
         const val KEY_SANDBOX_MODE = "mihon_sandbox_mode"
         const val KEY_PLAYER_SETTINGS = "player_settings_json"
         const val KEY_READER_SETTINGS = "reader_settings_json"
+        const val KEY_DOWNLOAD_ROOT = "download_root_path"
+        const val KEY_DOWNLOAD_FOLDER_CONFIGURED = "download_folder_configured"
     }
 }

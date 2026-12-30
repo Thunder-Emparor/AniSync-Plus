@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuOpen
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DynamicFeed
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Forum
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.DynamicFeed
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Forum
@@ -107,6 +109,7 @@ import com.anisync.android.presentation.components.navigation.CompactNavBar
 import com.anisync.android.presentation.components.navigation.CompactNavBarItem
 import com.anisync.android.presentation.navigation.AniSyncNavHost
 import com.anisync.android.presentation.navigation.Discover
+import com.anisync.android.presentation.navigation.Downloads
 import com.anisync.android.presentation.navigation.Feed
 import com.anisync.android.presentation.navigation.Forum
 import com.anisync.android.presentation.navigation.Library
@@ -201,6 +204,16 @@ private fun rememberMainNavItems(
                 Icons.Outlined.Forum,
                 persistKey = "forum"
             ),
+            AppSettings.NAV_TAB_DOWNLOADS to BottomNavItem(
+                AppSettings.NAV_TAB_DOWNLOADS,
+                R.string.nav_downloads,
+                Downloads,
+                Downloads::class,
+                MainTab.DOWNLOADS,
+                Icons.Filled.Download,
+                Icons.Outlined.Download,
+                persistKey = "downloads"
+            ),
             AppSettings.NAV_TAB_PROFILE to BottomNavItem(
                 AppSettings.NAV_TAB_PROFILE,
                 R.string.nav_profile,
@@ -246,6 +259,7 @@ private fun mainTabRoute(tabKey: String?): Any = when (tabKey) {
     "discover" -> Discover
     "feed" -> Feed
     "forum" -> Forum
+    "downloads" -> Downloads
     "profile" -> Profile
     else -> Library
 }
@@ -739,10 +753,15 @@ private fun MainBottomBar(
                     label = {
                         Text(
                             text = itemTitle,
-                            style = MaterialTheme.typography.labelMedium,
+                            style = if (navItems.size >= 6) {
+                                MaterialTheme.typography.labelSmall
+                            } else {
+                                MaterialTheme.typography.labelMedium
+                            },
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1,
                             softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                             overflow = TextOverflow.Ellipsis
                         )
                     },

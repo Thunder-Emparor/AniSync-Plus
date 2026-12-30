@@ -94,6 +94,7 @@ fun NavDestination.mainTab(): MainTab? = when {
     hasRoute<Discover>() -> MainTab.DISCOVER
     hasRoute<Feed>() -> MainTab.FEED
     hasRoute<Forum>() -> MainTab.FORUM
+    hasRoute<Downloads>() -> MainTab.DOWNLOADS
     hasRoute<Profile>() -> MainTab.PROFILE
     else -> null
 }

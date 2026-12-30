@@ -81,9 +81,9 @@ fun CompactNavBar(
                         modifier = Modifier
                             .fillMaxWidth()
                             // M3 spec: 12dp above the indicator, 16dp below the label.
-                            .padding(start = 8.dp, end = 8.dp, top = 12.dp, bottom = 16.dp),
+                            .padding(start = 4.dp, end = 4.dp, top = 12.dp, bottom = 16.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                         content = content
                     )
                 }
@@ -104,13 +104,13 @@ fun CompactNavBar(
                         // M3 spec: 12dp above the indicator, 16dp below the label.
                         // Bottom also consumes the system nav bar inset.
                         .padding(
-                            start = 8.dp,
-                            end = 8.dp,
+                            start = 4.dp,
+                            end = 4.dp,
                             top = 12.dp,
                             bottom = systemBarInsets.calculateBottomPadding() + 16.dp
                         ),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                     content = content
                 )
             }
@@ -192,7 +192,7 @@ fun RowScope.CompactNavBarItem(
             modifier = Modifier
                 .background(indicatorColor, IndicatorShape)
                 .height(32.dp)
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = 12.dp),
             contentAlignment = Alignment.Center
         ) {
             CompositionLocalProvider(LocalContentColor provides iconTint) {

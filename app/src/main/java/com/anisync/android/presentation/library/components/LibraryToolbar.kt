@@ -149,7 +149,7 @@ fun LibraryOverflowMenu(
             }
         )
         item(
-            text = "Appearance Settings",
+            text = "Theme",
             leadingIcon = Icons.Outlined.Palette,
             onClick = {
                 onDismiss()

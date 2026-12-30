@@ -88,6 +88,7 @@ import coil3.compose.AsyncImage
 import com.anisync.android.extension.ExtensionCatalogCard
 import com.anisync.android.extension.ExtensionEngine
 import com.anisync.android.extension.ExtensionFilterMode
+import com.anisync.android.extension.ExtensionIconRequest
 import com.anisync.android.extension.ExtensionImageRequest
 import com.anisync.android.extension.ExtensionItem
 import com.anisync.android.extension.ExtensionStatus
@@ -230,7 +231,7 @@ fun ExtensionBrowseScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = if (isAnime) "Anime Extensions" else "Manga Extensions",
+                    text = if (isAnime) "CloudStream" else "Mihon",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold
                 )
@@ -258,12 +259,14 @@ fun ExtensionBrowseScreen(
                                     color = MaterialTheme.colorScheme.surfaceContainerHighest,
                                     modifier = Modifier.size(36.dp)
                                 ) {
-                                    if (!peer.iconUrl.isNullOrBlank()) {
-                                        AsyncImage(model = peer.iconUrl, contentDescription = peer.name, contentScale = ContentScale.Crop)
-                                    } else {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(Icons.Default.Extension, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        }
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Default.Extension, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        AsyncImage(
+                                            model = ExtensionIconRequest(peer.id, peer.iconUrl),
+                                            contentDescription = peer.name,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
                                     }
                                 }
                                 Column(modifier = Modifier.weight(1f)) {

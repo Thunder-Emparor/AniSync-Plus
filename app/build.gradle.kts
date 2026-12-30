@@ -304,6 +304,9 @@ dependencies {
     implementation(libs.androidx.biometric)
     implementation(libs.androidx.biometric.compose)
 
+    // Gopeed native Go download manager engine (built as libgopeed.aar in CI)
+    implementation(files("libs/libgopeed.aar"))
+
     // Mihon & CloudStream runtime support (from Yugen)
     coreLibraryDesugaring(libs.desugar.jdk.libs)
     implementation(files(tasks.register("prepareCloudstreamRuntimeJar", Jar::class) {

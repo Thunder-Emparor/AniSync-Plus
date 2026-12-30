@@ -32,6 +32,42 @@ jobs:
         with:
           gradle-version: '9.8.1'
 
+      - name: Set up Go for Gopeed Engine
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: true
+
+      - name: Cache libgopeed.aar
+        id: cache-gopeed
+        uses: actions/cache@v4
+        with:
+          path: app/libs/libgopeed.aar
+          key: libgopeed-v1-${{ runner.os }}
+
+      - name: Build libgopeed.aar (Gopeed Go Mobile Engine)
+        if: steps.cache-gopeed.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          GOTOOLCHAIN: auto
+        run: |
+          set -euo pipefail
+          mkdir -p app/libs
+          NDK_DIR="$(ls -d "${ANDROID_HOME}/ndk/"* 2>/dev/null | sort -V | tail -n1 || true)"
+          if [ -n "$NDK_DIR" ]; then
+            export ANDROID_NDK_HOME="$NDK_DIR"
+          fi
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          gomobile init
+          rm -rf /tmp/gopeed_src
+          git clone --depth 1 https://github.com/GopeedLab/gopeed.git /tmp/gopeed_src
+          pushd /tmp/gopeed_src
+          go get golang.org/x/mobile/bind
+          gomobile bind -tags nosqlite -ldflags="-w -s -checklinkname=0 -extldflags=-Wl,-z,max-page-size=16384" -o "${GITHUB_WORKSPACE}/app/libs/libgopeed.aar" -target=android -androidapi 26 -javapkg=com.gopeed github.com/GopeedLab/gopeed/bind/mobile
+          popd
+          ls -lh "${GITHUB_WORKSPACE}/app/libs/libgopeed.aar"
+
       - name: Build Debug APK
         run: |
           if [ -f ./gradlew ]; then

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Extension
@@ -32,10 +33,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import coil3.compose.AsyncImage
+import com.anisync.android.extension.ExtensionIconRequest
 import com.anisync.android.extension.ExtensionItem
 import com.anisync.android.extension.ExtensionStatus
 import com.anisync.android.extension.ExtensionType
@@ -43,6 +47,7 @@ import com.anisync.android.type.MediaType
 
 /**
  * Categorized Extension Grid shown inside Discovery when Extension Mode is toggled active.
+ * Strictly labels providers as CloudStream / Mihon with zero update controls (updates live in Extension Settings).
  */
 @Composable
 fun ExtensionModeGrid(
@@ -68,11 +73,7 @@ fun ExtensionModeGrid(
         ) {
             Column {
                 Text(
-                    text = if (targetType == ExtensionType.ANIME) {
-                        "Anime Extensions (CloudStream)"
-                    } else {
-                        "Manga Extensions (Mihon)"
-                    },
+                    text = if (targetType == ExtensionType.ANIME) "CloudStream" else "Mihon",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
@@ -96,7 +97,7 @@ fun ExtensionModeGrid(
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        text = "No ${targetType.name.lowercase()} extensions installed",
+                        text = "No ${if (targetType == ExtensionType.ANIME) "CloudStream" else "Mihon"} extensions installed",
                         style = MaterialTheme.typography.titleSmall
                     )
                     Spacer(Modifier.height(10.dp))
@@ -130,18 +131,42 @@ fun ExtensionModeGrid(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(RoundedCornerShape(13.dp))
-                                        .background(MaterialTheme.colorScheme.primaryContainer),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Extension,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
+                                Box(modifier = Modifier.size(46.dp)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(MaterialTheme.colorScheme.primaryContainer),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Extension,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.5f)
+                                        )
+                                        AsyncImage(
+                                            model = ExtensionIconRequest(ext.id, ext.iconUrl),
+                                            contentDescription = ext.name,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.secondaryContainer,
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .size(18.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = if (targetType == ExtensionType.ANIME) "C" else "M",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                                            )
+                                        }
+                                    }
                                 }
                                 if (ext.recommended) {
                                     Surface(
@@ -168,7 +193,9 @@ fun ExtensionModeGrid(
                                 Text(
                                     text = "${ext.engine.displayName} · ${ext.language} · ${ext.version}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }

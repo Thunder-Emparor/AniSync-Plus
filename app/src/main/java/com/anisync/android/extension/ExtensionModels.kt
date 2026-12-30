@@ -97,6 +97,7 @@ data class ExtensionMediaItem(
 enum class ExtensionDownloadStatus {
     QUEUED,
     DOWNLOADING,
+    PAUSED,
     COMPLETED,
     FAILED
 }
@@ -115,7 +116,12 @@ data class ExtensionDownloadEntry(
     val localPath: String = "",
     val progress: Float = 0f,
     val status: ExtensionDownloadStatus = ExtensionDownloadStatus.QUEUED,
-    val error: String? = null
+    val error: String? = null,
+    val extensionName: String = "",
+    val gopeedTaskId: String? = null,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val speedBytesPerSec: Long = 0L,
 )
 
 @androidx.compose.runtime.Immutable
@@ -251,6 +257,57 @@ data class ExtensionImageRequest(
     val url: String,
     val extensionId: String
 )
+
+@androidx.compose.runtime.Immutable
+data class ExtensionIconRequest(
+    val extensionId: String,
+    val iconUrl: String?
+)
+
+@androidx.compose.runtime.Immutable
+sealed interface ExtensionPreferenceItem {
+    val key: String
+    val title: String
+    val summary: String?
+
+    data class Category(
+        override val key: String,
+        override val title: String,
+        override val summary: String? = null,
+    ) : ExtensionPreferenceItem
+
+    data class Toggle(
+        override val key: String,
+        override val title: String,
+        override val summary: String? = null,
+        val checked: Boolean,
+    ) : ExtensionPreferenceItem
+
+    data class SingleChoice(
+        override val key: String,
+        override val title: String,
+        override val summary: String? = null,
+        val entries: List<String>,
+        val entryValues: List<String>,
+        val selectedValue: String?,
+    ) : ExtensionPreferenceItem
+
+    data class MultiChoice(
+        override val key: String,
+        override val title: String,
+        override val summary: String? = null,
+        val entries: List<String>,
+        val entryValues: List<String>,
+        val selectedValues: Set<String>,
+    ) : ExtensionPreferenceItem
+
+    data class TextValue(
+        override val key: String,
+        override val title: String,
+        override val summary: String? = null,
+        val value: String,
+    ) : ExtensionPreferenceItem
+}
 
 data class ExtensionComment(
     val id: String,

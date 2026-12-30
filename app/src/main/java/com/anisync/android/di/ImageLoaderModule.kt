@@ -20,6 +20,7 @@ import coil3.request.allowHardware
 import coil3.request.crossfade
 import coil3.svg.SvgDecoder
 import com.anisync.android.data.media.MediaHttp
+import com.anisync.android.extension.ExtensionIconRequest
 import com.anisync.android.extension.ExtensionImageRequest
 import com.anisync.android.extension.ExtensionRepository
 import dagger.Lazy
@@ -64,6 +65,8 @@ object ImageLoaderModule {
             .components {
                 add(ExtensionImageKeyer())
                 add(ExtensionImageFetcher.Factory(extensionRepository))
+                add(ExtensionIconKeyer())
+                add(ExtensionIconFetcher.Factory(extensionRepository))
                 add(OkHttpNetworkFetcherFactory(callFactory = { MediaHttp.imageClient }))
                 if (Build.VERSION.SDK_INT >= 28) {
                     add(AnimatedImageDecoder.Factory())
@@ -107,58 +110,73 @@ object ImageLoaderModule {
             "ext_${data.extensionId}|${data.url}"
     }
 
+    private class ExtensionIconKeyer : Keyer<ExtensionIconRequest> {
+        override fun key(data: ExtensionIconRequest, options: Options): String =
+            "ext_icon_${data.extensionId}|${data.iconUrl.orEmpty()}"
+    }
+
+    private suspend fun fetchWithDiskCache(
+        cacheKey: String,
+        options: Options,
+        imageLoader: ImageLoader,
+        loadBytes: suspend () -> ByteArray?
+    ): FetchResult? {
+        if (options.diskCachePolicy.readEnabled) {
+            imageLoader.diskCache?.openSnapshot(cacheKey)?.let { snapshot ->
+                return SourceFetchResult(
+                    source = ImageSource(
+                        file = snapshot.data,
+                        fileSystem = imageLoader.diskCache!!.fileSystem,
+                        diskCacheKey = cacheKey,
+                        closeable = snapshot
+                    ),
+                    mimeType = null,
+                    dataSource = DataSource.DISK
+                )
+            }
+        }
+        val bytes = loadBytes() ?: return null
+        if (options.diskCachePolicy.writeEnabled) {
+            val diskCache = imageLoader.diskCache
+            val editor = diskCache?.openEditor(cacheKey)
+            if (editor != null) {
+                val committed = runCatching {
+                    diskCache.fileSystem.write(editor.data) { write(bytes) }
+                    editor.commitAndOpenSnapshot()
+                }.onFailure { runCatching { editor.abort() } }.getOrNull()
+                if (committed != null) {
+                    return SourceFetchResult(
+                        source = ImageSource(
+                            file = committed.data,
+                            fileSystem = diskCache.fileSystem,
+                            diskCacheKey = cacheKey,
+                            closeable = committed
+                        ),
+                        mimeType = null,
+                        dataSource = DataSource.NETWORK
+                    )
+                }
+            }
+        }
+        return SourceFetchResult(
+            source = ImageSource(Buffer().write(bytes), options.fileSystem),
+            mimeType = null,
+            dataSource = DataSource.NETWORK
+        )
+    }
+
     private class ExtensionImageFetcher(
         private val data: ExtensionImageRequest,
         private val options: Options,
         private val imageLoader: ImageLoader,
         private val extensionRepository: Lazy<ExtensionRepository>
     ) : Fetcher {
-        override suspend fun fetch(): FetchResult? {
-            val cacheKey = "ext_${data.extensionId}|${data.url}"
-            if (options.diskCachePolicy.readEnabled) {
-                imageLoader.diskCache?.openSnapshot(cacheKey)?.let { snapshot ->
-                    return SourceFetchResult(
-                        source = ImageSource(
-                            file = snapshot.data,
-                            fileSystem = imageLoader.diskCache!!.fileSystem,
-                            diskCacheKey = cacheKey,
-                            closeable = snapshot
-                        ),
-                        mimeType = null,
-                        dataSource = DataSource.DISK
-                    )
-                }
-            }
-            val bytes = extensionRepository.get().loadExtensionImageBytes(data.extensionId, data.url)
-                ?: return null
-            if (options.diskCachePolicy.writeEnabled) {
-                val diskCache = imageLoader.diskCache
-                val editor = diskCache?.openEditor(cacheKey)
-                if (editor != null) {
-                    val committed = runCatching {
-                        diskCache.fileSystem.write(editor.data) { write(bytes) }
-                        editor.commitAndOpenSnapshot()
-                    }.onFailure { runCatching { editor.abort() } }.getOrNull()
-                    if (committed != null) {
-                        return SourceFetchResult(
-                            source = ImageSource(
-                                file = committed.data,
-                                fileSystem = diskCache.fileSystem,
-                                diskCacheKey = cacheKey,
-                                closeable = committed
-                            ),
-                            mimeType = null,
-                            dataSource = DataSource.NETWORK
-                        )
-                    }
-                }
-            }
-            return SourceFetchResult(
-                source = ImageSource(Buffer().write(bytes), options.fileSystem),
-                mimeType = null,
-                dataSource = DataSource.NETWORK
-            )
-        }
+        override suspend fun fetch(): FetchResult? = fetchWithDiskCache(
+            cacheKey = "ext_${data.extensionId}|${data.url}",
+            options = options,
+            imageLoader = imageLoader,
+            loadBytes = { extensionRepository.get().loadExtensionImageBytes(data.extensionId, data.url) }
+        )
 
         class Factory(
             private val extensionRepository: Lazy<ExtensionRepository>
@@ -168,6 +186,30 @@ object ImageLoaderModule {
                 options: Options,
                 imageLoader: ImageLoader
             ): Fetcher = ExtensionImageFetcher(data, options, imageLoader, extensionRepository)
+        }
+    }
+
+    private class ExtensionIconFetcher(
+        private val data: ExtensionIconRequest,
+        private val options: Options,
+        private val imageLoader: ImageLoader,
+        private val extensionRepository: Lazy<ExtensionRepository>
+    ) : Fetcher {
+        override suspend fun fetch(): FetchResult? = fetchWithDiskCache(
+            cacheKey = "ext_icon_${data.extensionId}|${data.iconUrl.orEmpty()}",
+            options = options,
+            imageLoader = imageLoader,
+            loadBytes = { extensionRepository.get().loadExtensionIconBytes(data.extensionId, data.iconUrl) }
+        )
+
+        class Factory(
+            private val extensionRepository: Lazy<ExtensionRepository>
+        ) : Fetcher.Factory<ExtensionIconRequest> {
+            override fun create(
+                data: ExtensionIconRequest,
+                options: Options,
+                imageLoader: ImageLoader
+            ): Fetcher = ExtensionIconFetcher(data, options, imageLoader, extensionRepository)
         }
     }
 }

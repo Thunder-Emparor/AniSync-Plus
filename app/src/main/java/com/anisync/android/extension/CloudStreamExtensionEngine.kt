@@ -235,6 +235,8 @@ class CloudStreamExtensionEngine(
         loaded.preparedFile.delete()
     }
 
+    private val domainPrefs = context.getSharedPreferences("cs_source_overrides", Context.MODE_PRIVATE)
+
     private fun loadProviders(item: ExtensionItem): List<MainAPI> {
         ensureRuntimeConfigured()
         val file = resolvePluginFile(item)
@@ -279,9 +281,44 @@ class CloudStreamExtensionEngine(
         }.also { list -> list.forEach(MainAPI::init) }
 
         check(providers.isNotEmpty()) { "${item.name} registered 0 MainAPI providers" }
+        val customDomain = getCustomBaseUrl(item)
+        if (!customDomain.isNullOrBlank()) {
+            providers.forEach { it.mainUrl = customDomain.trimEnd('/') }
+        }
         loadedPlugins[item.id] = LoadedPlugin(file, signature, plugin, prepared, providers)
         return providers
     }
+
+    fun getCustomBaseUrl(item: ExtensionItem): String? =
+        domainPrefs.getString("domain_${item.id}", null)?.takeIf { it.isNotBlank() }
+
+    fun setCustomBaseUrl(item: ExtensionItem, url: String?) {
+        val clean = url?.trim().orEmpty()
+        if (clean.isBlank()) {
+            domainPrefs.edit().remove("domain_${item.id}").apply()
+        } else {
+            domainPrefs.edit().putString("domain_${item.id}", clean.trimEnd('/')).apply()
+            loadedPlugins[item.id]?.providers?.forEach { it.mainUrl = clean.trimEnd('/') }
+        }
+    }
+
+    fun openPluginSettings(item: ExtensionItem, activityContext: Context? = null): Boolean {
+        val loaded = runCatching {
+            loadProviders(item)
+            loadedPlugins[item.id]
+        }.getOrNull() ?: return false
+        val plugin = loaded.plugin as? Plugin ?: return false
+        val handler = plugin.openSettings ?: return false
+        val host = activityContext ?: CommonActivity.INSTANCE.activity ?: context
+        handler.invoke(host)
+        return true
+    }
+
+    fun hasPluginNativeSettings(item: ExtensionItem): Boolean =
+        runCatching {
+            loadProviders(item)
+            (loadedPlugins[item.id]?.plugin as? Plugin)?.openSettings != null
+        }.getOrDefault(false)
 
     fun getSectionNames(item: ExtensionItem): List<String> = runCatching {
         loadProviders(item).first().mainPage.map { it.name }.filter { it.isNotBlank() }

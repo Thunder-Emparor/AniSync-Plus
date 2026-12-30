@@ -1,16 +1,29 @@
 package com.anisync.android.extension
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
 import android.os.Build
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
+import androidx.preference.EditTextPreference
+import androidx.preference.ListPreference
+import androidx.preference.MultiSelectListPreference
+import androidx.preference.PreferenceCategory
+import androidx.preference.PreferenceGroup
+import androidx.preference.PreferenceManager
+import androidx.preference.TwoStatePreference
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.source.CatalogueSource
+import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.SourceFactory
+import eu.kanade.tachiyomi.source.preferenceKey
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
@@ -117,7 +130,7 @@ class MihonExtensionEngine(
                     val obj = element.jsonObject
                     val pkg = obj["packageName"]?.jsonPrimitive?.content ?: return@mapNotNull null
                     val rawName = obj["name"]?.jsonPrimitive?.content ?: pkg
-                    val name = rawName.removePrefix("Tachiyomi: ").removePrefix("Mihon: ")
+                    val name = rawName.removePrefix("Tachiyomi: ").removePrefix("Mihon: ").removePrefix("Aniyomi: ")
                     val resources = obj["resources"]?.jsonObject
                     val apkUrl = resources?.get("apkUrl")?.jsonPrimitive?.content ?: return@mapNotNull null
                     val iconUrl = resources["iconUrl"]?.jsonPrimitive?.content
@@ -157,7 +170,7 @@ class MihonExtensionEngine(
                     val obj = element.jsonObject
                     val pkg = obj["pkg"]?.jsonPrimitive?.content ?: return@mapNotNull null
                     val rawName = obj["name"]?.jsonPrimitive?.content ?: pkg
-                    val name = rawName.removePrefix("Tachiyomi: ").removePrefix("Mihon: ")
+                    val name = rawName.removePrefix("Tachiyomi: ").removePrefix("Mihon: ").removePrefix("Aniyomi: ")
                     val apk = obj["apk"]?.jsonPrimitive?.content ?: return@mapNotNull null
                     val version = obj["version"]?.jsonPrimitive?.content ?: "1.0"
                     val code = obj["code"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
@@ -213,7 +226,7 @@ class MihonExtensionEngine(
                 if (!isExtensionPackageInfo(pkgInfo)) return@forEach
                 val appInfo = pkgInfo.applicationInfo ?: return@forEach
                 val label = runCatching { appInfo.loadLabel(pm).toString() }.getOrDefault(pkgInfo.packageName)
-                    .removePrefix("Tachiyomi: ").removePrefix("Mihon: ")
+                    .removePrefix("Tachiyomi: ").removePrefix("Mihon: ").removePrefix("Aniyomi: ")
                 val meta = appInfo.metaData
                 val sourceClass = readSourceClass(meta)
                 result[pkgInfo.packageName] = ExtensionItem(
@@ -248,7 +261,7 @@ class MihonExtensionEngine(
             val pkg = pkgInfo.packageName
             if (result.containsKey(pkg)) return@forEach // Prefer sandboxed copy if both present
             val label = runCatching { appInfo.loadLabel(pm).toString() }.getOrDefault(pkg)
-                .removePrefix("Tachiyomi: ").removePrefix("Mihon: ")
+                .removePrefix("Tachiyomi: ").removePrefix("Mihon: ").removePrefix("Aniyomi: ")
             val meta = appInfo.metaData
             result[pkg] = ExtensionItem(
                 id = "mh_$pkg",
@@ -690,6 +703,157 @@ class MihonExtensionEngine(
                 }
             }.getOrNull()
         }
+
+    /**
+     * Extracts the extension app icon directly from the sandboxed or system-installed APK via
+     * [PackageManager] (matching Yugen's FaviconFetcher) so every Mihon extension card shows its real icon.
+     */
+    suspend fun loadExtensionIconBytes(item: ExtensionItem): ByteArray? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val pkg = item.pkgName.ifBlank { item.id.removePrefix("mh_") }
+                val pm = context.packageManager
+                val drawable = run {
+                    val apkPath = runCatching { resolveApkPath(item, pkg) }.getOrNull()
+                    if (!apkPath.isNullOrBlank()) {
+                        @Suppress("DEPRECATION")
+                        val pkgInfo = pm.getPackageArchiveInfo(apkPath, PackageManager.GET_META_DATA)
+                        val appInfo = pkgInfo?.applicationInfo
+                        if (appInfo != null) {
+                            appInfo.sourceDir = apkPath
+                            appInfo.publicSourceDir = apkPath
+                            runCatching { appInfo.loadIcon(pm) }.getOrNull()
+                        } else null
+                    } else null
+                } ?: runCatching { pm.getApplicationIcon(pkg) }.getOrNull() ?: return@runCatching null
+
+                val bmp = if (drawable is BitmapDrawable && drawable.bitmap != null) {
+                    drawable.bitmap
+                } else {
+                    val w = drawable.intrinsicWidth.coerceAtLeast(128)
+                    val h = drawable.intrinsicHeight.coerceAtLeast(128)
+                    Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { canvasBmp ->
+                        val canvas = Canvas(canvasBmp)
+                        drawable.setBounds(0, 0, canvas.width, canvas.height)
+                        drawable.draw(canvas)
+                    }
+                }
+                java.io.ByteArrayOutputStream().use { out ->
+                    bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
+                    out.toByteArray()
+                }
+            }.getOrNull()
+        }
+
+    /**
+     * Reads [ConfigurableSource.setupPreferenceScreen] into Compose-friendly preference items
+     * bound to `source_<id>` SharedPreferences.
+     */
+    @SuppressLint("RestrictedApi")
+    suspend fun readPreferences(item: ExtensionItem): List<ExtensionPreferenceItem> =
+        withContext(Dispatchers.Main.immediate) {
+            runCatching {
+                val source = loadSource(item) as? ConfigurableSource ?: return@runCatching emptyList()
+                val prefKey = source.preferenceKey()
+                val prefs = source.getSourcePreferences()
+                val mgr = PreferenceManager(context).apply { sharedPreferencesName = prefKey }
+                val screen = mgr.createPreferenceScreen(context)
+                source.setupPreferenceScreen(screen)
+                val out = mutableListOf<ExtensionPreferenceItem>()
+
+                fun collectGroup(group: PreferenceGroup) {
+                    for (i in 0 until group.preferenceCount) {
+                        val pref = group.getPreference(i)
+                        val pKey = pref.key ?: "pref_${out.size}"
+                        val pTitle = pref.title?.toString()?.takeIf { it.isNotBlank() } ?: pKey
+                        val pSummary = pref.summary?.toString()
+                        when (pref) {
+                            is PreferenceCategory -> {
+                                out += ExtensionPreferenceItem.Category(pKey, pTitle, pSummary)
+                                collectGroup(pref)
+                            }
+                            is PreferenceGroup -> collectGroup(pref)
+                            is TwoStatePreference -> {
+                                val current = prefs.getBoolean(pKey, pref.isChecked)
+                                out += ExtensionPreferenceItem.Toggle(pKey, pTitle, pSummary, current)
+                            }
+                            is ListPreference -> {
+                                val entries = pref.entries?.map { it.toString() }.orEmpty()
+                                val values = pref.entryValues?.map { it.toString() }.orEmpty()
+                                val cur = prefs.getString(pKey, pref.value)
+                                out += ExtensionPreferenceItem.SingleChoice(
+                                    key = pKey,
+                                    title = pTitle,
+                                    summary = pSummary,
+                                    entries = entries,
+                                    entryValues = values,
+                                    selectedValue = cur,
+                                )
+                            }
+                            is MultiSelectListPreference -> {
+                                val entries = pref.entries?.map { it.toString() }.orEmpty()
+                                val values = pref.entryValues?.map { it.toString() }.orEmpty()
+                                val cur = prefs.getStringSet(pKey, pref.values) ?: emptySet()
+                                out += ExtensionPreferenceItem.MultiChoice(
+                                    key = pKey,
+                                    title = pTitle,
+                                    summary = pSummary,
+                                    entries = entries,
+                                    entryValues = values,
+                                    selectedValues = cur,
+                                )
+                            }
+                            is EditTextPreference -> {
+                                val cur = prefs.getString(pKey, pref.text).orEmpty()
+                                out += ExtensionPreferenceItem.TextValue(pKey, pTitle, pSummary, cur)
+                            }
+                        }
+                    }
+                }
+                collectGroup(screen)
+                out
+            }.getOrDefault(emptyList())
+        }
+
+    @SuppressLint("RestrictedApi")
+    suspend fun updatePreference(item: ExtensionItem, prefKey: String, newValue: Any) =
+        withContext(Dispatchers.Main.immediate) {
+            runCatching {
+                val source = loadSource(item) as? ConfigurableSource ?: return@runCatching
+                val prefs = source.getSourcePreferences()
+                val editor = prefs.edit()
+                when (newValue) {
+                    is Boolean -> editor.putBoolean(prefKey, newValue)
+                    is String -> editor.putString(prefKey, newValue)
+                    is Set<*> -> editor.putStringSet(prefKey, newValue.mapNotNull { it?.toString() }.toSet())
+                }
+                editor.apply()
+
+                val mgr = PreferenceManager(context).apply { sharedPreferencesName = source.preferenceKey() }
+                val screen = mgr.createPreferenceScreen(context)
+                source.setupPreferenceScreen(screen)
+                screen.findPreference<androidx.preference.Preference>(prefKey)
+                    ?.callChangeListener(newValue)
+            }
+        }
+
+    fun clearSourceCookiesAndPrefs(item: ExtensionItem, clearPrefs: Boolean = false) {
+        val baseUrl = getBaseUrl(item)
+        if (!baseUrl.isNullOrBlank()) {
+            runCatching {
+                val cm = android.webkit.CookieManager.getInstance()
+                val host = android.net.Uri.parse(baseUrl).host
+                if (!host.isNullOrBlank()) {
+                    cm.setCookie("https://$host", "")
+                }
+                cm.flush()
+            }
+        }
+        if (clearPrefs) {
+            val source = runCatching { loadSource(item) }.getOrNull() as? ConfigurableSource
+            source?.getSourcePreferences()?.edit()?.clear()?.apply()
+        }
+    }
 
     private fun normalizeUrl(baseUrl: String?, raw: String?): String? {
         val clean = raw?.trim()?.takeIf { it.isNotBlank() } ?: return null

@@ -7,6 +7,7 @@
     <string name="nav_discover">Discover</string>
     <string name="nav_feed">Feed</string>
     <string name="nav_forum">Forum</string>
+    <string name="nav_downloads">Downloads</string>
     <string name="nav_profile">Profile</string>
     <!-- Feed Screen -->
     <string name="feed_filter_all">All</string>
@@ -437,7 +438,7 @@
     <string name="notification_permission_revoked">Notification permission was revoked. Tap to open settings.</string>
     <!-- Settings Screens -->
     <string name="navigate_back">Go back</string>
-    <string name="settings_look_and_feel">Look and feel</string>
+    <string name="settings_look_and_feel">Theme</string>
     <string name="settings_look_and_feel_desc">Theme, display size, motion, colors, bottom bar, avatars, app icon</string>
     <!-- App lock (biometric / device credential) -->
     <string name="settings_app_lock">App lock</string>

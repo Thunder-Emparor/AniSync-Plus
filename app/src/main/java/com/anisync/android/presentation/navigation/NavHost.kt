@@ -433,6 +433,21 @@ fun AniSyncNavHost(
                 )
             }
 
+            tab<Downloads>(transitions) {
+                com.anisync.android.presentation.downloads.DownloadsScreen(
+                    onPlayOfflineEpisode = { mediaId, title, ep, fileUrl ->
+                        navController.navigate(
+                            VideoPlayer(mediaId, title, ep, fileUrl)
+                        )
+                    },
+                    onReadOfflineChapter = { mediaId, title, chapter, sourceName, localDir ->
+                        navController.navigate(
+                            MangaReader(mediaId, title, chapter, sourceName, localDir)
+                        )
+                    },
+                )
+            }
+
             // --- Media details screen ---
             page<MediaDetails>(
                 transitions = transitions,

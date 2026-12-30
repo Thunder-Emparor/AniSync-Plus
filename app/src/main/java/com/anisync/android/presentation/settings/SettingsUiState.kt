@@ -157,7 +157,7 @@ data class SettingsUiState(
     val navBarShowLabels: Boolean = true,
     val navBarDoubleTapSearch: Boolean = true,
     val navBarCornerRadius: Float = 28f,
-    val navTabOrder: List<String> = listOf("library", "discover", "feed", "forum", "profile"),
+    val navTabOrder: List<String> = listOf("library", "discover", "feed", "forum", "downloads", "profile"),
     val hiddenNavTabs: Set<String> = emptySet(),
     val avatarShape: AvatarShape = AvatarShape.CLOVER_8_LEAF,
     val avatarBackgroundEnabled: Boolean = true,

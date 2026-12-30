@@ -34,6 +34,9 @@ object Notes
 object Feed
 
 @Serializable
+object Downloads
+
+@Serializable
 object Profile
 
 @Serializable
