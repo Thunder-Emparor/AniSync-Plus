@@ -84,13 +84,71 @@ class ExtensionSettingsViewModel @Inject constructor(
         libraryRepository.updateProgressLocal(mediaId, progress)
     }
 
-    suspend fun resolveAniListMediaId(title: String, isAnime: Boolean): Int? {
+    /**
+     * Resolves an extension card title to AniList using progressive keyword/variant fallback
+     * (Yugen TitleMatcher + AnymeX SourceMapper scoring) with match caching.
+     */
+    suspend fun resolveAniListMatch(
+        title: String,
+        isAnime: Boolean
+    ): com.anisync.android.extension.ExtensionMatchResolution {
+        if (com.anisync.android.extension.TitleFuzzyMatcher.isInvalidTitle(title)) {
+            return com.anisync.android.extension.ExtensionMatchResolution.NoMatch
+        }
+        repository.getCachedAniListMatch(title, isAnime)?.let { return it }
+
         val type = if (isAnime) com.anisync.android.type.MediaType.ANIME else com.anisync.android.type.MediaType.MANGA
-        return searchRepository.searchMedia(query = title, type = type, perPage = 3)
-            .getOrNull()
-            ?.entries
-            ?.firstOrNull()
-            ?.mediaId
+        val queries = com.anisync.android.extension.TitleFuzzyMatcher.searchVariants(title).take(4)
+        val scoredCandidates = linkedMapOf<Int, com.anisync.android.extension.ExtensionTitleCandidate>()
+
+        for (query in queries) {
+            val entries = searchRepository.searchMedia(query = query, type = type, perPage = 10)
+                .getOrNull()
+                ?.entries
+                .orEmpty()
+            for (entry in entries) {
+                val names = com.anisync.android.extension.TitleFuzzyMatcher.allNamesOf(entry)
+                val score = com.anisync.android.extension.TitleFuzzyMatcher.bestScore(listOf(title), names)
+                val existing = scoredCandidates[entry.mediaId]
+                if (existing == null || score > existing.matchScore) {
+                    val secondary = listOfNotNull(entry.titleEnglish, entry.titleRomaji)
+                        .firstOrNull { !it.equals(entry.titleUserPreferred, ignoreCase = true) }
+                    scoredCandidates[entry.mediaId] = com.anisync.android.extension.ExtensionTitleCandidate(
+                        mediaId = entry.mediaId,
+                        title = entry.titleUserPreferred,
+                        secondaryTitle = secondary,
+                        coverUrl = entry.coverUrl,
+                        format = entry.format?.name,
+                        matchScore = score
+                    )
+                }
+            }
+            val currentBest = scoredCandidates.values.maxByOrNull { it.matchScore }
+            if (currentBest != null && currentBest.matchScore >= 0.85f) break
+        }
+
+        val ranked = scoredCandidates.values
+            .sortedByDescending { it.matchScore }
+            .take(8)
+        val top = ranked.firstOrNull()
+        val runnerUp = ranked.getOrNull(1)
+
+        val resolution = when {
+            top == null -> com.anisync.android.extension.ExtensionMatchResolution.NoMatch
+            // Auto-open when high confidence match and clearly ahead of runner-up (or near-exact)
+            top.matchScore >= 0.82f -> com.anisync.android.extension.ExtensionMatchResolution.ExactOrHigh(top.mediaId)
+            top.matchScore >= 0.70f && (runnerUp == null || top.matchScore - runnerUp.matchScore >= 0.12f) ->
+                com.anisync.android.extension.ExtensionMatchResolution.ExactOrHigh(top.mediaId)
+            // Partial / ambiguous matches: surface interactive picker with direct-source option
+            ranked.any { it.matchScore >= 0.30f } ->
+                com.anisync.android.extension.ExtensionMatchResolution.Ambiguous(ranked.filter { it.matchScore >= 0.25f })
+            // Still offer top search hits if AniList returned results even on low score
+            else -> com.anisync.android.extension.ExtensionMatchResolution.Ambiguous(ranked)
+        }
+        if (resolution is com.anisync.android.extension.ExtensionMatchResolution.ExactOrHigh) {
+            repository.cacheAniListMatch(title, isAnime, resolution)
+        }
+        return resolution
     }
 }
 

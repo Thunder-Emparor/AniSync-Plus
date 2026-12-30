@@ -443,6 +443,48 @@ class MihonExtensionEngine(
         }
     }
 
+    suspend fun getDetailsAndChapters(
+        item: ExtensionItem,
+        mangaUrl: String,
+        fallbackTitle: String,
+        fallbackCover: String?
+    ): Result<ExtensionFallbackDetail> = withContext(Dispatchers.IO) {
+        runCatching {
+            val source = loadSource(item)
+            val smanga = SManga.create().apply { url = mangaUrl; title = fallbackTitle }
+            val details = runCatching {
+                @Suppress("DEPRECATION")
+                source.getMangaDetails(smanga)
+            }.getOrDefault(smanga)
+            @Suppress("DEPRECATION")
+            val chapters: List<SChapter> = source.getChapterList(smanga)
+            val items = chapters.mapIndexed { idx, ch ->
+                val num = if (ch.chapter_number >= 0f) ch.chapter_number.toInt() else (chapters.size - idx)
+                ExtensionMediaItem(
+                    number = num,
+                    title = ch.name.ifBlank { "Chapter $num" },
+                    subtitle = ch.scanlator?.takeIf { it.isNotBlank() } ?: source.name,
+                    url = ch.url
+                )
+            }
+            val statusLabel = when (details.status) {
+                SManga.ONGOING -> "Publishing"
+                SManga.COMPLETED -> "Completed"
+                SManga.ON_HIATUS -> "Hiatus"
+                SManga.CANCELLED -> "Cancelled"
+                else -> "Manga"
+            }
+            ExtensionFallbackDetail(
+                title = details.title.takeIf { it.isNotBlank() } ?: fallbackTitle,
+                coverUrl = details.thumbnail_url ?: fallbackCover,
+                description = details.description.orEmpty(),
+                genres = details.genre.orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() },
+                status = statusLabel,
+                items = items
+            )
+        }
+    }
+
     suspend fun getChapterList(item: ExtensionItem, mangaUrl: String): Result<List<ExtensionMediaItem>> =
         withContext(Dispatchers.IO) {
             runCatching {

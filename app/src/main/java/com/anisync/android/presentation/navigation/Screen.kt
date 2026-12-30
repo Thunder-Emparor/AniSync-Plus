@@ -573,3 +573,17 @@ data class MangaReader(
     val sourceName: String,
     val chapterUrl: String = ""
 )
+
+/**
+ * Fallback AnymeX-style Details screen powered directly by an extension when no AniList
+ * match exists (or when the user picks "Open directly from extension").
+ */
+@Serializable
+data class ExtensionFallbackDetails(
+    val extensionId: String,
+    val extensionName: String,
+    val isAnime: Boolean,
+    val itemUrl: String,
+    val title: String,
+    val coverUrl: String = ""
+)

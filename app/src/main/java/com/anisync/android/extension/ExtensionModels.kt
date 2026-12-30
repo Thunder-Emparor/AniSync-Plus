@@ -115,6 +115,30 @@ data class ExtensionComment(
     val likes: Int = 0
 )
 
+data class ExtensionTitleCandidate(
+    val mediaId: Int,
+    val title: String,
+    val secondaryTitle: String? = null,
+    val coverUrl: String? = null,
+    val format: String? = null,
+    val matchScore: Float
+)
+
+sealed interface ExtensionMatchResolution {
+    data class ExactOrHigh(val mediaId: Int) : ExtensionMatchResolution
+    data class Ambiguous(val candidates: List<ExtensionTitleCandidate>) : ExtensionMatchResolution
+    data object NoMatch : ExtensionMatchResolution
+}
+
+data class ExtensionFallbackDetail(
+    val title: String,
+    val coverUrl: String? = null,
+    val description: String = "",
+    val genres: List<String> = emptyList(),
+    val status: String = "",
+    val items: List<ExtensionMediaItem> = emptyList()
+)
+
 /**
  * Shared reactive holder so Library's active MediaType stays synced with Discovery's
  * dynamic toggle (Anime | Extension Mode or Manga | Extension Mode).

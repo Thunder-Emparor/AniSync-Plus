@@ -55,6 +55,9 @@ class ExtensionRepository @Inject constructor(
     /** Maps `extensionId|anilistMediaId -> exact extension show/manga URL` when tapped from Extension Browse. */
     private val resolvedShowUrls = ConcurrentHashMap<String, String>()
 
+    /** Caches AniList fuzzy resolution so repeat taps on the same card open instantaneously. */
+    private val aniListMatchCache = ConcurrentHashMap<String, ExtensionMatchResolution>()
+
     private val _repos = MutableStateFlow(loadRepos())
     val repos: StateFlow<List<ExtensionRepo>> = _repos.asStateFlow()
 
@@ -83,6 +86,67 @@ class ExtensionRepository @Inject constructor(
 
     fun getSavedShowUrl(extensionId: String, anilistMediaId: Int): String? =
         resolvedShowUrls["$extensionId|$anilistMediaId"]
+
+    fun getCachedAniListMatch(title: String, isAnime: Boolean): ExtensionMatchResolution? =
+        aniListMatchCache["$isAnime|${TitleFuzzyMatcher.normalize(title)}"]
+
+    fun cacheAniListMatch(title: String, isAnime: Boolean, result: ExtensionMatchResolution) {
+        val key = "$isAnime|${TitleFuzzyMatcher.normalize(title)}"
+        aniListMatchCache[key] = result
+        if (aniListMatchCache.size > 200) {
+            aniListMatchCache.keys.firstOrNull()?.let { aniListMatchCache.remove(it) }
+        }
+    }
+
+    suspend fun getDetailsFromExtension(
+        extension: ExtensionItem,
+        itemUrl: String,
+        fallbackTitle: String,
+        fallbackCover: String?
+    ): Result<ExtensionFallbackDetail> = when (extension.engine) {
+        ExtensionEngine.MIHON -> mihonEngine.getDetailsAndChapters(extension, itemUrl, fallbackTitle, fallbackCover)
+        ExtensionEngine.CLOUDSTREAM -> cloudStreamEngine.getDetailsAndEpisodes(extension, itemUrl, fallbackTitle, fallbackCover)
+    }
+
+    /**
+     * Searches an extension using progressive title variants across all AniList names (English, Romaji,
+     * UserPreferred, Native, Synonyms) and picks the highest-scoring fuzzy match.
+     */
+    suspend fun findBestCatalogMatchUrl(
+        source: ExtensionItem,
+        anilistMediaId: Int,
+        titleVariants: List<String>
+    ): Result<String?> {
+        getSavedShowUrl(source.id, anilistMediaId)?.let { return Result.success(it) }
+        val queries = titleVariants
+            .flatMap { TitleFuzzyMatcher.searchVariants(it) }
+            .distinct()
+            .take(5)
+        var bestCard: ExtensionCatalogCard? = null
+        var bestScore = 0f
+        var lastError: Throwable? = null
+
+        for (q in queries) {
+            val res = getCatalog(source, ExtensionFilterMode.CUSTOM, query = q)
+            res.onFailure { lastError = it }
+            val cards = res.getOrNull().orEmpty()
+            for (card in cards) {
+                val score = TitleFuzzyMatcher.bestScore(titleVariants, listOf(card.title))
+                if (score > bestScore) {
+                    bestScore = score
+                    bestCard = card
+                }
+            }
+            if (bestScore >= 0.88f) break
+        }
+        val winner = bestCard?.takeIf { bestScore >= 0.40f } ?: return if (lastError != null && bestCard == null) {
+            Result.failure(lastError!!)
+        } else {
+            Result.success(bestCard?.url)
+        }
+        rememberShowUrl(source.id, anilistMediaId, winner.url)
+        return Result.success(winner.url)
+    }
 
     fun rescanInstalledPackages() {
         val installedMihon = mihonEngine.getInstalledExtensions()

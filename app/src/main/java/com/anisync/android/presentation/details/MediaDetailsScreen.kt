@@ -674,14 +674,19 @@ fun MediaDetailsScreen(
                                         LaunchedEffect(details.id, activeSource?.id, isAnime) {
                                             val source = activeSource ?: return@LaunchedEffect
                                             mediaLoadError = null
-                                            val savedUrl = extViewModel.repository.getSavedShowUrl(source.id, details.id)
-                                            val targetUrl = savedUrl ?: extViewModel.repository.getCatalog(
-                                                extension = source,
-                                                filter = com.anisync.android.extension.ExtensionFilterMode.CUSTOM,
-                                                query = mediaTitle
+                                            val allTitleVariants = (listOfNotNull(
+                                                details.titleEnglish,
+                                                details.titleRomaji,
+                                                details.titleUserPreferred,
+                                                details.titleNative
+                                            ) + details.synonyms).filter { it.isNotBlank() }.distinct()
+                                            val targetUrl = extViewModel.repository.findBestCatalogMatchUrl(
+                                                source = source,
+                                                anilistMediaId = details.id,
+                                                titleVariants = allTitleVariants
                                             ).onFailure { err ->
                                                 mediaLoadError = "${source.name}: ${err.message}"
-                                            }.getOrNull()?.firstOrNull()?.url
+                                            }.getOrNull()
 
                                             if (targetUrl.isNullOrBlank()) {
                                                 if (mediaLoadError == null) {

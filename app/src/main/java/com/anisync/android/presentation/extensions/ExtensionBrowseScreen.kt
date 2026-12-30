@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -29,9 +31,13 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -80,6 +86,7 @@ fun ExtensionBrowseScreen(
     isAnime: Boolean,
     onBackClick: () -> Unit,
     onMediaClick: (anilistMediaId: Int) -> Unit,
+    onOpenFallbackDetails: (extensionId: String, extensionName: String, isAnime: Boolean, itemUrl: String, title: String, coverUrl: String) -> Unit = { _, _, _, _, _, _ -> },
     modifier: Modifier = Modifier,
     viewModel: ExtensionSettingsViewModel = hiltViewModel()
 ) {
@@ -107,6 +114,9 @@ fun ExtensionBrowseScreen(
     var selectedSectionIndex by remember(extension.id) { mutableStateOf<Int?>(null) }
 
     var isLoading by remember { mutableStateOf(false) }
+    var isResolvingCard by remember { mutableStateOf(false) }
+    var pendingCard by remember { mutableStateOf<ExtensionCatalogCard?>(null) }
+    var candidateMatches by remember { mutableStateOf<List<com.anisync.android.extension.ExtensionTitleCandidate>>(emptyList()) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var cards by remember { mutableStateOf<List<ExtensionCatalogCard>>(emptyList()) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -163,6 +173,122 @@ fun ExtensionBrowseScreen(
                 mihonFilters = viewModel.repository.getMihonFilterList(extension)
             }
         )
+    }
+
+    if (pendingCard != null && candidateMatches.isNotEmpty()) {
+        val card = pendingCard!!
+        ModalBottomSheet(onDismissRequest = {
+            pendingCard = null
+            candidateMatches = emptyList()
+        }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Select AniList Match",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Partial matches for \"${card.title}\"",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                candidateMatches.take(5).forEach { candidate ->
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                val targetCard = card
+                                pendingCard = null
+                                candidateMatches = emptyList()
+                                viewModel.repository.rememberShowUrl(extension.id, candidate.mediaId, targetCard.url)
+                                viewModel.repository.cacheAniListMatch(
+                                    targetCard.title,
+                                    isAnime,
+                                    com.anisync.android.extension.ExtensionMatchResolution.ExactOrHigh(candidate.mediaId)
+                                )
+                                onMediaClick(candidate.mediaId)
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(44.dp)
+                                    .height(62.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                            ) {
+                                if (!candidate.coverUrl.isNullOrBlank()) {
+                                    AsyncImage(
+                                        model = candidate.coverUrl,
+                                        contentDescription = candidate.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = candidate.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (!candidate.secondaryTitle.isNullOrBlank()) {
+                                    Text(
+                                        text = candidate.secondaryTitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Text(
+                                    text = "${(candidate.matchScore * 100).toInt()}% match" +
+                                        (candidate.format?.let { " · $it" } ?: ""),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider()
+                OutlinedButton(
+                    onClick = {
+                        val targetCard = card
+                        pendingCard = null
+                        candidateMatches = emptyList()
+                        onOpenFallbackDetails(
+                            extension.id,
+                            extension.name,
+                            isAnime,
+                            targetCard.url,
+                            targetCard.title,
+                            targetCard.coverUrl.orEmpty()
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Open directly from ${extension.name}")
+                }
+            }
+        }
     }
 
     Scaffold(
@@ -277,6 +403,14 @@ fun ExtensionBrowseScreen(
                     .padding(horizontal = 16.dp, vertical = 4.dp)
             )
 
+            if (isResolvingCard) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 2.dp)
+                )
+            }
+
             when {
                 isLoading -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -333,19 +467,36 @@ fun ExtensionBrowseScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(16.dp))
-                                    .clickable {
+                                    .clickable(enabled = !isResolvingCard) {
                                         val directId = card.anilistMediaId
                                         if (directId != null) {
                                             viewModel.repository.rememberShowUrl(extension.id, directId, card.url)
                                             onMediaClick(directId)
                                         } else {
                                             scope.launch {
-                                                val matchedId = viewModel.resolveAniListMediaId(card.title, isAnime)
-                                                if (matchedId != null) {
-                                                    viewModel.repository.rememberShowUrl(extension.id, matchedId, card.url)
-                                                    onMediaClick(matchedId)
-                                                } else {
-                                                    snackbarHostState.showSnackbar("No AniList entry matched '${card.title}'")
+                                                isResolvingCard = true
+                                                when (val res = viewModel.resolveAniListMatch(card.title, isAnime)) {
+                                                    is com.anisync.android.extension.ExtensionMatchResolution.ExactOrHigh -> {
+                                                        viewModel.repository.rememberShowUrl(extension.id, res.mediaId, card.url)
+                                                        isResolvingCard = false
+                                                        onMediaClick(res.mediaId)
+                                                    }
+                                                    is com.anisync.android.extension.ExtensionMatchResolution.Ambiguous -> {
+                                                        isResolvingCard = false
+                                                        pendingCard = card
+                                                        candidateMatches = res.candidates
+                                                    }
+                                                    com.anisync.android.extension.ExtensionMatchResolution.NoMatch -> {
+                                                        isResolvingCard = false
+                                                        onOpenFallbackDetails(
+                                                            extension.id,
+                                                            extension.name,
+                                                            isAnime,
+                                                            card.url,
+                                                            card.title,
+                                                            card.coverUrl.orEmpty()
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }

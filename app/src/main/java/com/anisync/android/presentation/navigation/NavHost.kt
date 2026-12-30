@@ -1226,6 +1226,36 @@ fun AniSyncNavHost(
                     onBackClick = popBack,
                     onMediaClick = { mediaId ->
                         navController.navigate(MediaDetails(mediaId, "extension_browse"))
+                    },
+                    onOpenFallbackDetails = { extId, extName, isAnime, itemUrl, title, coverUrl ->
+                        navController.navigate(
+                            ExtensionFallbackDetails(extId, extName, isAnime, itemUrl, title, coverUrl)
+                        )
+                    }
+                )
+            }
+
+            // Direct extension fallback details when AniList has no entry (or user chooses direct)
+            page<ExtensionFallbackDetails>(transitions) { backStackEntry ->
+                val route: ExtensionFallbackDetails = backStackEntry.toRoute()
+                com.anisync.android.presentation.extensions.ExtensionFallbackDetailsScreen(
+                    extensionId = route.extensionId,
+                    extensionName = route.extensionName,
+                    isAnime = route.isAnime,
+                    itemUrl = route.itemUrl,
+                    initialTitle = route.title,
+                    initialCoverUrl = route.coverUrl,
+                    onBackClick = popBack,
+                    onOpenExtensionSettings = { navController.navigate(ExtensionSettings) },
+                    onPlayEpisode = { mediaId, title, ep, streamUrl, referer, origin, userAgent ->
+                        navController.navigate(
+                            VideoPlayer(mediaId, title, ep, streamUrl, referer, origin, userAgent)
+                        )
+                    },
+                    onReadChapter = { mediaId, title, chapter, sourceName, chapterUrl ->
+                        navController.navigate(
+                            MangaReader(mediaId, title, chapter, sourceName, chapterUrl)
+                        )
                     }
                 )
             }
@@ -1246,7 +1276,7 @@ fun AniSyncNavHost(
                     userAgent = route.userAgent,
                     onBackClick = popBack,
                     onProgressAutoSync = { mId, ep ->
-                        syncScope.launch { extVm.syncProgressLocal(mId, ep) }
+                        if (mId > 0) syncScope.launch { extVm.syncProgressLocal(mId, ep) }
                     }
                 )
             }
@@ -1265,7 +1295,7 @@ fun AniSyncNavHost(
                     chapterUrl = route.chapterUrl,
                     onBackClick = popBack,
                     onChapterAutoSync = { mId, ch ->
-                        syncScope.launch { extVm.syncProgressLocal(mId, ch) }
+                        if (mId > 0) syncScope.launch { extVm.syncProgressLocal(mId, ch) }
                     }
                 )
             }

@@ -329,33 +329,66 @@ class CloudStreamExtensionEngine(
         }
     }
 
+    suspend fun getDetailsAndEpisodes(
+        item: ExtensionItem,
+        showUrl: String,
+        fallbackTitle: String,
+        fallbackCover: String?
+    ): Result<ExtensionFallbackDetail> = withContext(Dispatchers.IO) {
+        runCatching {
+            val api = loadProviders(item).first()
+            val loadResp: LoadResponse = withTimeout(25_000L) { api.load(api.fixUrl(showUrl)) }
+                ?: error("${api.name}: load($showUrl) returned null")
+            val episodes = extractEpisodesFromLoadResponse(loadResp, api.name)
+            val statusLabel = when ((loadResp as? com.lagradost.cloudstream3.EpisodeResponse)?.showStatus) {
+                com.lagradost.cloudstream3.ShowStatus.Ongoing -> "Releasing"
+                com.lagradost.cloudstream3.ShowStatus.Completed -> "Completed"
+                null -> "Anime"
+            }
+            ExtensionFallbackDetail(
+                title = loadResp.name.takeIf { it.isNotBlank() } ?: fallbackTitle,
+                coverUrl = loadResp.posterUrl ?: fallbackCover,
+                description = loadResp.plot.orEmpty(),
+                genres = loadResp.tags?.filter { it.isNotBlank() }.orEmpty(),
+                status = statusLabel,
+                items = episodes
+            )
+        }
+    }
+
     suspend fun getEpisodes(item: ExtensionItem, showUrl: String): Result<List<ExtensionMediaItem>> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val api = loadProviders(item).first()
                 val loadResp: LoadResponse = withTimeout(25_000L) { api.load(api.fixUrl(showUrl)) }
                     ?: error("${api.name}: load($showUrl) returned null")
-                when (loadResp) {
-                    is MovieLoadResponse -> listOf(
-                        ExtensionMediaItem(1, loadResp.name, api.name, loadResp.dataUrl)
-                    )
-                    is LiveStreamLoadResponse -> listOf(
-                        ExtensionMediaItem(1, loadResp.name, api.name, loadResp.dataUrl)
-                    )
-                    is TvSeriesLoadResponse -> loadResp.episodes
-                        .filter { it.data.isNotBlank() }
-                        .mapIndexed { idx, ep -> ep.toMediaItem(idx + 1, api.name) }
-                    is AnimeLoadResponse -> loadResp.episodes.entries.flatMap { (dub, eps) ->
-                        eps.filter { it.data.isNotBlank() }.mapIndexed { idx, ep ->
-                            ep.toMediaItem(
-                                idx + 1,
-                                dub.takeUnless { it == DubStatus.None }?.name ?: api.name
-                            )
-                        }
-                    }
-                    else -> emptyList()
-                }
+                extractEpisodesFromLoadResponse(loadResp, api.name)
             }
+        }
+
+    private fun extractEpisodesFromLoadResponse(loadResp: LoadResponse, apiName: String): List<ExtensionMediaItem> =
+        when (loadResp) {
+            is MovieLoadResponse -> listOf(
+                ExtensionMediaItem(1, loadResp.name, apiName, loadResp.dataUrl)
+            )
+            is LiveStreamLoadResponse -> listOf(
+                ExtensionMediaItem(1, loadResp.name, apiName, loadResp.dataUrl)
+            )
+            is TvSeriesLoadResponse -> loadResp.episodes
+                .filter { it.data.isNotBlank() }
+                .sortedWith(compareBy({ it.season ?: 0 }, { it.episode ?: Int.MAX_VALUE }))
+                .mapIndexed { idx, ep -> ep.toMediaItem(idx + 1, apiName) }
+            is AnimeLoadResponse -> loadResp.episodes.entries.flatMap { (dub, eps) ->
+                eps.filter { it.data.isNotBlank() }
+                    .sortedWith(compareBy({ it.season ?: 0 }, { it.episode ?: Int.MAX_VALUE }))
+                    .mapIndexed { idx, ep ->
+                        ep.toMediaItem(
+                            idx + 1,
+                            dub.takeUnless { it == DubStatus.None }?.name ?: apiName
+                        )
+                    }
+            }
+            else -> emptyList()
         }
 
     suspend fun loadLinks(
