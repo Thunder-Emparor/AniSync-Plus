@@ -761,7 +761,6 @@ private fun MainBottomBar(
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1,
                             softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
                             overflow = TextOverflow.Ellipsis
                         )
                     },

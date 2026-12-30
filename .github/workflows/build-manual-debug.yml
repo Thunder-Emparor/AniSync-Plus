@@ -36,7 +36,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.27.4'
-          cache: true
+          cache: false
 
       - name: Cache libgopeed.aar
         id: cache-gopeed
