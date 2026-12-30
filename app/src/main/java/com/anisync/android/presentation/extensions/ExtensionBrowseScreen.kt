@@ -120,7 +120,7 @@ fun ExtensionBrowseScreen(
         isAnime: Boolean,
         itemUrl: String,
         title: String,
-        coverUrl: String?
+        coverUrl: String
     ) -> Unit = { _, _, _, _, _, _ -> },
     viewModel: ExtensionSettingsViewModel = hiltViewModel()
 ) {
@@ -172,7 +172,7 @@ fun ExtensionBrowseScreen(
     val handleCardTap: (ExtensionCatalogCard) -> Unit = { card ->
         val ext = extension
         if (ext == null) {
-            onOpenFallbackDetails(extensionId, extensionName, isAnime, card.url, card.title, card.coverUrl)
+            onOpenFallbackDetails(extensionId, extensionName, isAnime, card.url, card.title, card.coverUrl.orEmpty())
         } else {
             val directId = card.anilistMediaId
             if (directId != null && directId > 0) {
@@ -194,7 +194,7 @@ fun ExtensionBrowseScreen(
                         }
                         ExtensionMatchResolution.NoMatch -> {
                             resolvingCard = null
-                            onOpenFallbackDetails(ext.id, ext.name, isAnime, card.url, card.title, card.coverUrl)
+                            onOpenFallbackDetails(ext.id, ext.name, isAnime, card.url, card.title, card.coverUrl.orEmpty())
                         }
                     }
                 }
@@ -265,7 +265,7 @@ fun ExtensionBrowseScreen(
                 is Filter.TriState -> if (f.state != Filter.TriState.STATE_IGNORE) 1 else 0
                 is Filter.Select<*> -> if (f.state != 0) 1 else 0
                 is Filter.Text -> if (f.state.isNotBlank()) 1 else 0
-                is Filter.Group<*> -> f.state.sumOf { countNode(it) }
+                is Filter.Group<*> -> f.state.sumOf { child -> (child as? Filter<*>)?.let { countNode(it) } ?: 0 }
                 else -> 0
             }
             count += mihonFilters.sumOf { countNode(it) }
@@ -811,7 +811,7 @@ fun ExtensionBrowseScreen(
                             isAnime,
                             card.url,
                             card.title,
-                            card.coverUrl,
+                            card.coverUrl.orEmpty(),
                         )
                     }
                 ) {

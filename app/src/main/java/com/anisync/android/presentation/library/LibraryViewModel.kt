@@ -41,6 +41,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.launchIn
@@ -214,7 +215,6 @@ class LibraryViewModel @Inject constructor(
         observeLibraryData()
         appSettings.libraryMediaType
             .drop(1)
-            .distinctUntilChanged()
             .onEach { type ->
                 if (_uiState.value.mediaType != type) {
                     onAction(LibraryAction.OnMediaTypeChange(type))

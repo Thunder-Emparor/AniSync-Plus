@@ -90,6 +90,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LifecycleEventEffect
 import coil3.compose.AsyncImage
+import com.anisync.android.domain.getOrNull
 import com.anisync.android.extension.AppModeSync
 import com.anisync.android.extension.ExtensionEngine
 import com.anisync.android.extension.ExtensionIconRequest

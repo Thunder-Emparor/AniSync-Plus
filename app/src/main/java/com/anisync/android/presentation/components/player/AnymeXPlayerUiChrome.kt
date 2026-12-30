@@ -214,7 +214,7 @@ fun AnymeXExpressiveSlider(
         contentAlignment = Alignment.Center,
     ) {
         if (isDragging && totalDurationMs > 0L) {
-            val previewSec = ((displayFraction * totalDurationMs) / 1000L).coerceAtLeast(0L)
+            val previewSec = ((displayFraction * totalDurationMs.toFloat()).toLong() / 1000L).coerceAtLeast(0L)
             val m = previewSec / 60L
             val s = previewSec % 60L
             val h = m / 60L

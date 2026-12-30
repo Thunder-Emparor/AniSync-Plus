@@ -68,7 +68,11 @@ class MainScreenViewModel @Inject constructor(
     }
 
     fun showHaloComingSoon(featureLabel: String) {
-        toastManager.show("$featureLabel — Coming Soon", ToastType.INFO)
+        toastManager.showToast(
+            type = ToastType.INFO,
+            title = featureLabel,
+            message = "Coming Soon",
+        )
     }
 
     /** When a navigation item was last tapped, for telling a second tap from a first. */

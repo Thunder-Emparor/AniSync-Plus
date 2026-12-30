@@ -19,7 +19,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
@@ -65,7 +64,6 @@ class DiscoverViewModel @Inject constructor(
         observeTabReselect()
         appSettings.discoverMediaType
             .drop(1)
-            .distinctUntilChanged()
             .onEach { type -> onMediaTypeChange(type) }
             .launchIn(viewModelScope)
     }
