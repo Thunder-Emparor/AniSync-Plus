@@ -537,7 +537,7 @@ fun MediaDetailsScreen(
                                 }
                                 val mediaTitle = details.getTitle(titleLanguage)
                                 val totalUnits = if (isAnime) details.episodes else details.chapters
-                                val currentProgress = details.progress ?: 0
+                                val currentProgress = details.listProgress ?: 0
 
                                 when (detailsBottomTab) {
                                     com.anisync.android.presentation.details.components.DetailsBottomTab.INFO -> {
