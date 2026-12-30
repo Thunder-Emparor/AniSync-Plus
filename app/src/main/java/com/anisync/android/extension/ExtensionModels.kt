@@ -19,10 +19,16 @@ enum class ExtensionStatus {
     UPDATE_AVAILABLE
 }
 
+enum class ExtensionInstallMode(val label: String) {
+    NONE(""),
+    SANDBOXED("Sandboxed"),
+    SYSTEM("System")
+}
+
 enum class ExtensionFilterMode(val label: String) {
     POPULAR("Popular"),
     LATEST("Latest"),
-    CUSTOM("Search / Custom")
+    CUSTOM("Filters")
 }
 
 @Serializable
@@ -47,6 +53,7 @@ data class ExtensionItem(
     val latestVersion: String = version,
     val versionCode: Long = 0L,
     val status: ExtensionStatus = ExtensionStatus.AVAILABLE,
+    val installMode: ExtensionInstallMode = ExtensionInstallMode.NONE,
     val recommended: Boolean = false,
     val downloadUrl: String = "",
     val iconUrl: String? = null,

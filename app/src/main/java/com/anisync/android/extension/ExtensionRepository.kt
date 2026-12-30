@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import dagger.hilt.android.qualifiers.ApplicationContext
+import eu.kanade.tachiyomi.source.model.FilterList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,6 +17,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -23,8 +25,10 @@ import javax.inject.Singleton
 /**
  * Production extension repository & Yugen-style fast manga page cache.
  * - Zero hardcoded/dummy repositories or pre-installed placeholder extensions.
- * - Delegates Mihon (Manga) repos, APK install/uninstall, and PathClassLoader calls to [MihonExtensionEngine].
- * - Delegates CloudStream (Anime) `repo.json -> plugins.json`, `.cs3` downloads, and DexClassLoader calls to [CloudStreamExtensionEngine].
+ * - Internal Sandbox Mode (default ON): saves Mihon `.apk` files privately inside app storage (`filesDir/extensions/mihon`)
+ *   without cluttering the phone app drawer, while still detecting system-installed `tachiyomi.extension` APKs.
+ * - Delegates CloudStream (Anime) `repo.json -> plugins.json`, `.cs3` downloads, `MainAPI` lifecycle, and
+ *   `loadLinks` to [CloudStreamExtensionEngine].
  */
 @Singleton
 class ExtensionRepository @Inject constructor(
@@ -48,6 +52,9 @@ class ExtensionRepository @Inject constructor(
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
     }
 
+    /** Maps `extensionId|anilistMediaId -> exact extension show/manga URL` when tapped from Extension Browse. */
+    private val resolvedShowUrls = ConcurrentHashMap<String, String>()
+
     private val _repos = MutableStateFlow(loadRepos())
     val repos: StateFlow<List<ExtensionRepo>> = _repos.asStateFlow()
 
@@ -57,17 +64,29 @@ class ExtensionRepository @Inject constructor(
     private val _autoSelectSource = MutableStateFlow(prefs.getBoolean(KEY_AUTO_SELECT, true))
     val autoSelectSource: StateFlow<Boolean> = _autoSelectSource.asStateFlow()
 
+    private val _sandboxMode = MutableStateFlow(prefs.getBoolean(KEY_SANDBOX_MODE, true))
+    val sandboxMode: StateFlow<Boolean> = _sandboxMode.asStateFlow()
+
     fun setAutoSelectSource(enabled: Boolean) {
         _autoSelectSource.value = enabled
         prefs.edit().putBoolean(KEY_AUTO_SELECT, enabled).apply()
     }
 
-    /**
-     * Re-scans PackageManager for newly installed or uninstalled Mihon `tachiyomi.extension` APKs.
-     */
+    fun setSandboxMode(enabled: Boolean) {
+        _sandboxMode.value = enabled
+        prefs.edit().putBoolean(KEY_SANDBOX_MODE, enabled).apply()
+    }
+
+    fun rememberShowUrl(extensionId: String, anilistMediaId: Int, url: String) {
+        resolvedShowUrls["$extensionId|$anilistMediaId"] = url
+    }
+
+    fun getSavedShowUrl(extensionId: String, anilistMediaId: Int): String? =
+        resolvedShowUrls["$extensionId|$anilistMediaId"]
+
     fun rescanInstalledPackages() {
-        val systemMihon = mihonEngine.getInstalledExtensions()
-        mihonEngine.evictUninstalled(systemMihon.map { it.pkgName }.toSet())
+        val installedMihon = mihonEngine.getInstalledExtensions()
+        mihonEngine.evictUninstalled(installedMihon.map { it.pkgName }.toSet())
         val merged = mergeWithSystemInstalled(_extensions.value)
         _extensions.value = merged
         saveExtensions(merged)
@@ -78,10 +97,6 @@ class ExtensionRepository @Inject constructor(
             .filter { it.type == type && it.status != ExtensionStatus.AVAILABLE }
             .sortedWith(compareByDescending<ExtensionItem> { it.recommended }.thenBy { it.name })
 
-    /**
-     * Adds a repository URL, fetches its live manifest (`repo.json -> plugins.json` or `index.min.json`),
-     * and merges discovered extensions into the local catalog.
-     */
     suspend fun addAndSyncRepository(url: String, type: ExtensionType): Result<Int> {
         val cleanUrl = url.trim()
         val engine = if (type == ExtensionType.ANIME) ExtensionEngine.CLOUDSTREAM else ExtensionEngine.MIHON
@@ -119,16 +134,21 @@ class ExtensionRepository @Inject constructor(
         saveExtensions(pruned)
     }
 
-    /**
-     * Real install/update:
-     * - Mihon: downloads the real `.apk` and launches Android's Package Installer via FileProvider.
-     * - CloudStream: downloads the real `.cs3` plugin file into internal app storage.
-     */
     suspend fun installOrUpdate(item: ExtensionItem): Result<String> {
         return when (item.engine) {
             ExtensionEngine.MIHON -> {
-                mihonEngine.downloadAndPromptInstall(item).map {
-                    "Downloaded ${item.name}. Complete installation in Android prompt."
+                val useSandbox = _sandboxMode.value
+                mihonEngine.installExtension(item, sandboxMode = useSandbox).map { installedItem ->
+                    if (useSandbox) {
+                        val updated = _extensions.value.map { ext ->
+                            if (ext.id == item.id) installedItem else ext
+                        }
+                        _extensions.value = updated
+                        saveExtensions(updated)
+                        "Sandboxed ${installedItem.name} (${installedItem.version})"
+                    } else {
+                        "Downloaded ${item.name}. Complete installation in Android prompt."
+                    }
                 }
             }
             ExtensionEngine.CLOUDSTREAM -> {
@@ -138,6 +158,7 @@ class ExtensionRepository @Inject constructor(
                             ext.copy(
                                 version = ext.latestVersion,
                                 status = ExtensionStatus.INSTALLED,
+                                installMode = ExtensionInstallMode.SANDBOXED,
                                 localPath = file.absolutePath
                             )
                         } else ext
@@ -150,18 +171,34 @@ class ExtensionRepository @Inject constructor(
         }
     }
 
-    /**
-     * Real uninstall:
-     * - Mihon: triggers Android `ACTION_DELETE` uninstall prompt.
-     * - CloudStream: deletes local `.cs3` file and marks AVAILABLE.
-     */
     fun uninstall(item: ExtensionItem) {
         when (item.engine) {
-            ExtensionEngine.MIHON -> mihonEngine.promptUninstall(item.pkgName)
+            ExtensionEngine.MIHON -> {
+                val removed = mihonEngine.uninstallExtension(item)
+                if (removed && item.installMode == ExtensionInstallMode.SANDBOXED) {
+                    val updated = _extensions.value.map { ext ->
+                        if (ext.id == item.id) {
+                            ext.copy(
+                                status = ExtensionStatus.AVAILABLE,
+                                installMode = ExtensionInstallMode.NONE,
+                                localPath = ""
+                            )
+                        } else ext
+                    }
+                    _extensions.value = updated
+                    saveExtensions(updated)
+                }
+            }
             ExtensionEngine.CLOUDSTREAM -> {
                 cloudStreamEngine.deletePlugin(item)
                 val updated = _extensions.value.map { ext ->
-                    if (ext.id == item.id) ext.copy(status = ExtensionStatus.AVAILABLE, localPath = "") else ext
+                    if (ext.id == item.id) {
+                        ext.copy(
+                            status = ExtensionStatus.AVAILABLE,
+                            installMode = ExtensionInstallMode.NONE,
+                            localPath = ""
+                        )
+                    } else ext
                 }
                 _extensions.value = updated
                 saveExtensions(updated)
@@ -169,15 +206,23 @@ class ExtensionRepository @Inject constructor(
         }
     }
 
+    fun getMihonFilterList(extension: ExtensionItem): FilterList =
+        if (extension.engine == ExtensionEngine.MIHON) mihonEngine.getFilterList(extension) else FilterList()
+
+    fun getCloudStreamSections(extension: ExtensionItem): List<String> =
+        if (extension.engine == ExtensionEngine.CLOUDSTREAM) cloudStreamEngine.getSectionNames(extension) else emptyList()
+
     suspend fun getCatalog(
         extension: ExtensionItem,
         filter: ExtensionFilterMode,
         query: String = "",
+        mihonFilters: FilterList? = null,
+        cloudStreamSectionIndex: Int? = null,
         page: Int = 1
     ): Result<List<ExtensionCatalogCard>> {
         return when (extension.engine) {
-            ExtensionEngine.MIHON -> mihonEngine.getCatalog(extension, filter, query, page)
-            ExtensionEngine.CLOUDSTREAM -> cloudStreamEngine.getCatalog(extension, filter, query)
+            ExtensionEngine.MIHON -> mihonEngine.getCatalog(extension, filter, query, mihonFilters, page)
+            ExtensionEngine.CLOUDSTREAM -> cloudStreamEngine.getCatalog(extension, filter, query, cloudStreamSectionIndex, page)
         }
     }
 
@@ -185,6 +230,11 @@ class ExtensionRepository @Inject constructor(
         extension: ExtensionItem,
         mangaUrl: String
     ): Result<List<ExtensionMediaItem>> = mihonEngine.getChapterList(extension, mangaUrl)
+
+    suspend fun getEpisodesForShow(
+        extension: ExtensionItem,
+        showUrl: String
+    ): Result<List<ExtensionMediaItem>> = cloudStreamEngine.getEpisodes(extension, showUrl)
 
     suspend fun getPagesForChapter(
         extension: ExtensionItem,
@@ -196,9 +246,6 @@ class ExtensionRepository @Inject constructor(
         episodeUrl: String
     ): Result<List<ExtensionStreamLink>> = cloudStreamEngine.loadLinks(extension, episodeUrl)
 
-    /**
-     * Yugen-style page fetch with LruCache memory + disk caching and custom HTTP headers.
-     */
     suspend fun loadPageBitmap(
         url: String,
         referer: String = "",
@@ -240,11 +287,11 @@ class ExtensionRepository @Inject constructor(
         val byId = _extensions.value.associateBy { it.id }.toMutableMap()
         discovered.forEach { item ->
             val current = byId[item.id]
-            val systemInstalled = if (item.engine == ExtensionEngine.MIHON) installedPkgs[item.pkgName] else null
+            val systemOrSandbox = if (item.engine == ExtensionEngine.MIHON) installedPkgs[item.pkgName] else null
             when {
-                systemInstalled != null -> {
-                    val hasUpdate = item.versionCode > systemInstalled.versionCode
-                    byId[item.id] = systemInstalled.copy(
+                systemOrSandbox != null -> {
+                    val hasUpdate = item.versionCode > systemOrSandbox.versionCode
+                    byId[item.id] = systemOrSandbox.copy(
                         latestVersion = item.latestVersion,
                         downloadUrl = item.downloadUrl,
                         iconUrl = item.iconUrl,
@@ -274,7 +321,6 @@ class ExtensionRepository @Inject constructor(
 
     private fun mergeWithSystemInstalled(saved: List<ExtensionItem>): List<ExtensionItem> {
         val byId = saved.associateBy { it.id }.toMutableMap()
-        // Reset any stale Mihon INSTALLED entry if package was uninstalled on device
         val systemMihon = mihonEngine.getInstalledExtensions().associateBy { it.id }
         byId.keys.toList().forEach { id ->
             val existing = byId[id] ?: return@forEach
@@ -282,7 +328,10 @@ class ExtensionRepository @Inject constructor(
                 existing.status != ExtensionStatus.AVAILABLE &&
                 !systemMihon.containsKey(id)
             ) {
-                byId[id] = existing.copy(status = ExtensionStatus.AVAILABLE)
+                byId[id] = existing.copy(
+                    status = ExtensionStatus.AVAILABLE,
+                    installMode = ExtensionInstallMode.NONE
+                )
             }
         }
         systemMihon.forEach { (id, pkgItem) ->
@@ -293,6 +342,8 @@ class ExtensionRepository @Inject constructor(
                 existing.copy(
                     version = pkgItem.version,
                     versionCode = pkgItem.versionCode,
+                    installMode = pkgItem.installMode,
+                    localPath = pkgItem.localPath,
                     sourceClass = pkgItem.sourceClass,
                     status = if (existing.versionCode > pkgItem.versionCode && existing.downloadUrl.isNotBlank()) {
                         ExtensionStatus.UPDATE_AVAILABLE
@@ -333,5 +384,6 @@ class ExtensionRepository @Inject constructor(
         const val KEY_REPOS = "repos_json"
         const val KEY_EXTS = "exts_json"
         const val KEY_AUTO_SELECT = "auto_select_source"
+        const val KEY_SANDBOX_MODE = "mihon_sandbox_mode"
     }
 }

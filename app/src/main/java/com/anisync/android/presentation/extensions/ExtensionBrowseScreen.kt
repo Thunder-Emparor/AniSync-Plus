@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -33,6 +34,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -60,12 +63,14 @@ import com.anisync.android.extension.ExtensionEngine
 import com.anisync.android.extension.ExtensionFilterMode
 import com.anisync.android.extension.ExtensionItem
 import com.anisync.android.extension.ExtensionType
+import eu.kanade.tachiyomi.source.model.FilterList
 import kotlinx.coroutines.launch
 
 /**
  * Full-page extension browse view wired to real Mihon / CloudStream engines.
- * Displays live covers (via Coil AsyncImage), loading state, real error feedback,
- * three-dot (⋮) column layout menu, and Popular / Latest / Search filters.
+ * - Supports dynamic Filter Bottom Sheet (Mihon FilterList & CloudStream MainPageData sections).
+ * - Resolves tapped extension cards directly to AniList IDs for the AnymeX-style Details screen.
+ * - Logs and displays visible debug/error states (never fails silently).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -94,32 +99,75 @@ fun ExtensionBrowseScreen(
     var searchQuery by remember { mutableStateOf("") }
     var gridColumns by remember { mutableIntStateOf(2) }
     var showLayoutMenu by remember { mutableStateOf(false) }
+    var showFilterSheet by remember { mutableStateOf(false) }
+
+    var mihonFilters by remember(extension.id) { mutableStateOf(FilterList()) }
+    var activeMihonFilters by remember(extension.id) { mutableStateOf<FilterList?>(null) }
+    var cloudStreamSections by remember(extension.id) { mutableStateOf<List<String>>(emptyList()) }
+    var selectedSectionIndex by remember(extension.id) { mutableStateOf<Int?>(null) }
 
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var cards by remember { mutableStateOf<List<ExtensionCatalogCard>>(emptyList()) }
+    val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
     fun loadCatalog() {
         scope.launch {
             isLoading = true
             errorMessage = null
-            viewModel.repository.getCatalog(extension, filterMode, searchQuery)
-                .onSuccess { list -> cards = list }
-                .onFailure { err ->
-                    cards = emptyList()
-                    errorMessage = err.message ?: "Failed to load catalog from ${extension.name}"
-                }
+            if (extension.engine == ExtensionEngine.MIHON && mihonFilters.isEmpty()) {
+                mihonFilters = viewModel.repository.getMihonFilterList(extension)
+            } else if (extension.engine == ExtensionEngine.CLOUDSTREAM && cloudStreamSections.isEmpty()) {
+                cloudStreamSections = viewModel.repository.getCloudStreamSections(extension)
+            }
+            viewModel.repository.getCatalog(
+                extension = extension,
+                filter = filterMode,
+                query = searchQuery,
+                mihonFilters = activeMihonFilters,
+                cloudStreamSectionIndex = selectedSectionIndex
+            ).onSuccess { list ->
+                cards = list
+            }.onFailure { err ->
+                cards = emptyList()
+                errorMessage = "${err.javaClass.simpleName}: ${err.message ?: "Failed to load ${extension.name}"}"
+            }
             isLoading = false
         }
     }
 
-    LaunchedEffect(extension.id, filterMode) {
+    LaunchedEffect(extension.id, filterMode, selectedSectionIndex) {
         loadCatalog()
+    }
+
+    if (showFilterSheet) {
+        ExtensionFilterSheet(
+            isCloudStream = extension.engine == ExtensionEngine.CLOUDSTREAM,
+            cloudStreamSections = cloudStreamSections,
+            selectedCloudStreamSection = selectedSectionIndex,
+            mihonFilterList = mihonFilters,
+            onDismiss = { showFilterSheet = false },
+            onApplyCloudStreamSection = { idx ->
+                selectedSectionIndex = idx
+                loadCatalog()
+            },
+            onApplyMihonFilters = { filters ->
+                activeMihonFilters = filters
+                filterMode = ExtensionFilterMode.CUSTOM
+                loadCatalog()
+            },
+            onResetFilters = {
+                activeMihonFilters = null
+                selectedSectionIndex = null
+                mihonFilters = viewModel.repository.getMihonFilterList(extension)
+            }
+        )
     }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = {
@@ -144,6 +192,9 @@ fun ExtensionBrowseScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = { showFilterSheet = true }) {
+                        Icon(Icons.Default.FilterList, contentDescription = "Extension Filters")
+                    }
                     IconButton(onClick = { loadCatalog() }) {
                         Icon(Icons.Default.Refresh, contentDescription = "Refresh")
                     }
@@ -184,33 +235,47 @@ fun ExtensionBrowseScreen(
                     .padding(horizontal = 16.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                ExtensionFilterMode.entries.forEach { mode ->
-                    FilterChip(
-                        selected = filterMode == mode,
-                        onClick = { filterMode = mode },
-                        label = { Text(mode.label) }
-                    )
-                }
+                FilterChip(
+                    selected = filterMode == ExtensionFilterMode.POPULAR,
+                    onClick = {
+                        activeMihonFilters = null
+                        filterMode = ExtensionFilterMode.POPULAR
+                    },
+                    label = { Text("Popular") }
+                )
+                FilterChip(
+                    selected = filterMode == ExtensionFilterMode.LATEST,
+                    onClick = {
+                        activeMihonFilters = null
+                        filterMode = ExtensionFilterMode.LATEST
+                    },
+                    label = { Text("Latest") }
+                )
+                FilterChip(
+                    selected = filterMode == ExtensionFilterMode.CUSTOM || activeMihonFilters != null || selectedSectionIndex != null,
+                    onClick = { showFilterSheet = true },
+                    label = { Text("Filters") }
+                )
             }
 
-            if (filterMode == ExtensionFilterMode.CUSTOM) {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search ${extension.name}…") },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                    trailingIcon = {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Search ${extension.name}…") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (searchQuery.isNotBlank()) {
                         IconButton(onClick = { loadCatalog() }) {
                             Icon(Icons.Default.Search, contentDescription = "Run search")
                         }
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(24.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
-                )
-            }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+            )
 
             when {
                 isLoading -> {
@@ -231,7 +296,7 @@ fun ExtensionBrowseScreen(
                         ) {
                             Text(
                                 text = errorMessage.orEmpty(),
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.error,
                                 textAlign = TextAlign.Center
                             )
@@ -269,7 +334,21 @@ fun ExtensionBrowseScreen(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(16.dp))
                                     .clickable {
-                                        card.anilistMediaId?.let(onMediaClick)
+                                        val directId = card.anilistMediaId
+                                        if (directId != null) {
+                                            viewModel.repository.rememberShowUrl(extension.id, directId, card.url)
+                                            onMediaClick(directId)
+                                        } else {
+                                            scope.launch {
+                                                val matchedId = viewModel.resolveAniListMediaId(card.title, isAnime)
+                                                if (matchedId != null) {
+                                                    viewModel.repository.rememberShowUrl(extension.id, matchedId, card.url)
+                                                    onMediaClick(matchedId)
+                                                } else {
+                                                    snackbarHostState.showSnackbar("No AniList entry matched '${card.title}'")
+                                                }
+                                            }
+                                        }
                                     }
                             ) {
                                 Column {
@@ -286,22 +365,6 @@ fun ExtensionBrowseScreen(
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier.fillMaxSize()
                                             )
-                                        }
-                                        if (card.badge.isNotBlank()) {
-                                            Surface(
-                                                shape = RoundedCornerShape(50),
-                                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-                                                modifier = Modifier
-                                                    .align(Alignment.TopStart)
-                                                    .padding(8.dp)
-                                            ) {
-                                                Text(
-                                                    text = card.badge,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.Bold,
-                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                                )
-                                            }
                                         }
                                     }
                                     Column(modifier = Modifier.padding(10.dp)) {

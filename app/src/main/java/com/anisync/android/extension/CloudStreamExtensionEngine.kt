@@ -1,41 +1,125 @@
 package com.anisync.android.extension
 
+import android.app.Activity
+import android.app.Application
 import android.content.Context
+import android.content.res.AssetManager
+import android.content.res.Resources
+import android.os.Bundle
+import com.lagradost.api.setContext
+import com.lagradost.cloudstream3.APIHolder
+import com.lagradost.cloudstream3.AnimeLoadResponse
+import com.lagradost.cloudstream3.CloudStreamApp
+import com.lagradost.cloudstream3.CommonActivity
+import com.lagradost.cloudstream3.DubStatus
+import com.lagradost.cloudstream3.Episode
+import com.lagradost.cloudstream3.LiveStreamLoadResponse
+import com.lagradost.cloudstream3.LoadResponse
+import com.lagradost.cloudstream3.MainAPI
+import com.lagradost.cloudstream3.MainPageRequest
+import com.lagradost.cloudstream3.MovieLoadResponse
+import com.lagradost.cloudstream3.SearchResponse
+import com.lagradost.cloudstream3.SubtitleFile
+import com.lagradost.cloudstream3.TvSeriesLoadResponse
+import com.lagradost.cloudstream3.USER_AGENT
+import com.lagradost.cloudstream3.app
+import com.lagradost.cloudstream3.fixUrl
+import com.lagradost.cloudstream3.plugins.BasePlugin
+import com.lagradost.cloudstream3.plugins.Plugin
+import com.lagradost.cloudstream3.ui.settings.Globals
+import com.lagradost.cloudstream3.utils.ExtractorLink
+import com.lagradost.cloudstream3.utils.extractorApis
 import dalvik.system.DexClassLoader
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.schabi.newpipe.extractor.NewPipe
+import org.schabi.newpipe.extractor.downloader.Downloader
+import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
 import java.io.File
+import java.lang.ref.WeakReference
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import java.util.zip.ZipFile
 
 /**
- * Real CloudStream 3 repository & `.cs3` plugin engine:
- * - Parses `repo.json` -> follows every `pluginLists` URL -> parses `SitePlugin` manifests.
- * - Downloads `.cs3` plugin archives to internal storage and supports clean uninstall/update.
- * - Reads `manifest.json` inside `.cs3` and loads `pluginClassName` via DexClassLoader.
- * - Exposes `getMainPage`, `search`, `load`, and `loadLinks` hooks (zero dummy/fake streams).
+ * Full CloudStream 3 runtime & `.cs3` engine ported from Yugen:
+ * - Configures `CloudStreamApp`, `app.baseClient` (NiceHttp), `NewPipe`, and `CommonActivity`.
+ * - Parses `repo.json -> pluginLists -> plugins.json` and manages read-only `.cs3` files.
+ * - Executes `plugin.load(context)` -> `APIHolder.allProviders` (`MainAPI`) -> `api.init()`.
+ * - Runs `api.getMainPage(page, MainPageRequest)` (flattening `HomePageResponse.items`), falls back to
+ *   `api.search("a")` when `!api.hasMainPage`, runs `api.load(url)` for episodes, and runs `api.loadLinks(...)`.
  */
 class CloudStreamExtensionEngine(
     private val context: Context,
     private val httpClient: OkHttpClient,
     private val json: Json
 ) {
-    private val pluginDir = File(context.filesDir, "cs3_plugins").apply { mkdirs() }
+    private val pluginDir = File(context.filesDir, "extensions/cloudstream").apply { mkdirs() }
+    private val preparedDir = File(context.codeCacheDir, "cs3_prepared").apply { mkdirs() }
     private val dexCacheDir = File(context.codeCacheDir, "cs3_dex").apply { mkdirs() }
-    private val loadedPlugins = mutableMapOf<String, Any>()
 
-    /**
-     * Parses a real CloudStream `repo.json` manifest and fetches every linked `plugins.json`.
-     */
+    private class LoadedPlugin(
+        val file: File,
+        val signature: String,
+        val plugin: BasePlugin,
+        val preparedFile: File,
+        val providers: List<MainAPI>
+    )
+
+    private val loadedPlugins = ConcurrentHashMap<String, LoadedPlugin>()
+
+    @Volatile
+    private var runtimeConfigured = false
+
+    @Synchronized
+    private fun ensureRuntimeConfigured() {
+        if (runtimeConfigured) return
+        val appContext = context.applicationContext
+        (appContext as? Application)?.registerActivityLifecycleCallbacks(
+            object : Application.ActivityLifecycleCallbacks {
+                override fun onActivityResumed(activity: Activity) {
+                    CommonActivity.INSTANCE.setActivityInstance(activity)
+                }
+                override fun onActivityPaused(activity: Activity) {
+                    if (CommonActivity.INSTANCE.activity === activity) {
+                        CommonActivity.INSTANCE.setActivityInstance(null)
+                    }
+                }
+                override fun onActivityCreated(a: Activity, b: Bundle?) = Unit
+                override fun onActivityStarted(a: Activity) = Unit
+                override fun onActivityStopped(a: Activity) = Unit
+                override fun onActivitySaveInstanceState(a: Activity, b: Bundle) = Unit
+                override fun onActivityDestroyed(a: Activity) = Unit
+            }
+        )
+        setContext(WeakReference(appContext as Any))
+        CloudStreamApp.context = appContext
+        app.baseClient = httpClient
+        app.defaultHeaders = mapOf("User-Agent" to USER_AGENT)
+        Globals.layoutProvider = { Globals.PHONE }
+        runCatching { NewPipe.init(SimpleNewPipeDownloader(httpClient)) }
+        runtimeConfigured = true
+    }
+
     suspend fun fetchRepository(repoUrl: String): Result<Pair<ExtensionRepo, List<ExtensionItem>>> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val normalized = repoUrl.trim()
+                val normalized = normalizeRepoUrl(repoUrl)
                 val repoReq = Request.Builder()
                     .url(normalized)
                     .header("User-Agent", ExtensionMediaItem.DEFAULT_USER_AGENT)
@@ -45,7 +129,8 @@ class CloudStreamExtensionEngine(
                     resp.body.string()
                 }
                 val repoObj = json.parseToJsonElement(repoBody).jsonObject
-                val repoName = repoObj["name"]?.jsonPrimitive?.content ?: normalized.substringAfter("://").substringBefore("/")
+                val repoName = repoObj["name"]?.jsonPrimitive?.content
+                    ?: normalized.substringAfter("://").substringBefore("/")
                 val repoDesc = repoObj["description"]?.jsonPrimitive?.content.orEmpty()
                 val repoIcon = repoObj["iconUrl"]?.jsonPrimitive?.content
                 val pluginLists = repoObj["pluginLists"]?.jsonArray?.mapNotNull {
@@ -81,9 +166,9 @@ class CloudStreamExtensionEngine(
                         val version = obj["version"]?.jsonPrimitive?.content?.toLongOrNull() ?: 1L
                         val lang = obj["language"]?.jsonPrimitive?.content?.uppercase() ?: "EN"
                         val dlUrl = obj["url"]?.jsonPrimitive?.content.orEmpty()
-                        val iconUrl = obj["iconUrl"]?.jsonPrimitive?.content
+                        val iconUrl = obj["iconUrl"]?.jsonPrimitive?.content?.replace("%size%", "128")
                         val statusCode = obj["status"]?.jsonPrimitive?.content?.toIntOrNull() ?: 1
-                        if (statusCode == 0) return@forEach // 0 = down in CloudStream spec
+                        if (statusCode == 0) return@forEach
                         val localFile = File(pluginDir, "${safeFileName(internal)}.cs3")
                         discovered += ExtensionItem(
                             id = "cs_$internal",
@@ -96,6 +181,7 @@ class CloudStreamExtensionEngine(
                             latestVersion = "v$version",
                             versionCode = version,
                             status = if (localFile.exists()) ExtensionStatus.INSTALLED else ExtensionStatus.AVAILABLE,
+                            installMode = if (localFile.exists()) ExtensionInstallMode.SANDBOXED else ExtensionInstallMode.NONE,
                             downloadUrl = dlUrl,
                             iconUrl = iconUrl,
                             repoUrl = normalized,
@@ -107,9 +193,6 @@ class CloudStreamExtensionEngine(
             }
         }
 
-    /**
-     * Downloads a real `.cs3` plugin file into internal app storage.
-     */
     suspend fun downloadPlugin(item: ExtensionItem): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             check(item.downloadUrl.isNotBlank()) { "No .cs3 download URL for ${item.name}" }
@@ -120,138 +203,277 @@ class CloudStreamExtensionEngine(
                 .build()
             httpClient.newCall(req).execute().use { resp ->
                 check(resp.isSuccessful) { "HTTP ${resp.code} downloading ${item.name}" }
-                outFile.outputStream().use { out ->
-                    resp.body.byteStream().copyTo(out)
-                }
+                if (outFile.exists()) outFile.setWritable(true)
+                outFile.outputStream().use { out -> resp.body.byteStream().copyTo(out) }
             }
-            // Android 14+ requires dynamically loaded dex files to be read-only
             outFile.setReadOnly()
-            loadedPlugins.remove(item.id)
+            loadedPlugins.remove(item.id)?.let { unloadPlugin(it) }
             outFile
         }
     }
 
     fun deletePlugin(item: ExtensionItem) {
-        val file = if (item.localPath.isNotBlank()) {
-            File(item.localPath)
-        } else {
-            File(pluginDir, "${safeFileName(item.pkgName.ifBlank { item.id })}.cs3")
+        loadedPlugins.remove(item.id)?.let { unloadPlugin(it) }
+        val file = resolvePluginFile(item)
+        if (file.exists()) {
+            file.setWritable(true)
+            file.delete()
         }
-        if (file.exists()) file.delete()
-        loadedPlugins.remove(item.id)
     }
 
-    /**
-     * Loads a downloaded `.cs3` archive using DexClassLoader and reads `manifest.json`
-     * to discover the plugin's entry class.
-     */
-    fun loadPluginInstance(item: ExtensionItem): Result<Any> = runCatching {
-        loadedPlugins[item.id]?.let { return@runCatching it }
-        val file = if (item.localPath.isNotBlank()) {
-            File(item.localPath)
-        } else {
-            File(pluginDir, "${safeFileName(item.pkgName.ifBlank { item.id })}.cs3")
+    private fun unloadPlugin(loaded: LoadedPlugin) {
+        runCatching { loaded.plugin.beforeUnload() }
+        val fn = loaded.plugin.filename ?: return
+        synchronized(APIHolder.allProviders) {
+            APIHolder.allProviders.filter { it.sourcePlugin == fn }.forEach(APIHolder::removePluginMapping)
+            APIHolder.allProviders.removeIf { it.sourcePlugin == fn }
         }
+        synchronized(extractorApis) {
+            extractorApis.removeIf { it.sourcePlugin == fn }
+        }
+        loaded.preparedFile.setWritable(true)
+        loaded.preparedFile.delete()
+    }
+
+    private fun loadProviders(item: ExtensionItem): List<MainAPI> {
+        ensureRuntimeConfigured()
+        val file = resolvePluginFile(item)
         check(file.exists()) { "Plugin file missing for ${item.name}. Please reinstall." }
-        val pluginClassName = ZipFile(file).use { zip ->
-            val entry = zip.getEntry("manifest.json")
-                ?: error("${item.name}.cs3 is missing manifest.json")
+        val signature = "${file.length()}:${file.lastModified()}"
+        loadedPlugins[item.id]?.takeIf { it.signature == signature }?.let { return it.providers }
+        loadedPlugins.remove(item.id)?.let { unloadPlugin(it) }
+
+        val (className, requiresResources) = ZipFile(file).use { zip ->
+            val entry = zip.getEntry("manifest.json") ?: error("${item.name}.cs3 missing manifest.json")
             val manifestRaw = zip.getInputStream(entry).bufferedReader().use { it.readText() }
             val manifestObj = json.parseToJsonElement(manifestRaw).jsonObject
-            manifestObj["pluginClassName"]?.jsonPrimitive?.content
+            val clsName = manifestObj["pluginClassName"]?.jsonPrimitive?.content
                 ?: error("manifest.json missing pluginClassName")
+            val reqRes = manifestObj["requiresResources"]?.jsonPrimitive?.content == "true"
+            clsName to reqRes
         }
-        file.setReadOnly()
-        val loader = DexClassLoader(
-            file.absolutePath,
-            dexCacheDir.absolutePath,
-            null,
-            context.classLoader
-        )
-        val cls = Class.forName(pluginClassName, false, loader)
-        val instance = cls.getDeclaredConstructor().newInstance()
-        loadedPlugins[item.id] = instance
-        instance
+
+        val prepared = File(preparedDir, "${safeFileName(item.id)}-${"%08x".format(signature.hashCode())}.cs3")
+        if (prepared.exists()) prepared.setWritable(true)
+        file.copyTo(prepared, overwrite = true)
+        prepared.setReadOnly()
+
+        val loader = DexClassLoader(prepared.absolutePath, dexCacheDir.absolutePath, null, context.classLoader)
+        val plugin = loader.loadClass(className).getDeclaredConstructor().newInstance() as BasePlugin
+        plugin.filename = prepared.absolutePath
+
+        if (requiresResources && plugin is Plugin) {
+            @Suppress("DEPRECATION")
+            val assets = AssetManager::class.java.getDeclaredConstructor().newInstance()
+            AssetManager::class.java.getMethod("addAssetPath", String::class.java)
+                .invoke(assets, prepared.absolutePath)
+            @Suppress("DEPRECATION")
+            plugin.resources = Resources(assets, context.resources.displayMetrics, context.resources.configuration)
+        }
+
+        val hostCtx: Context = CommonActivity.INSTANCE.activity ?: context
+        if (plugin is Plugin) plugin.load(hostCtx) else plugin.load()
+
+        val providers = synchronized(APIHolder.allProviders) {
+            APIHolder.allProviders.filter { it.sourcePlugin == prepared.absolutePath }
+        }.also { list -> list.forEach(MainAPI::init) }
+
+        check(providers.isNotEmpty()) { "${item.name} registered 0 MainAPI providers" }
+        loadedPlugins[item.id] = LoadedPlugin(file, signature, plugin, prepared, providers)
+        return providers
     }
+
+    fun getSectionNames(item: ExtensionItem): List<String> = runCatching {
+        loadProviders(item).first().mainPage.map { it.name }.filter { it.isNotBlank() }
+    }.getOrDefault(emptyList())
 
     suspend fun getCatalog(
         item: ExtensionItem,
-        filter: ExtensionFilterMode,
-        query: String
+        filterMode: ExtensionFilterMode,
+        query: String,
+        sectionIndex: Int? = null,
+        page: Int = 1
     ): Result<List<ExtensionCatalogCard>> = withContext(Dispatchers.IO) {
         runCatching {
-            val plugin = loadPluginInstance(item).getOrThrow()
-            val methodName = if (query.isNotBlank()) "search" else "getMainPage"
-            val method = plugin.javaClass.methods.firstOrNull { it.name == methodName }
-                ?: error(
-                    "Plugin ${item.name} loaded via DexClassLoader, but requires CloudStream3 runtime host " +
-                        "classes (com.lagradost.cloudstream3.*) to execute $methodName."
-                )
-            val result = if (methodName == "search") {
-                method.invoke(plugin, query)
-            } else {
-                method.invoke(plugin, 1, null)
+            val api = loadProviders(item).first()
+            if (query.isNotBlank()) {
+                val res = withTimeout(25_000L) { api.search(query, page) }
+                    ?: error("${api.name}: search returned null")
+                return@runCatching res.items.mapToCards(api.name, item.id)
             }
-            val list = result as? List<*> ?: emptyList<Any>()
-            list.mapIndexedNotNull { idx, entry ->
-                entry ?: return@mapIndexedNotNull null
-                val title = runCatching { entry.javaClass.getMethod("getName").invoke(entry) as? String }.getOrNull()
-                    ?: return@mapIndexedNotNull null
-                val url = runCatching { entry.javaClass.getMethod("getUrl").invoke(entry) as? String }.getOrNull()
-                    ?: return@mapIndexedNotNull null
-                val poster = runCatching { entry.javaClass.getMethod("getPosterUrl").invoke(entry) as? String }.getOrNull()
-                ExtensionCatalogCard(
-                    id = "${item.id}_${idx}_${url.hashCode()}",
-                    url = url,
-                    title = title,
-                    subtitle = item.name,
-                    coverUrl = poster
-                )
+
+            // If plugin declares hasMainPage == false or empty mainPage, fallback to api.search("a") / ""
+            if (!api.hasMainPage || api.mainPage.isEmpty()) {
+                val res = withTimeout(25_000L) {
+                    api.search("a", page) ?: api.search("", page)
+                } ?: error("${api.name}: no mainPage and search returned null")
+                return@runCatching res.items.mapToCards(api.name, item.id)
             }
+
+            val targetSections = when {
+                sectionIndex != null && sectionIndex in api.mainPage.indices -> listOf(api.mainPage[sectionIndex])
+                filterMode == ExtensionFilterMode.LATEST && api.mainPage.size > 1 -> listOf(api.mainPage.last())
+                else -> api.mainPage
+            }
+
+            val loadedEntries: List<List<SearchResponse>> = coroutineScope {
+                targetSections.map { data ->
+                    async {
+                        val req = MainPageRequest(data.name, data.data, data.horizontalImages)
+                        val resp = withTimeout(25_000L) { api.getMainPage(page, req) }
+                        resp?.items?.flatMap { it.list }.orEmpty()
+                    }
+                }.awaitAll()
+            }
+            loadedEntries.flatten().distinctBy { it.url }.mapToCards(api.name, item.id)
         }
     }
+
+    suspend fun getEpisodes(item: ExtensionItem, showUrl: String): Result<List<ExtensionMediaItem>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val api = loadProviders(item).first()
+                val loadResp: LoadResponse = withTimeout(25_000L) { api.load(api.fixUrl(showUrl)) }
+                    ?: error("${api.name}: load($showUrl) returned null")
+                when (loadResp) {
+                    is MovieLoadResponse -> listOf(
+                        ExtensionMediaItem(1, loadResp.name, api.name, loadResp.dataUrl)
+                    )
+                    is LiveStreamLoadResponse -> listOf(
+                        ExtensionMediaItem(1, loadResp.name, api.name, loadResp.dataUrl)
+                    )
+                    is TvSeriesLoadResponse -> loadResp.episodes
+                        .filter { it.data.isNotBlank() }
+                        .mapIndexed { idx, ep -> ep.toMediaItem(idx + 1, api.name) }
+                    is AnimeLoadResponse -> loadResp.episodes.entries.flatMap { (dub, eps) ->
+                        eps.filter { it.data.isNotBlank() }.mapIndexed { idx, ep ->
+                            ep.toMediaItem(
+                                idx + 1,
+                                dub.takeUnless { it == DubStatus.None }?.name ?: api.name
+                            )
+                        }
+                    }
+                    else -> emptyList()
+                }
+            }
+        }
 
     suspend fun loadLinks(
         item: ExtensionItem,
         episodeDataUrl: String
     ): Result<List<ExtensionStreamLink>> = withContext(Dispatchers.IO) {
         runCatching {
-            // If the URL itself is already a direct stream URL (m3u8/mp4/mpd), return it directly
-            if (episodeDataUrl.endsWith(".m3u8", true) ||
-                episodeDataUrl.endsWith(".mp4", true) ||
-                episodeDataUrl.endsWith(".mpd", true)
-            ) {
-                return@runCatching listOf(
-                    ExtensionStreamLink(
-                        url = episodeDataUrl,
-                        name = item.name,
-                        quality = "Direct"
+            val api = loadProviders(item).first()
+            val links = LinkedHashMap<String, ExtensionStreamLink>()
+            val subtitles = mutableListOf<SubtitleFile>()
+            val ready = CompletableDeferred<Unit>()
+            val done = CompletableDeferred<Throwable?>()
+
+            val worker = CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    api.loadLinks(
+                        data = episodeDataUrl,
+                        isCasting = false,
+                        subtitleCallback = { sub ->
+                            if (sub.url.isNotBlank()) synchronized(subtitles) { subtitles += sub }
+                        },
+                        callback = { link: ExtractorLink ->
+                            if (link.url.isNotBlank() && link.url != "null") {
+                                synchronized(links) {
+                                    links.putIfAbsent(
+                                        link.url,
+                                        ExtensionStreamLink(
+                                            url = link.url,
+                                            name = link.name,
+                                            quality = "${link.quality}p",
+                                            referer = link.referer,
+                                            subtitleUrl = subtitles.firstOrNull()?.url
+                                        )
+                                    )
+                                }
+                                ready.complete(Unit)
+                            }
+                        }
                     )
-                )
-            }
-            val plugin = loadPluginInstance(item).getOrThrow()
-            val method = plugin.javaClass.methods.firstOrNull { it.name == "loadLinks" }
-                ?: error("Plugin ${item.name} requires CloudStream3 runtime host to run loadLinks.")
-            val links = mutableListOf<ExtensionStreamLink>()
-            val subtitleCb: (Any?) -> Unit = {}
-            val linkCb: (Any?) -> Unit = { extracted ->
-                if (extracted != null) {
-                    val url = runCatching { extracted.javaClass.getMethod("getUrl").invoke(extracted) as? String }.getOrNull()
-                    val name = runCatching { extracted.javaClass.getMethod("getName").invoke(extracted) as? String }.getOrNull() ?: item.name
-                    val referer = runCatching { extracted.javaClass.getMethod("getReferer").invoke(extracted) as? String }.getOrNull().orEmpty()
-                    if (!url.isNullOrBlank()) {
-                        links += ExtensionStreamLink(
-                            url = url,
-                            name = name,
-                            referer = referer
-                        )
-                    }
+                    done.complete(null)
+                } catch (t: Throwable) {
+                    done.complete(t)
+                } finally {
+                    ready.complete(Unit)
                 }
             }
-            method.invoke(plugin, episodeDataUrl, false, subtitleCb, linkCb)
-            links
+
+            withTimeoutOrNull(25_000L) {
+                ready.await()
+                withTimeoutOrNull(2_000L) { done.await() }
+            }
+            worker.cancel()
+
+            val firstSub = subtitles.firstOrNull()?.url
+            val finalLinks = links.values.map { it.copy(subtitleUrl = it.subtitleUrl ?: firstSub) }
+            if (finalLinks.isEmpty()) {
+                if (done.isCompleted) done.await()?.let { throw it }
+                error("${api.name}: no playable streams extracted")
+            }
+            finalLinks
+        }
+    }
+
+    private fun List<SearchResponse>.mapToCards(sourceName: String, extId: String): List<ExtensionCatalogCard> =
+        mapIndexed { idx, r ->
+            ExtensionCatalogCard(
+                id = "${extId}_${idx}_${r.url.hashCode()}",
+                url = r.url,
+                title = r.name,
+                subtitle = sourceName,
+                coverUrl = r.posterUrl
+            )
+        }
+
+    private fun Episode.toMediaItem(fallbackNum: Int, sub: String): ExtensionMediaItem {
+        val num = episode ?: fallbackNum
+        return ExtensionMediaItem(
+            number = num,
+            title = name?.takeIf { it.isNotBlank() } ?: "Episode $num",
+            subtitle = sub,
+            url = data
+        )
+    }
+
+    private fun resolvePluginFile(item: ExtensionItem): File =
+        if (item.localPath.isNotBlank()) File(item.localPath)
+        else File(pluginDir, "${safeFileName(item.pkgName.ifBlank { item.id })}.cs3")
+
+    private fun normalizeRepoUrl(input: String): String {
+        val v = input.trim()
+        return when {
+            v.startsWith("cloudstreamrepo://", ignoreCase = true) -> "https://" + v.substringAfter("://")
+            v.startsWith("http://") || v.startsWith("https://") -> v
+            Regex("[A-Za-z0-9_-]+").matches(v) -> "https://cutt.ly/$v"
+            else -> v
         }
     }
 
     private fun safeFileName(raw: String): String = raw.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+
+    private class SimpleNewPipeDownloader(baseClient: OkHttpClient) : Downloader() {
+        private val client = baseClient.newBuilder().readTimeout(30, TimeUnit.SECONDS).build()
+        override fun execute(request: org.schabi.newpipe.extractor.downloader.Request): org.schabi.newpipe.extractor.downloader.Response {
+            val builder = Request.Builder()
+                .method(request.httpMethod(), request.dataToSend()?.toRequestBody())
+                .url(request.url())
+                .header("User-Agent", USER_AGENT)
+            request.headers().forEach { (k, vals) ->
+                builder.removeHeader(k)
+                vals.forEach { v -> builder.addHeader(k, v) }
+            }
+            client.newCall(builder.build()).execute().use { resp ->
+                if (resp.code == 429) throw ReCaptchaException("Rate limited", request.url())
+                return org.schabi.newpipe.extractor.downloader.Response(
+                    resp.code, resp.message, resp.headers.toMultimap(),
+                    resp.body.string(), resp.request.url.toString()
+                )
+            }
+        }
+    }
 }

@@ -201,6 +201,7 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+        isCoreLibraryDesugaringEnabled = true
     }
     buildFeatures {
         compose = true
@@ -295,6 +296,43 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.androidx.biometric)
     implementation(libs.androidx.biometric.compose)
+
+    // Mihon & CloudStream runtime support (from Yugen)
+    coreLibraryDesugaring(libs.desugar.jdk.libs)
+    implementation(files(tasks.register("prepareCloudstreamRuntimeJar", Jar::class) {
+        archiveBaseName.set("cloudstream3-runtime")
+        destinationDirectory.set(layout.buildDirectory.dir("generated/cloudstream"))
+        duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+        from(zipTree(layout.projectDirectory.file("libs/cloudstream3-library-jvm-4.9.1.jar").asFile)) {
+            exclude("com/lagradost/cloudstream3/network/WebViewResolver*.class")
+            exclude("com/lagradost/api/ContextHelper_jvmKt.class")
+        }
+    }.flatMap { it.archiveFile }))
+    implementation(files("libs/fuzzywuzzy-1.4.0.jar"))
+    implementation("com.fleeksoft.ksoup:ksoup:0.2.6")
+    implementation(libs.gson)
+    implementation("com.fasterxml.jackson.core:jackson-databind:2.15.2")
+    implementation("com.fasterxml.jackson.module:jackson-module-kotlin:2.15.2")
+    implementation(libs.nicehttp) {
+        exclude(group = "org.json", module = "json")
+    }
+    implementation(libs.rhino)
+    implementation(libs.cryptography.core)
+    implementation(libs.cryptography.provider.optimal)
+    implementation(libs.ktor.http)
+    implementation(libs.kotlinx.datetime)
+    implementation(libs.kotlinx.io.core)
+    implementation(libs.newpipe.extractor) {
+        exclude(group = "org.mozilla", module = "rhino-engine")
+    }
+    implementation(libs.injekt.core)
+    implementation(libs.rxjava)
+    implementation(libs.quickJs)
+    implementation(libs.xmlutil.core)
+    implementation(libs.xmlutil.serialization)
+    implementation(libs.kotlinx.serialization.protobuf)
+    implementation(libs.androidx.preference)
+    implementation(libs.unifile)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

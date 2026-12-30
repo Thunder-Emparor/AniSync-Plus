@@ -668,34 +668,36 @@ fun MediaDetailsScreen(
                                         var loadedItems by remember(details.id, activeSource?.id, isAnime) {
                                             mutableStateOf<List<com.anisync.android.extension.ExtensionMediaItem>>(emptyList())
                                         }
+                                        var mediaLoadError by remember(details.id, activeSource?.id, isAnime) {
+                                            mutableStateOf<String?>(null)
+                                        }
                                         LaunchedEffect(details.id, activeSource?.id, isAnime) {
                                             val source = activeSource ?: return@LaunchedEffect
-                                            if (!isAnime) {
-                                                extViewModel.repository.getCatalog(
-                                                    extension = source,
-                                                    filter = com.anisync.android.extension.ExtensionFilterMode.CUSTOM,
-                                                    query = mediaTitle
-                                                ).onSuccess { cards ->
-                                                    val first = cards.firstOrNull() ?: return@onSuccess
-                                                    extViewModel.repository.getChaptersForManga(source, first.url)
-                                                        .onSuccess { loadedItems = it }
+                                            mediaLoadError = null
+                                            val savedUrl = extViewModel.repository.getSavedShowUrl(source.id, details.id)
+                                            val targetUrl = savedUrl ?: extViewModel.repository.getCatalog(
+                                                extension = source,
+                                                filter = com.anisync.android.extension.ExtensionFilterMode.CUSTOM,
+                                                query = mediaTitle
+                                            ).onFailure { err ->
+                                                mediaLoadError = "${source.name}: ${err.message}"
+                                            }.getOrNull()?.firstOrNull()?.url
+
+                                            if (targetUrl.isNullOrBlank()) {
+                                                if (mediaLoadError == null) {
+                                                    mediaLoadError = "No match found in ${source.name} for $mediaTitle"
                                                 }
-                                            } else {
-                                                extViewModel.repository.getCatalog(
-                                                    extension = source,
-                                                    filter = com.anisync.android.extension.ExtensionFilterMode.CUSTOM,
-                                                    query = mediaTitle
-                                                ).onSuccess { cards ->
-                                                    loadedItems = cards.mapIndexed { idx, card ->
-                                                        com.anisync.android.extension.ExtensionMediaItem(
-                                                            number = idx + 1,
-                                                            title = card.title,
-                                                            subtitle = source.name,
-                                                            url = card.url
-                                                        )
-                                                    }
-                                                }
+                                                return@LaunchedEffect
                                             }
+
+                                            val listResult = if (isAnime) {
+                                                extViewModel.repository.getEpisodesForShow(source, targetUrl)
+                                            } else {
+                                                extViewModel.repository.getChaptersForManga(source, targetUrl)
+                                            }
+                                            listResult
+                                                .onSuccess { loadedItems = it }
+                                                .onFailure { err -> mediaLoadError = "${source.name}: ${err.message}" }
                                         }
                                         LazyColumn(
                                             modifier = Modifier.fillMaxSize(),
@@ -704,6 +706,16 @@ fun MediaDetailsScreen(
                                                 bottom = 110.dp
                                             )
                                         ) {
+                                            if (mediaLoadError != null) {
+                                                item {
+                                                    Text(
+                                                        text = mediaLoadError.orEmpty(),
+                                                        color = MaterialTheme.colorScheme.error,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                                                    )
+                                                }
+                                            }
                                             item {
                                                 com.anisync.android.presentation.details.components.ExtensionSourcesAndEpisodesPanel(
                                                     isAnime = isAnime,
@@ -737,7 +749,12 @@ fun MediaDetailsScreen(
                                                                                     best.origin,
                                                                                     best.userAgent
                                                                                 )
+                                                                            } else {
+                                                                                mediaLoadError = "No playable links extracted"
                                                                             }
+                                                                        }
+                                                                        .onFailure { err ->
+                                                                            mediaLoadError = "Stream error: ${err.message}"
                                                                         }
                                                                 }
                                                             }

@@ -38,7 +38,9 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
+import androidx.compose.material3.Switch
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -74,10 +76,20 @@ import javax.inject.Inject
 @HiltViewModel
 class ExtensionSettingsViewModel @Inject constructor(
     val repository: ExtensionRepository,
-    private val libraryRepository: com.anisync.android.domain.LibraryRepository
+    private val libraryRepository: com.anisync.android.domain.LibraryRepository,
+    private val searchRepository: com.anisync.android.domain.SearchRepository
 ) : ViewModel() {
     suspend fun syncProgressLocal(mediaId: Int, progress: Int) {
         libraryRepository.updateProgressLocal(mediaId, progress)
+    }
+
+    suspend fun resolveAniListMediaId(title: String, isAnime: Boolean): Int? {
+        val type = if (isAnime) com.anisync.android.type.MediaType.ANIME else com.anisync.android.type.MediaType.MANGA
+        return searchRepository.searchMedia(query = title, type = type, perPage = 3)
+            .getOrNull()
+            ?.items
+            ?.firstOrNull()
+            ?.id
     }
 }
 
@@ -95,6 +107,7 @@ fun ExtensionSettingsScreen(
     val repository = viewModel.repository
     val extensions by repository.extensions.collectAsState()
     val repos by repository.repos.collectAsState()
+    val sandboxMode by repository.sandboxMode.collectAsState()
     val activeMediaType by AppModeSync.activeLibraryType.collectAsState()
 
     var selectedType by remember(activeMediaType) {
@@ -239,6 +252,41 @@ fun ExtensionSettingsScreen(
                     onClick = { selectedType = ExtensionType.MANGA; selectedLang = "ALL" },
                     label = { Text("Manga · Mihon") }
                 )
+            }
+
+            if (selectedType == ExtensionType.MANGA) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Internal Sandbox Mode (Yugen-Style)",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Install Mihon APKs into private storage without OS popups",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = sandboxMode,
+                            onCheckedChange = { repository.setSandboxMode(it) }
+                        )
+                    }
+                }
             }
 
             // Installed / Available / Updates tabs
@@ -395,6 +443,27 @@ private fun ExtensionListCard(
                                 text = "REC",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    if (item.status != ExtensionStatus.AVAILABLE && item.installMode.label.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = if (item.installMode == com.anisync.android.extension.ExtensionInstallMode.SANDBOXED) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.tertiaryContainer
+                            }
+                        ) {
+                            Text(
+                                text = item.installMode.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (item.installMode == com.anisync.android.extension.ExtensionInstallMode.SANDBOXED) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onTertiaryContainer
+                                },
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }

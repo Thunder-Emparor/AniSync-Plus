@@ -2,45 +2,53 @@ package com.anisync.android.extension
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.FileProvider
-import dalvik.system.PathClassLoader
+import androidx.core.content.pm.PackageInfoCompat
+import eu.kanade.tachiyomi.source.CatalogueSource
+import eu.kanade.tachiyomi.source.SourceFactory
+import eu.kanade.tachiyomi.source.model.FilterList
+import eu.kanade.tachiyomi.source.model.SChapter
+import eu.kanade.tachiyomi.source.model.SManga
+import eu.kanade.tachiyomi.util.system.ChildFirstPathClassLoader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
-import java.lang.reflect.Method
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Real Mihon (Tachiyomi) extension engine:
- * - Parses real `index.min.json` repository manifests.
- * - Downloads extension APKs and launches Android's package installer via FileProvider.
- * - Detects installed `tachiyomi.extension` packages via PackageManager.
- * - Loads CatalogueSource / HttpSource / SourceFactory classes via PathClassLoader.
+ * Real Mihon (Tachiyomi) extension engine with Yugen-style Internal APK Sandboxing:
+ * - Parses real `index.json` (Keiyoushi) & `index.min.json` (legacy) & `index.pb` sibling manifests.
+ * - Sandbox Mode (default ON): saves extension APKs privately under `filesDir/extensions/mihon/<pkg>.apk`,
+ *   marks read-only (required on Android 14+), parses `getPackageArchiveInfo`, and loads `CatalogueSource`
+ *   directly with `ChildFirstPathClassLoader` without touching OS app drawer.
+ * - System Mode: detects installed `tachiyomi.extension` packages via PackageManager (`<queries>` + `QUERY_ALL_PACKAGES`).
+ * - Registers global `Injekt` dependencies (`Application`, `NetworkHelper`, `Json`, `PreferenceStore`) before source init.
  */
 class MihonExtensionEngine(
     private val context: Context,
     private val httpClient: OkHttpClient,
     private val json: Json
 ) {
-    private val apkDir = File(context.externalCacheDir ?: context.cacheDir, "apk").apply { mkdirs() }
-    private val loadedSources = mutableMapOf<String, Any>()
+    private val sandboxDir = File(context.filesDir, "extensions/mihon").apply { mkdirs() }
+    private val systemApkCacheDir = File(context.externalCacheDir ?: context.cacheDir, "apk").apply { mkdirs() }
+    private val loadedSources = ConcurrentHashMap<String, LoadedMihonExtension>()
 
-    /**
-     * Fetches and parses a real Mihon repository manifest.
-     * Supports:
-     * - New Keiyoushi `index.json` object schema (`{ "extensionList": { "extensions": [...] } }`)
-     * - Legacy `index.min.json` / `index.json` array schema (`[ ... ]`)
-     * - `index.pb` (e.g., Keiyoushi's protobuf URL) by resolving sibling `index.json` / `index.min.json`
-     * - Bare repository base URL (appends `/index.json` then `/index.min.json`)
-     */
+    private class LoadedMihonExtension(
+        val apkPath: String,
+        val primarySource: CatalogueSource
+    )
+
     suspend fun fetchRepository(repoUrl: String): Result<List<ExtensionItem>> = withContext(Dispatchers.IO) {
         runCatching {
             val trimmed = repoUrl.trim().trimEnd('/')
@@ -91,8 +99,7 @@ class MihonExtensionEngine(
             val repoBase = resolvedUrl.substringBeforeLast('/')
             val root = json.parseToJsonElement(jsonText)
 
-            val parsed = if (root is kotlinx.serialization.json.JsonObject) {
-                // New Keiyoushi index.json format: { "extensionList": { "extensions": [ ... ] } }
+            if (root is JsonObject) {
                 val extArray = root["extensionList"]
                     ?.jsonObject
                     ?.get("extensions")
@@ -138,7 +145,6 @@ class MihonExtensionEngine(
                     )
                 }
             } else {
-                // Legacy array format: index.min.json
                 root.jsonArray.mapNotNull { element ->
                     val obj = element.jsonObject
                     val pkg = obj["pkg"]?.jsonPrimitive?.content ?: return@mapNotNull null
@@ -171,26 +177,56 @@ class MihonExtensionEngine(
                     )
                 }
             }
-            parsed
         }
     }
 
     /**
-     * Evicts cached ClassLoader/source instances for packages no longer installed on device.
-     */
-    fun evictUninstalled(installedPkgNames: Set<String>) {
-        loadedSources.keys.toList().forEach { pkg ->
-            if (pkg !in installedPkgNames) {
-                loadedSources.remove(pkg)
-            }
-        }
-    }
-
-    /**
-     * Scans device PackageManager for installed `tachiyomi.extension` packages.
+     * Combines both Yugen-style internal Sandboxed APKs (`filesDir/extensions/mihon/<pkg>.apk`)
+     * and OS-installed `tachiyomi.extension` APKs from PackageManager.
      */
     fun getInstalledExtensions(): List<ExtensionItem> {
         val pm = context.packageManager
+        val result = linkedMapOf<String, ExtensionItem>()
+
+        // 1. Scan Yugen-style Sandboxed internal APKs first
+        sandboxDir.listFiles()
+            ?.filter { it.isFile && it.extension.equals("apk", ignoreCase = true) }
+            ?.forEach { file ->
+                if (file.canWrite()) file.setReadOnly()
+                @Suppress("DEPRECATION")
+                val pkgInfo = pm.getPackageArchiveInfo(
+                    file.absolutePath,
+                    PackageManager.GET_META_DATA or PackageManager.GET_CONFIGURATIONS
+                ) ?: return@forEach
+                pkgInfo.applicationInfo?.apply {
+                    sourceDir = file.absolutePath
+                    publicSourceDir = file.absolutePath
+                }
+                if (!isExtensionPackageInfo(pkgInfo)) return@forEach
+                val appInfo = pkgInfo.applicationInfo ?: return@forEach
+                val label = runCatching { appInfo.loadLabel(pm).toString() }.getOrDefault(pkgInfo.packageName)
+                    .removePrefix("Tachiyomi: ").removePrefix("Mihon: ")
+                val meta = appInfo.metaData
+                val sourceClass = readSourceClass(meta)
+                result[pkgInfo.packageName] = ExtensionItem(
+                    id = "mh_${pkgInfo.packageName}",
+                    name = label,
+                    pkgName = pkgInfo.packageName,
+                    type = ExtensionType.MANGA,
+                    engine = ExtensionEngine.MIHON,
+                    language = extractLanguage(pkgInfo.packageName),
+                    version = "v${pkgInfo.versionName ?: "1.0"}",
+                    latestVersion = "v${pkgInfo.versionName ?: "1.0"}",
+                    versionCode = PackageInfoCompat.getLongVersionCode(pkgInfo),
+                    status = ExtensionStatus.INSTALLED,
+                    installMode = ExtensionInstallMode.SANDBOXED,
+                    localPath = file.absolutePath,
+                    sourceClass = sourceClass,
+                    isNsfw = readNsfw(meta)
+                )
+            }
+
+        // 2. Scan system-installed packages via PackageManager
         val flags = PackageManager.GET_CONFIGURATIONS or PackageManager.GET_META_DATA
         val packages: List<PackageInfo> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             pm.getInstalledPackages(PackageManager.PackageInfoFlags.of(flags.toLong()))
@@ -198,164 +234,229 @@ class MihonExtensionEngine(
             @Suppress("DEPRECATION")
             pm.getInstalledPackages(flags)
         }
-
-        return packages.mapNotNull { pkgInfo ->
-            val isExtension = pkgInfo.reqFeatures?.any { it.name == EXTENSION_FEATURE } == true
-            if (!isExtension) return@mapNotNull null
-            val appInfo = pkgInfo.applicationInfo ?: return@mapNotNull null
+        packages.forEach { pkgInfo ->
+            if (!isExtensionPackageInfo(pkgInfo)) return@forEach
+            val appInfo = pkgInfo.applicationInfo ?: return@forEach
+            val pkg = pkgInfo.packageName
+            if (result.containsKey(pkg)) return@forEach // Prefer sandboxed copy if both present
+            val label = runCatching { appInfo.loadLabel(pm).toString() }.getOrDefault(pkg)
+                .removePrefix("Tachiyomi: ").removePrefix("Mihon: ")
             val meta = appInfo.metaData
-            val sourceClass = meta?.getString(METADATA_SOURCE_CLASS).orEmpty()
-            val isNsfw = meta?.getInt(METADATA_NSFW, 0) == 1
-            val label = appInfo.loadLabel(pm).toString()
-                .removePrefix("Tachiyomi: ")
-                .removePrefix("Mihon: ")
-            val versionName = pkgInfo.versionName ?: "1.0"
-            val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                pkgInfo.longVersionCode
-            } else {
-                @Suppress("DEPRECATION")
-                pkgInfo.versionCode.toLong()
-            }
-            ExtensionItem(
-                id = "mh_${pkgInfo.packageName}",
+            result[pkg] = ExtensionItem(
+                id = "mh_$pkg",
                 name = label,
-                pkgName = pkgInfo.packageName,
+                pkgName = pkg,
                 type = ExtensionType.MANGA,
                 engine = ExtensionEngine.MIHON,
-                language = "MULTI",
-                version = "v$versionName",
-                latestVersion = "v$versionName",
-                versionCode = versionCode,
+                language = extractLanguage(pkg),
+                version = "v${pkgInfo.versionName ?: "1.0"}",
+                latestVersion = "v${pkgInfo.versionName ?: "1.0"}",
+                versionCode = PackageInfoCompat.getLongVersionCode(pkgInfo),
                 status = ExtensionStatus.INSTALLED,
-                sourceClass = sourceClass,
-                isNsfw = isNsfw
+                installMode = ExtensionInstallMode.SYSTEM,
+                localPath = appInfo.sourceDir.orEmpty(),
+                sourceClass = readSourceClass(meta),
+                isNsfw = readNsfw(meta)
             )
         }
+        return result.values.toList()
     }
 
     /**
-     * Downloads the real extension APK and triggers Android's package installer UI.
+     * Installs a Mihon APK either into private Internal Sandbox storage (`sandboxMode = true`)
+     * or via Android's system PackageInstaller (`sandboxMode = false`).
      */
-    suspend fun downloadAndPromptInstall(item: ExtensionItem): Result<File> = withContext(Dispatchers.IO) {
-        runCatching {
-            check(item.downloadUrl.isNotBlank()) { "No APK download URL for ${item.name}" }
-            val safeName = item.pkgName.ifBlank { item.id }.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-            val apkFile = File(apkDir, "$safeName.apk")
-            val request = Request.Builder()
-                .url(item.downloadUrl)
-                .header("User-Agent", ExtensionMediaItem.DEFAULT_USER_AGENT)
-                .build()
-            httpClient.newCall(request).execute().use { response ->
-                check(response.isSuccessful) { "HTTP ${response.code} downloading ${item.name}" }
-                apkFile.outputStream().use { out ->
-                    response.body.byteStream().copyTo(out)
-                }
-            }
-            withContext(Dispatchers.Main) {
-                val uri = FileProvider.getUriForFile(
-                    context,
-                    "${context.packageName}.fileprovider",
-                    apkFile
-                )
-                val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(uri, "application/vnd.android.package-archive")
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                context.startActivity(installIntent)
-            }
-            apkFile
-        }
-    }
+    suspend fun installExtension(item: ExtensionItem, sandboxMode: Boolean): Result<ExtensionItem> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                check(item.downloadUrl.isNotBlank()) { "No APK download URL for ${item.name}" }
+                val safeName = item.pkgName.ifBlank { item.id }.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                val request = Request.Builder()
+                    .url(item.downloadUrl)
+                    .header("User-Agent", ExtensionMediaItem.DEFAULT_USER_AGENT)
+                    .build()
 
-    fun promptUninstall(pkgName: String) {
-        if (pkgName.isBlank()) return
+                if (sandboxMode) {
+                    val staged = File(sandboxDir, "$safeName.apk.part")
+                    val target = File(sandboxDir, "$safeName.apk")
+                    httpClient.newCall(request).execute().use { response ->
+                        check(response.isSuccessful) { "HTTP ${response.code} downloading ${item.name}" }
+                        staged.outputStream().use { out -> response.body.byteStream().copyTo(out) }
+                    }
+                    // Validate extension APK before activating
+                    @Suppress("DEPRECATION")
+                    val pkgInfo = context.packageManager.getPackageArchiveInfo(
+                        staged.absolutePath,
+                        PackageManager.GET_META_DATA or PackageManager.GET_CONFIGURATIONS
+                    ) ?: run {
+                        staged.delete()
+                        error("Downloaded file for ${item.name} is not a valid Android APK")
+                    }
+                    check(isExtensionPackageInfo(pkgInfo)) {
+                        staged.delete()
+                        "${item.name} is not a valid Mihon extension APK"
+                    }
+                    if (target.exists()) {
+                        target.setWritable(true)
+                        target.delete()
+                    }
+                    check(staged.renameTo(target)) { "Failed to stage sandbox APK for ${item.name}" }
+                    // Mandatory on Android 14+ for PathClassLoader / DexClassLoader security
+                    target.setReadOnly()
+                    loadedSources.remove(pkgInfo.packageName)
+
+                    val meta = pkgInfo.applicationInfo?.metaData
+                    item.copy(
+                        pkgName = pkgInfo.packageName,
+                        version = "v${pkgInfo.versionName ?: item.latestVersion.removePrefix("v")}",
+                        latestVersion = "v${pkgInfo.versionName ?: item.latestVersion.removePrefix("v")}",
+                        versionCode = PackageInfoCompat.getLongVersionCode(pkgInfo),
+                        status = ExtensionStatus.INSTALLED,
+                        installMode = ExtensionInstallMode.SANDBOXED,
+                        localPath = target.absolutePath,
+                        sourceClass = readSourceClass(meta)
+                    )
+                } else {
+                    val apkFile = File(systemApkCacheDir, "$safeName.apk")
+                    httpClient.newCall(request).execute().use { response ->
+                        check(response.isSuccessful) { "HTTP ${response.code} downloading ${item.name}" }
+                        apkFile.outputStream().use { out -> response.body.byteStream().copyTo(out) }
+                    }
+                    withContext(Dispatchers.Main) {
+                        val uri = FileProvider.getUriForFile(
+                            context,
+                            "${context.packageName}.fileprovider",
+                            apkFile
+                        )
+                        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(uri, "application/vnd.android.package-archive")
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        context.startActivity(installIntent)
+                    }
+                    item
+                }
+            }
+        }
+
+    fun uninstallExtension(item: ExtensionItem): Boolean {
+        val pkg = item.pkgName.ifBlank { item.id.removePrefix("mh_") }
+        loadedSources.remove(pkg)
+        val sandboxFile = File(sandboxDir, "${pkg.replace(Regex("[^a-zA-Z0-9._-]"), "_")}.apk")
+        if (item.installMode == ExtensionInstallMode.SANDBOXED || sandboxFile.exists()) {
+            sandboxFile.setWritable(true)
+            return sandboxFile.delete()
+        }
         val intent = Intent(Intent.ACTION_DELETE).apply {
-            data = android.net.Uri.parse("package:$pkgName")
+            data = android.net.Uri.parse("package:$pkg")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
+        return true
+    }
+
+    fun evictUninstalled(installedPkgNames: Set<String>) {
+        loadedSources.keys.toList().forEach { pkg ->
+            if (pkg !in installedPkgNames) loadedSources.remove(pkg)
+        }
     }
 
     /**
-     * Dynamically instantiates a Mihon CatalogueSource / HttpSource from its installed APK
-     * using PathClassLoader.
+     * Instantiates the real [CatalogueSource] from either a private sandboxed APK or
+     * a system-installed extension APK, ensuring Injekt dependencies are registered first.
      */
-    private fun loadSourceInstance(item: ExtensionItem): Any {
-        loadedSources[item.pkgName]?.let { return it }
-        check(item.pkgName.isNotBlank()) { "Extension ${item.name} has no package name." }
+    fun loadSource(item: ExtensionItem): CatalogueSource {
+        AniSyncInjektBridge.ensureInitialized(context, httpClient)
+        val pkg = item.pkgName.ifBlank { item.id.removePrefix("mh_") }
+        val apkPath = resolveApkPath(item, pkg)
+        loadedSources[pkg]?.takeIf { it.apkPath == apkPath }?.let { return it.primarySource }
+
         val pm = context.packageManager
-        val appInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            pm.getApplicationInfo(item.pkgName, PackageManager.ApplicationInfoFlags.of(PackageManager.GET_META_DATA.toLong()))
-        } else {
-            @Suppress("DEPRECATION")
-            pm.getApplicationInfo(item.pkgName, PackageManager.GET_META_DATA)
-        }
-        val rawClass = item.sourceClass.ifBlank {
-            appInfo.metaData?.getString(METADATA_SOURCE_CLASS).orEmpty()
-        }
-        check(rawClass.isNotBlank()) {
-            "Extension ${item.name} does not declare $METADATA_SOURCE_CLASS metadata."
-        }
-        val classNames = rawClass.split(";").map { it.trim() }.filter { it.isNotEmpty() }
-        val fullName = classNames.first().let { name ->
-            if (name.startsWith(".")) "${item.pkgName}$name" else name
-        }
-        val loader = PathClassLoader(appInfo.sourceDir, context.classLoader)
-        val cls = Class.forName(fullName, false, loader)
+        @Suppress("DEPRECATION")
+        val pkgInfo = pm.getPackageArchiveInfo(
+            apkPath,
+            PackageManager.GET_META_DATA or PackageManager.GET_CONFIGURATIONS
+        ) ?: error("Unable to read Mihon APK metadata at $apkPath")
+        val appInfo: ApplicationInfo = pkgInfo.applicationInfo
+            ?: error("Missing ApplicationInfo in $apkPath")
+        appInfo.sourceDir = apkPath
+        appInfo.publicSourceDir = apkPath
+
+        val rawClasses = item.sourceClass.ifBlank { readSourceClass(appInfo.metaData) }
+        check(rawClasses.isNotBlank()) { "Extension ${item.name} has no $METADATA_SOURCE_CLASS metadata" }
+
+        val fullClassName = rawClasses.split(';', ':', ',')
+            .map { it.trim() }
+            .firstOrNull { it.isNotEmpty() }
+            ?.let { name -> if (name.startsWith(".")) "$pkg$name" else name }
+            ?: error("No valid source class in $rawClasses")
+
+        val loader = ChildFirstPathClassLoader(apkPath, appInfo.nativeLibraryDir, context.classLoader)
+        val cls = Class.forName(fullClassName, false, loader)
         val instance = cls.getDeclaredConstructor().newInstance()
-        val resolved = resolveIfFactory(instance)
-        loadedSources[item.pkgName] = resolved
+        val resolved = when (instance) {
+            is SourceFactory -> instance.createSources().firstOrNull() as? CatalogueSource
+                ?: error("${item.name} SourceFactory produced no CatalogueSource")
+            is CatalogueSource -> instance
+            else -> error("${instance.javaClass.name} does not implement CatalogueSource")
+        }
+        loadedSources[pkg] = LoadedMihonExtension(apkPath, resolved)
         return resolved
     }
 
-    private fun resolveIfFactory(obj: Any): Any {
-        val createMethod = obj.javaClass.methods.firstOrNull { it.name == "createSources" && it.parameterCount == 0 }
-        if (createMethod != null) {
-            val list = createMethod.invoke(obj) as? List<*>
-            val first = list?.firstOrNull()
-            if (first != null) return first
-        }
-        return obj
-    }
+    fun getFilterList(item: ExtensionItem): FilterList =
+        runCatching { loadSource(item).getFilterList() }.getOrElse { FilterList() }
 
     suspend fun getCatalog(
         item: ExtensionItem,
-        filter: ExtensionFilterMode,
+        filterMode: ExtensionFilterMode,
         query: String,
+        filterList: FilterList? = null,
         page: Int = 1
     ): Result<List<ExtensionCatalogCard>> = withContext(Dispatchers.IO) {
         runCatching {
-            val source = loadSourceInstance(item)
-            val methodName = when {
-                query.isNotBlank() || filter == ExtensionFilterMode.CUSTOM -> "getSearchManga"
-                filter == ExtensionFilterMode.LATEST -> "getLatestUpdates"
-                else -> "getPopularManga"
+            val source = loadSource(item)
+            val effectiveFilters = filterList ?: source.getFilterList()
+            val mangasPage = when {
+                query.isNotBlank() || filterList != null -> {
+                    @Suppress("DEPRECATION")
+                    source.getSearchManga(page, query, effectiveFilters)
+                }
+                filterMode == ExtensionFilterMode.LATEST && source.supportsLatest -> {
+                    @Suppress("DEPRECATION")
+                    source.getLatestUpdates(page)
+                }
+                else -> {
+                    @Suppress("DEPRECATION")
+                    source.getPopularManga(page)
+                }
             }
-            val resultObj = invokeSourceMethod(source, methodName, page, query)
-                ?: error("Extension ${item.name} returned null from $methodName")
-            extractMangasFromPage(resultObj, item.name)
+            mangasPage.mangas.mapIndexed { idx, manga ->
+                ExtensionCatalogCard(
+                    id = "${item.id}_${idx}_${manga.url.hashCode()}",
+                    url = manga.url,
+                    title = manga.title,
+                    subtitle = source.name,
+                    coverUrl = manga.thumbnail_url
+                )
+            }
         }
     }
 
     suspend fun getChapterList(item: ExtensionItem, mangaUrl: String): Result<List<ExtensionMediaItem>> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val source = loadSourceInstance(item)
-                val smanga = createSMangaProxy(source.javaClass.classLoader, mangaUrl)
-                val method = findMethod(source, "getChapterList", 1)
-                    ?: error("getChapterList not found on ${source.javaClass.name}")
-                val raw = awaitIfSuspendOrRx(method, source, smanga)
-                val list = raw as? List<*> ?: emptyList<Any>()
-                list.mapIndexedNotNull { idx, ch ->
-                    ch ?: return@mapIndexedNotNull null
-                    val url = getProp(ch, "getUrl") as? String ?: return@mapIndexedNotNull null
-                    val name = getProp(ch, "getName") as? String ?: "Chapter ${idx + 1}"
-                    val num = (getProp(ch, "getChapter_number") as? Float)?.toInt() ?: (list.size - idx)
+                val source = loadSource(item)
+                val smanga = SManga.create().apply { url = mangaUrl }
+                @Suppress("DEPRECATION")
+                val chapters: List<SChapter> = source.getChapterList(smanga)
+                chapters.mapIndexed { idx, ch ->
+                    val num = if (ch.chapter_number >= 0f) ch.chapter_number.toInt() else (chapters.size - idx)
                     ExtensionMediaItem(
                         number = num,
-                        title = name,
-                        subtitle = item.name,
-                        url = url
+                        title = ch.name.ifBlank { "Chapter $num" },
+                        subtitle = ch.scanlator?.takeIf { it.isNotBlank() } ?: source.name,
+                        url = ch.url
                     )
                 }
             }
@@ -364,88 +465,90 @@ class MihonExtensionEngine(
     suspend fun getPageList(item: ExtensionItem, chapterUrl: String): Result<List<ExtensionPage>> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val source = loadSourceInstance(item)
-                val schapter = createSChapterProxy(source.javaClass.classLoader, chapterUrl)
-                val method = findMethod(source, "getPageList", 1)
-                    ?: error("getPageList not found on ${source.javaClass.name}")
-                val raw = awaitIfSuspendOrRx(method, source, schapter)
-                val list = raw as? List<*> ?: emptyList<Any>()
-                list.mapIndexedNotNull { idx, page ->
-                    page ?: return@mapIndexedNotNull null
-                    val imgUrl = (getProp(page, "getImageUrl") as? String)
-                        ?: (getProp(page, "getUrl") as? String)
+                val source = loadSource(item)
+                val schapter = SChapter.create().apply { url = chapterUrl }
+                @Suppress("DEPRECATION")
+                val pages = source.getPageList(schapter)
+                pages.mapIndexedNotNull { idx, page ->
+                    val httpSrc = source as? eu.kanade.tachiyomi.source.online.HttpSource
+                    val resolvedImageUrl = page.imageUrl?.takeIf { it.isNotBlank() }
+                        ?: (if (httpSrc != null && page.url.isNotBlank()) {
+                            runCatching { httpSrc.getImageUrl(page) }.getOrNull()
+                        } else null)
+                        ?: page.url.takeIf { it.isNotBlank() }
                         ?: return@mapIndexedNotNull null
-                    ExtensionPage(index = idx + 1, imageUrl = imgUrl)
+                    val hdrs = runCatching {
+                        httpSrc?.getImageHeaders(
+                            eu.kanade.tachiyomi.source.model.Page(
+                                index = page.index,
+                                url = page.url,
+                                imageUrl = resolvedImageUrl
+                            )
+                        )
+                    }.getOrNull()
+                    ExtensionPage(
+                        index = idx + 1,
+                        imageUrl = resolvedImageUrl,
+                        referer = hdrs?.get("Referer").orEmpty(),
+                        userAgent = hdrs?.get("User-Agent") ?: ExtensionMediaItem.DEFAULT_USER_AGENT
+                    )
                 }
             }
         }
 
-    private fun invokeSourceMethod(source: Any, methodName: String, page: Int, query: String): Any? {
-        val method = when (methodName) {
-            "getSearchManga" -> source.javaClass.methods.firstOrNull {
-                it.name == methodName && it.parameterCount >= 2
-            }
-            else -> source.javaClass.methods.firstOrNull {
-                it.name == methodName && it.parameterCount >= 1
-            }
-        } ?: error("$methodName not exposed on ${source.javaClass.name}")
-        return if (methodName == "getSearchManga") {
-            awaitIfSuspendOrRx(method, source, page, query, emptyList<Any>())
-        } else {
-            awaitIfSuspendOrRx(method, source, page)
+    private fun resolveApkPath(item: ExtensionItem, pkg: String): String {
+        val sandboxFile = File(sandboxDir, "${pkg.replace(Regex("[^a-zA-Z0-9._-]"), "_")}.apk")
+        if (sandboxFile.isFile) {
+            if (sandboxFile.canWrite()) sandboxFile.setReadOnly()
+            return sandboxFile.absolutePath
         }
-    }
-
-    private fun extractMangasFromPage(pageObj: Any, sourceName: String): List<ExtensionCatalogCard> {
-        val list = getProp(pageObj, "getMangas") as? List<*> ?: emptyList<Any>()
-        return list.mapIndexedNotNull { idx, manga ->
-            manga ?: return@mapIndexedNotNull null
-            val url = getProp(manga, "getUrl") as? String ?: return@mapIndexedNotNull null
-            val title = getProp(manga, "getTitle") as? String ?: "Untitled"
-            val thumb = getProp(manga, "getThumbnail_url") as? String
-            ExtensionCatalogCard(
-                id = "${sourceName}_${idx}_${url.hashCode()}",
-                url = url,
-                title = title,
-                subtitle = sourceName,
-                coverUrl = thumb
+        if (item.localPath.isNotBlank() && File(item.localPath).isFile) {
+            return item.localPath
+        }
+        val appInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager.getApplicationInfo(
+                pkg,
+                PackageManager.ApplicationInfoFlags.of(PackageManager.GET_META_DATA.toLong())
             )
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.getApplicationInfo(pkg, PackageManager.GET_META_DATA)
         }
+        return appInfo.sourceDir
     }
 
-    private fun findMethod(target: Any, name: String, paramCount: Int): Method? =
-        target.javaClass.methods.firstOrNull { it.name == name && it.parameterCount == paramCount }
-
-    private fun getProp(target: Any, getterName: String): Any? =
-        runCatching { target.javaClass.getMethod(getterName).invoke(target) }.getOrNull()
-
-    private fun awaitIfSuspendOrRx(method: Method, target: Any, vararg args: Any?): Any? {
-        val result = method.invoke(target, *args) ?: return null
-        // RxJava 1 Observable compatibility: call .toBlocking().first() reflectively if present
-        if (result.javaClass.name.startsWith("rx.Observable")) {
-            val blocking = result.javaClass.getMethod("toBlocking").invoke(result)
-            return blocking.javaClass.getMethod("first").invoke(blocking)
-        }
-        return result
+    private fun isExtensionPackageInfo(pkgInfo: PackageInfo): Boolean {
+        val hasFeature = pkgInfo.reqFeatures?.any {
+            it.name == EXTENSION_FEATURE || it.name == EXTENSION_FEATURE_NOVEL
+        } == true
+        return hasFeature || readSourceClass(pkgInfo.applicationInfo?.metaData).isNotBlank()
     }
 
-    private fun createSMangaProxy(loader: ClassLoader?, url: String): Any {
-        val cls = Class.forName("eu.kanade.tachiyomi.source.model.SMangaImpl", false, loader)
-        val inst = cls.getDeclaredConstructor().newInstance()
-        cls.getMethod("setUrl", String::class.java).invoke(inst, url)
-        return inst
+    private fun readSourceClass(meta: android.os.Bundle?): String {
+        meta ?: return ""
+        return meta.getString(METADATA_SOURCE_CLASS)
+            ?: meta.getString(METADATA_SOURCE_FACTORY)
+            ?: meta.getString(METADATA_NOVEL_CLASS)
+            ?: ""
     }
 
-    private fun createSChapterProxy(loader: ClassLoader?, url: String): Any {
-        val cls = Class.forName("eu.kanade.tachiyomi.source.model.SChapterImpl", false, loader)
-        val inst = cls.getDeclaredConstructor().newInstance()
-        cls.getMethod("setUrl", String::class.java).invoke(inst, url)
-        return inst
+    private fun readNsfw(meta: android.os.Bundle?): Boolean {
+        meta ?: return false
+        return meta.getInt(METADATA_NSFW, 0) != 0 || meta.getString(METADATA_NSFW) == "1"
+    }
+
+    private fun extractLanguage(pkgName: String): String {
+        val parts = pkgName.split('.')
+        val idx = parts.indexOf("extension")
+        return if (idx in 0 until parts.lastIndex - 1) parts[idx + 1].uppercase() else "MULTI"
     }
 
     companion object {
         const val EXTENSION_FEATURE = "tachiyomi.extension"
+        const val EXTENSION_FEATURE_NOVEL = "tachiyomi.novelextension"
         const val METADATA_SOURCE_CLASS = "tachiyomi.extension.class"
+        const val METADATA_SOURCE_FACTORY = "tachiyomi.extension.factory"
+        const val METADATA_NOVEL_CLASS = "tachiyomi.novelextension.class"
         const val METADATA_NSFW = "tachiyomi.extension.nsfw"
     }
 }

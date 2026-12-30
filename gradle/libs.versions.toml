@@ -39,6 +39,22 @@ apolloMockServer = "0.3.1"
 benchmark = "1.5.0"
 uiautomator = "2.4.1"
 tracingPerfetto = "1.0.1"
+# Mihon & CloudStream runtime dependencies (from Yugen)
+injekt = "4135455a2a"
+rxjava = "1.3.8"
+quickJs = "547f5b1597"
+xmlutil = "1.0.2"
+androidxPreference = "1.2.1"
+gson = "2.13.1"
+nicehttp = "0.4.18"
+rhino = "1.8.1"
+newpipeExtractor = "v0.26.3"
+cryptography = "0.6.0"
+ktor = "3.5.0"
+kotlinxDatetime = "0.8.0"
+kotlinxIo = "0.9.1"
+desugar = "2.1.5"
+unifile = "a9de196cc7"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -106,6 +122,24 @@ androidx-uiautomator = { group = "androidx.test.uiautomator", name = "uiautomato
 androidx-compose-runtime-tracing = { group = "androidx.compose.runtime", name = "runtime-tracing" }
 androidx-tracing-perfetto = { group = "androidx.tracing", name = "tracing-perfetto", version.ref = "tracingPerfetto" }
 androidx-tracing-perfetto-binary = { group = "androidx.tracing", name = "tracing-perfetto-binary", version.ref = "tracingPerfetto" }
+injekt-core = { module = "com.github.null2264.injekt:injekt-core", version.ref = "injekt" }
+rxjava = { module = "io.reactivex:rxjava", version.ref = "rxjava" }
+quickJs = { module = "com.github.zhanghai.quickjs-java:quickjs-android", version.ref = "quickJs" }
+xmlutil-core = { module = "io.github.pdvrieze.xmlutil:core-android", version.ref = "xmlutil" }
+xmlutil-serialization = { module = "io.github.pdvrieze.xmlutil:serialization", version.ref = "xmlutil" }
+androidx-preference = { module = "androidx.preference:preference-ktx", version.ref = "androidxPreference" }
+kotlinx-serialization-protobuf = { module = "org.jetbrains.kotlinx:kotlinx-serialization-protobuf", version.ref = "serialization" }
+gson = { module = "com.google.code.gson:gson", version.ref = "gson" }
+nicehttp = { module = "com.github.Blatzar:NiceHttp", version.ref = "nicehttp" }
+rhino = { module = "org.mozilla:rhino", version.ref = "rhino" }
+newpipe-extractor = { module = "com.github.teamnewpipe:NewPipeExtractor", version.ref = "newpipeExtractor" }
+cryptography-core = { module = "dev.whyoleg.cryptography:cryptography-core", version.ref = "cryptography" }
+cryptography-provider-optimal = { module = "dev.whyoleg.cryptography:cryptography-provider-optimal", version.ref = "cryptography" }
+ktor-http = { module = "io.ktor:ktor-http", version.ref = "ktor" }
+kotlinx-datetime = { module = "org.jetbrains.kotlinx:kotlinx-datetime", version.ref = "kotlinxDatetime" }
+kotlinx-io-core = { module = "org.jetbrains.kotlinx:kotlinx-io-core", version.ref = "kotlinxIo" }
+desugar-jdk-libs = { module = "com.android.tools:desugar_jdk_libs", version.ref = "desugar" }
+unifile = { module = "com.github.tachiyomiorg:unifile", version.ref = "unifile" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
