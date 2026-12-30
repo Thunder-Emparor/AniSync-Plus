@@ -669,7 +669,7 @@ fun ExtensionBrowseScreen(
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
                             items(displayedCards, key = { it.id }) { card ->
-                                val onCardTap = {
+                                val onCardTap: () -> Unit = {
                                     val directId = card.anilistMediaId
                                     if (directId != null) {
                                         viewModel.repository.rememberShowUrl(extension.id, directId, card.url, card.title)

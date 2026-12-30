@@ -540,16 +540,18 @@ class MihonExtensionEngine(
         fallbackCover: String?
     ): SManga {
         val cached = mangaMemoCache["$extensionId|$mangaUrl"]
-        return SManga.create().apply {
+        val target = cached?.copy() ?: SManga.create()
+        return target.apply {
             url = mangaUrl
-            if (cached != null) {
-                copyFrom(cached)
-                memo = cached.memo
-            } else {
+            if (cached == null) {
                 title = fallbackTitle
                 thumbnail_url = fallbackCover
+            } else if (runCatching { title }.getOrDefault("").isBlank() && fallbackTitle.isNotBlank()) {
+                title = fallbackTitle
             }
-            if (runCatching { title }.getOrDefault("").isBlank()) title = fallbackTitle
+            if (thumbnail_url.isNullOrBlank() && !fallbackCover.isNullOrBlank()) {
+                thumbnail_url = fallbackCover
+            }
         }
     }
 
