@@ -159,6 +159,7 @@ fun ExtensionFallbackDetailsScreen(
                                     links.firstOrNull { it.name.equals(saved, ignoreCase = true) }
                                 }
                                 if (autoMatched != null) {
+                                    viewModel.repository.markActivePlayback(fallbackExt, detail.title, item, links)
                                     onPlayEpisode(
                                         0,
                                         detail.title,
@@ -197,7 +198,9 @@ fun ExtensionFallbackDetailsScreen(
                     viewModel.repository.setRememberedServer(fallbackExt.id, mediaKey, null)
                 }
                 serverSheetItem = null
+                val currentLinks = serverSheetLinks
                 serverSheetLinks = emptyList()
+                viewModel.repository.markActivePlayback(fallbackExt, detail.title, ep, currentLinks)
                 onPlayEpisode(0, detail.title, ep.number, link.url, link.referer, link.origin, link.userAgent)
             },
             onDismiss = {

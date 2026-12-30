@@ -118,6 +118,13 @@ data class ExtensionDownloadEntry(
     val error: String? = null
 )
 
+@androidx.compose.runtime.Immutable
+data class ExtensionSubtitleTrack(
+    val url: String,
+    val label: String,
+    val language: String = ""
+)
+
 data class ExtensionStreamLink(
     val url: String,
     val name: String,
@@ -126,8 +133,108 @@ data class ExtensionStreamLink(
     val origin: String = "",
     val userAgent: String = ExtensionMediaItem.DEFAULT_USER_AGENT,
     val subtitleUrl: String? = null,
+    val subtitles: List<ExtensionSubtitleTrack> = emptyList(),
     val subtitleCount: Int = 0,
     val isHls: Boolean = url.contains(".m3u8", ignoreCase = true)
+)
+
+enum class PlayerOrientationMode(val label: String) {
+    AUTO_LANDSCAPE("Auto (Landscape)"),
+    LANDSCAPE_LEFT("Landscape Left"),
+    LANDSCAPE_RIGHT("Landscape Right"),
+    AUTO_SENSOR("Auto (Full)"),
+    PORTRAIT("Portrait")
+}
+
+enum class PlayerResizeMode(val label: String) {
+    CONTAIN("Contain"),
+    COVER("Cover"),
+    FILL("Fill"),
+    FIT_WIDTH("Fit Width"),
+    FIT_HEIGHT("Fit Height")
+}
+
+enum class ReaderLayoutMode(val label: String) {
+    CONTINUOUS("Continuous"),
+    PAGED("Paged")
+}
+
+enum class ReaderDirection(val label: String) {
+    TOP_DOWN("Top-Down"),
+    BOTTOM_UP("Bottom-Up"),
+    LTR("LTR"),
+    RTL("RTL")
+}
+
+enum class DualPageMode(val label: String) {
+    SINGLE("Standard (Single)"),
+    AUTO("Auto (Landscape)"),
+    FORCE("Always (Dual)")
+}
+
+enum class ReaderBackgroundTheme(val label: String) {
+    BLACK("Black"),
+    GRAY("Dark Gray"),
+    WHITE("White"),
+    AUTO("System")
+}
+
+@Serializable
+data class PlayerSettingsConfig(
+    val defaultOrientation: PlayerOrientationMode = PlayerOrientationMode.AUTO_LANDSCAPE,
+    val playbackSpeed: Float = 1.0f,
+    val resizeMode: PlayerResizeMode = PlayerResizeMode.CONTAIN,
+    val useExternalPlayer: Boolean = false,
+    val ambientMode: Boolean = false,
+    val autoPlayNext: Boolean = true,
+    val doubleTapSeekSeconds: Int = 10,
+    val swipeGesturesEnabled: Boolean = true,
+    val subtitleFontSizeSp: Float = 18f,
+    val subtitleBgOpacity: Float = 0.5f,
+    val visualPreset: String = "Off"
+)
+
+@Serializable
+data class ReaderSettingsConfig(
+    val layout: ReaderLayoutMode = ReaderLayoutMode.CONTINUOUS,
+    val direction: ReaderDirection = ReaderDirection.TOP_DOWN,
+    val dualPageMode: DualPageMode = DualPageMode.SINGLE,
+    val tapZonesEnabled: Boolean = true,
+    val spacedPages: Boolean = false,
+    val overscrollToChapter: Boolean = true,
+    val autoWebtoonMode: Boolean = false,
+    val navigateByNumber: Boolean = false,
+    val fitToWidth: Boolean = true,
+    val backgroundTheme: ReaderBackgroundTheme = ReaderBackgroundTheme.BLACK,
+    val persistentPageIndicator: Boolean = true,
+    val keepScreenOn: Boolean = true,
+    val volumeKeysNav: Boolean = false,
+    val invertVolumeKeys: Boolean = false,
+    val autoScrollSpeedSec: Float = 3.5f,
+    val preloadPages: Int = 4,
+    val customBrightnessEnabled: Boolean = false,
+    val customBrightnessValue: Int = 0,
+    val enhanceColors: Boolean = false,
+    val enhanceProfile: String = "Manga",
+    val colorFilterEnabled: Boolean = false,
+    val colorFilterR: Int = 255,
+    val colorFilterG: Int = 220,
+    val colorFilterB: Int = 170,
+    val colorFilterA: Int = 48,
+    val grayscale: Boolean = false,
+    val invertColors: Boolean = false,
+    val imageFilterQuality: Int = 2,
+    val preferSettingsSheet: Boolean = false
+)
+
+data class PlayerEpisodeSession(
+    val extension: ExtensionItem? = null,
+    val seriesTitle: String = "",
+    val episodes: List<ExtensionMediaItem> = emptyList(),
+    val currentEpisodeNumber: Int = 1,
+    val currentEpisodeTitle: String = "",
+    val currentEpisodeUrl: String = "",
+    val links: List<ExtensionStreamLink> = emptyList()
 )
 
 data class ExtensionPage(

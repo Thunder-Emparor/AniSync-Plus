@@ -444,6 +444,7 @@ fun MediaDetailsScreen(
                                                 links.firstOrNull { it.name.equals(saved, ignoreCase = true) }
                                             }
                                             if (autoMatched != null) {
+                                                extViewModel.repository.markActivePlayback(src, mediaTitle, item, links)
                                                 onPlayEpisode(
                                                     targetId,
                                                     mediaTitle,
@@ -494,7 +495,9 @@ fun MediaDetailsScreen(
                         }
                         serverSheetSource = null
                         serverSheetItem = null
+                        val currentLinks = serverSheetLinks
                         serverSheetLinks = emptyList()
+                        extViewModel.repository.markActivePlayback(src, mediaTitle, ep, currentLinks)
                         onPlayEpisode(
                             targetId,
                             mediaTitle,

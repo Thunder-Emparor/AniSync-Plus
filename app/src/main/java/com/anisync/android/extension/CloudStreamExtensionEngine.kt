@@ -447,10 +447,18 @@ class CloudStreamExtensionEngine(
             worker.cancel()
 
             val firstSub = subtitles.firstOrNull()?.url
-            val subCount = subtitles.size
+            val mappedSubs = subtitles.map {
+                ExtensionSubtitleTrack(
+                    url = it.url,
+                    label = it.lang.ifBlank { "Subtitle" },
+                    language = it.lang
+                )
+            }
+            val subCount = mappedSubs.size
             val finalLinks = links.values.map {
                 it.copy(
                     subtitleUrl = it.subtitleUrl ?: firstSub,
+                    subtitles = mappedSubs,
                     subtitleCount = subCount
                 )
             }

@@ -84,6 +84,27 @@ class ExtensionRepository @Inject constructor(
     private val _sandboxMode = MutableStateFlow(prefs.getBoolean(KEY_SANDBOX_MODE, true))
     val sandboxMode: StateFlow<Boolean> = _sandboxMode.asStateFlow()
 
+    private val _playerSettings = MutableStateFlow(loadPlayerSettings())
+    val playerSettings: StateFlow<PlayerSettingsConfig> = _playerSettings.asStateFlow()
+
+    private val _readerSettings = MutableStateFlow(loadReaderSettings())
+    val readerSettings: StateFlow<ReaderSettingsConfig> = _readerSettings.asStateFlow()
+
+    private val _episodeSession = MutableStateFlow(PlayerEpisodeSession())
+    val episodeSession: StateFlow<PlayerEpisodeSession> = _episodeSession.asStateFlow()
+
+    fun updatePlayerSettings(transform: (PlayerSettingsConfig) -> PlayerSettingsConfig) {
+        val updated = transform(_playerSettings.value)
+        _playerSettings.value = updated
+        prefs.edit().putString(KEY_PLAYER_SETTINGS, json.encodeToString(updated)).apply()
+    }
+
+    fun updateReaderSettings(transform: (ReaderSettingsConfig) -> ReaderSettingsConfig) {
+        val updated = transform(_readerSettings.value)
+        _readerSettings.value = updated
+        prefs.edit().putString(KEY_READER_SETTINGS, json.encodeToString(updated)).apply()
+    }
+
     fun setAutoSelectSource(enabled: Boolean) {
         _autoSelectSource.value = enabled
         prefs.edit().putBoolean(KEY_AUTO_SELECT, enabled).apply()
@@ -133,6 +154,7 @@ class ExtensionRepository @Inject constructor(
         ExtensionEngine.MIHON -> mihonEngine.getDetailsAndChapters(extension, itemUrl, fallbackTitle, fallbackCover)
             .also { res -> res.getOrNull()?.items?.let { rememberChapterSequence(extension.name, it) } }
         ExtensionEngine.CLOUDSTREAM -> cloudStreamEngine.getDetailsAndEpisodes(extension, itemUrl, fallbackTitle, fallbackCover)
+            .also { res -> res.getOrNull()?.items?.let { rememberEpisodeSequence(extension, fallbackTitle, it) } }
     }
 
     /**
@@ -330,7 +352,11 @@ class ExtensionRepository @Inject constructor(
     suspend fun getEpisodesForShow(
         extension: ExtensionItem,
         showUrl: String
-    ): Result<List<ExtensionMediaItem>> = cloudStreamEngine.getEpisodes(extension, showUrl)
+    ): Result<List<ExtensionMediaItem>> = cloudStreamEngine.getEpisodes(extension, showUrl).also { res ->
+        res.getOrNull()?.let { list ->
+            rememberEpisodeSequence(extension, "", list)
+        }
+    }
 
     suspend fun getPagesForChapter(
         extension: ExtensionItem,
@@ -340,15 +366,72 @@ class ExtensionRepository @Inject constructor(
     suspend fun loadStreamLinks(
         extension: ExtensionItem,
         episodeUrl: String
-    ): Result<List<ExtensionStreamLink>> = cloudStreamEngine.loadLinks(extension, episodeUrl)
+    ): Result<List<ExtensionStreamLink>> = cloudStreamEngine.loadLinks(extension, episodeUrl).also { res ->
+        res.getOrNull()?.let { links ->
+            val current = _episodeSession.value
+            val matchedEp = current.episodes.find { it.url == episodeUrl }
+            _episodeSession.value = current.copy(
+                extension = extension,
+                currentEpisodeUrl = episodeUrl,
+                currentEpisodeNumber = matchedEp?.number ?: current.currentEpisodeNumber,
+                currentEpisodeTitle = matchedEp?.title ?: current.currentEpisodeTitle,
+                links = links
+            )
+        }
+    }
 
     private val recentChapterLists = ConcurrentHashMap<String, List<ExtensionMediaItem>>()
+
+    fun rememberEpisodeSequence(
+        extension: ExtensionItem,
+        seriesTitle: String,
+        episodes: List<ExtensionMediaItem>
+    ) {
+        if (episodes.isEmpty()) return
+        val current = _episodeSession.value
+        _episodeSession.value = current.copy(
+            extension = extension,
+            seriesTitle = seriesTitle.ifBlank { current.seriesTitle },
+            episodes = episodes
+        )
+    }
+
+    fun markActivePlayback(
+        extension: ExtensionItem,
+        seriesTitle: String,
+        episode: ExtensionMediaItem,
+        links: List<ExtensionStreamLink>
+    ) {
+        val current = _episodeSession.value
+        _episodeSession.value = current.copy(
+            extension = extension,
+            seriesTitle = seriesTitle.ifBlank { current.seriesTitle },
+            currentEpisodeNumber = episode.number,
+            currentEpisodeTitle = episode.title,
+            currentEpisodeUrl = episode.url,
+            links = links
+        )
+    }
+
+    fun findAdjacentEpisode(currentNumber: Int, delta: Int): ExtensionMediaItem? {
+        val list = _episodeSession.value.episodes
+        if (list.isEmpty()) return null
+        val idx = list.indexOfFirst { it.number == currentNumber }
+        if (idx < 0) return null
+        return list.getOrNull(idx + delta)
+    }
 
     fun rememberChapterSequence(sourceName: String, chapters: List<ExtensionMediaItem>) {
         if (sourceName.isNotBlank() && chapters.isNotEmpty()) {
             recentChapterLists[sourceName] = chapters
         }
     }
+
+    fun getChapterSequence(sourceName: String): List<ExtensionMediaItem> =
+        recentChapterLists[sourceName].orEmpty()
+
+    fun findExtensionByName(sourceName: String): ExtensionItem? =
+        _extensions.value.find { it.name == sourceName }
 
     fun findAdjacentChapter(sourceName: String, currentChapterUrl: String, currentNumber: Int, delta: Int): ExtensionMediaItem? {
         val list = recentChapterLists[sourceName] ?: return null
@@ -762,10 +845,24 @@ class ExtensionRepository @Inject constructor(
         return digest.joinToString("") { "%02x".format(it) }.take(32)
     }
 
+    private fun loadPlayerSettings(): PlayerSettingsConfig {
+        val saved = prefs.getString(KEY_PLAYER_SETTINGS, null) ?: return PlayerSettingsConfig()
+        return runCatching { json.decodeFromString<PlayerSettingsConfig>(saved) }
+            .getOrDefault(PlayerSettingsConfig())
+    }
+
+    private fun loadReaderSettings(): ReaderSettingsConfig {
+        val saved = prefs.getString(KEY_READER_SETTINGS, null) ?: return ReaderSettingsConfig()
+        return runCatching { json.decodeFromString<ReaderSettingsConfig>(saved) }
+            .getOrDefault(ReaderSettingsConfig())
+    }
+
     private companion object {
         const val KEY_REPOS = "repos_json"
         const val KEY_EXTS = "exts_json"
         const val KEY_AUTO_SELECT = "auto_select_source"
         const val KEY_SANDBOX_MODE = "mihon_sandbox_mode"
+        const val KEY_PLAYER_SETTINGS = "player_settings_json"
+        const val KEY_READER_SETTINGS = "reader_settings_json"
     }
 }
