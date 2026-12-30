@@ -94,19 +94,22 @@ fun VideoPlayerScreen(
     userAgent: String = "",
     onBackClick: () -> Unit,
     onProgressAutoSync: (mediaId: Int, episodeNumber: Int) -> Unit = { _, _ -> },
-    onEpisodeStep: (delta: Int) -> Unit = {}
+    onEpisodeStep: (delta: Int) -> Unit = {},
+    extViewModel: com.anisync.android.presentation.extensions.ExtensionSettingsViewModel =
+        androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel()
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
     val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    val sharedHttpClient = extViewModel.repository.httpClient
 
-    val exoPlayer = remember(streamUrl, referer, origin, userAgent) {
+    val exoPlayer = remember(streamUrl, referer, origin, userAgent, sharedHttpClient) {
         val headers = buildMap<String, String> {
             if (referer.isNotBlank()) put("Referer", referer)
             if (origin.isNotBlank()) put("Origin", origin)
             if (userAgent.isNotBlank()) put("User-Agent", userAgent)
         }
-        val okHttpFactory = OkHttpDataSource.Factory(OkHttpClient()).apply {
+        val okHttpFactory = OkHttpDataSource.Factory(sharedHttpClient).apply {
             if (headers.isNotEmpty()) setDefaultRequestProperties(headers)
         }
         ExoPlayer.Builder(context)

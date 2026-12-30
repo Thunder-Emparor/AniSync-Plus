@@ -73,8 +73,13 @@ import javax.inject.Inject
 
 @HiltViewModel
 class ExtensionSettingsViewModel @Inject constructor(
-    val repository: ExtensionRepository
-) : ViewModel()
+    val repository: ExtensionRepository,
+    private val libraryRepository: com.anisync.android.domain.LibraryRepository
+) : ViewModel() {
+    suspend fun syncProgressLocal(mediaId: Int, progress: Int) {
+        libraryRepository.updateProgressLocal(mediaId, progress)
+    }
+}
 
 /**
  * AnymeX-style Extension Settings & Repository Manager backed by Yugen's CloudStream / Mihon
@@ -457,7 +462,7 @@ private fun AddRepositoryDialog(
                             if (selectedType == ExtensionType.ANIME) {
                                 "https://.../repo.json"
                             } else {
-                                "https://.../index.min.json"
+                                "https://.../index.pb or index.min.json"
                             }
                         )
                     },

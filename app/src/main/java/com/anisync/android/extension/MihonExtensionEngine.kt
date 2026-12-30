@@ -34,51 +34,101 @@ class MihonExtensionEngine(
     private val loadedSources = mutableMapOf<String, Any>()
 
     /**
-     * Fetches and parses a real Mihon `index.min.json` repository manifest.
+     * Fetches and parses a real Mihon repository manifest.
+     * Supports:
+     * - `index.min.json` directly
+     * - `index.pb` (e.g., Keiyoushi's protobuf URL) by resolving the sibling `index.min.json`
+     * - Bare repository base URL (appends `/index.min.json`)
      */
     suspend fun fetchRepository(repoUrl: String): Result<List<ExtensionItem>> = withContext(Dispatchers.IO) {
         runCatching {
-            val normalizedUrl = repoUrl.trim()
-            val repoBase = normalizedUrl.substringBeforeLast('/')
-            val request = Request.Builder()
-                .url(normalizedUrl)
-                .header("User-Agent", ExtensionMediaItem.DEFAULT_USER_AGENT)
-                .build()
-            httpClient.newCall(request).execute().use { response ->
-                check(response.isSuccessful) { "HTTP ${response.code} fetching Mihon index: $normalizedUrl" }
-                val raw = response.body.string()
-                val arr = json.parseToJsonElement(raw).jsonArray
-                arr.mapNotNull { element ->
-                    val obj = element.jsonObject
-                    val pkg = obj["pkg"]?.jsonPrimitive?.content ?: return@mapNotNull null
-                    val rawName = obj["name"]?.jsonPrimitive?.content ?: pkg
-                    val name = rawName.removePrefix("Tachiyomi: ").removePrefix("Mihon: ")
-                    val apk = obj["apk"]?.jsonPrimitive?.content ?: return@mapNotNull null
-                    val version = obj["version"]?.jsonPrimitive?.content ?: "1.0"
-                    val code = obj["code"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
-                    val lang = obj["lang"]?.jsonPrimitive?.content?.uppercase() ?: "EN"
-                    val nsfw = obj["nsfw"]?.jsonPrimitive?.content == "1"
-                    val sourcesCount = obj["sources"]?.jsonArray?.size ?: 1
-                    val downloadUrl = if (apk.startsWith("http")) apk else "$repoBase/apk/$apk"
-                    val iconUrl = "$repoBase/icon/$pkg.png"
-                    ExtensionItem(
-                        id = "mh_$pkg",
-                        name = name,
-                        pkgName = pkg,
-                        type = ExtensionType.MANGA,
-                        engine = ExtensionEngine.MIHON,
-                        language = lang,
-                        version = "v$version",
-                        latestVersion = "v$version",
-                        versionCode = code,
-                        status = ExtensionStatus.AVAILABLE,
-                        downloadUrl = downloadUrl,
-                        iconUrl = iconUrl,
-                        repoUrl = normalizedUrl,
-                        sourceCount = sourcesCount,
-                        isNsfw = nsfw
-                    )
+            val trimmed = repoUrl.trim().trimEnd('/')
+            val candidates = when {
+                trimmed.endsWith("index.pb", ignoreCase = true) -> listOf(
+                    trimmed.removeSuffix("index.pb") + "index.min.json",
+                    trimmed.removeSuffix("index.pb") + "index.json"
+                )
+                trimmed.endsWith(".pb", ignoreCase = true) -> listOf(
+                    trimmed.substringBeforeLast('/') + "/index.min.json",
+                    trimmed.substringBeforeLast('/') + "/index.json"
+                )
+                trimmed.endsWith(".json", ignoreCase = true) -> listOf(trimmed)
+                else -> listOf("$trimmed/index.min.json", "$trimmed/index.json")
+            }
+
+            var raw: String? = null
+            var resolvedUrl = candidates.first()
+            var lastError: String? = null
+
+            for (candidate in candidates) {
+                val request = Request.Builder()
+                    .url(candidate)
+                    .header("User-Agent", ExtensionMediaItem.DEFAULT_USER_AGENT)
+                    .build()
+                runCatching {
+                    httpClient.newCall(request).execute().use { response ->
+                        if (response.isSuccessful) {
+                            val body = response.body.string()
+                            if (body.trimStart().startsWith("[")) {
+                                raw = body
+                                resolvedUrl = candidate
+                            } else {
+                                lastError = "Unexpected non-JSON manifest at $candidate"
+                            }
+                        } else {
+                            lastError = "HTTP ${response.code} at $candidate"
+                        }
+                    }
+                }.onFailure { err ->
+                    lastError = err.message
                 }
+                if (raw != null) break
+            }
+
+            val jsonText = raw ?: error(lastError ?: "Could not fetch Mihon repository index from $trimmed")
+            val repoBase = resolvedUrl.substringBeforeLast('/')
+            val arr = json.parseToJsonElement(jsonText).jsonArray
+            arr.mapNotNull { element ->
+                val obj = element.jsonObject
+                val pkg = obj["pkg"]?.jsonPrimitive?.content ?: return@mapNotNull null
+                val rawName = obj["name"]?.jsonPrimitive?.content ?: pkg
+                val name = rawName.removePrefix("Tachiyomi: ").removePrefix("Mihon: ")
+                val apk = obj["apk"]?.jsonPrimitive?.content ?: return@mapNotNull null
+                val version = obj["version"]?.jsonPrimitive?.content ?: "1.0"
+                val code = obj["code"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
+                val lang = obj["lang"]?.jsonPrimitive?.content?.uppercase() ?: "EN"
+                val nsfw = obj["nsfw"]?.jsonPrimitive?.content == "1"
+                val sourcesCount = obj["sources"]?.jsonArray?.size ?: 1
+                val downloadUrl = if (apk.startsWith("http")) apk else "$repoBase/apk/$apk"
+                val iconUrl = "$repoBase/icon/$pkg.png"
+                ExtensionItem(
+                    id = "mh_$pkg",
+                    name = name,
+                    pkgName = pkg,
+                    type = ExtensionType.MANGA,
+                    engine = ExtensionEngine.MIHON,
+                    language = lang,
+                    version = "v$version",
+                    latestVersion = "v$version",
+                    versionCode = code,
+                    status = ExtensionStatus.AVAILABLE,
+                    downloadUrl = downloadUrl,
+                    iconUrl = iconUrl,
+                    repoUrl = trimmed,
+                    sourceCount = sourcesCount,
+                    isNsfw = nsfw
+                )
+            }
+        }
+    }
+
+    /**
+     * Evicts cached ClassLoader/source instances for packages no longer installed on device.
+     */
+    fun evictUninstalled(installedPkgNames: Set<String>) {
+        loadedSources.keys.toList().forEach { pkg ->
+            if (pkg !in installedPkgNames) {
+                loadedSources.remove(pkg)
             }
         }
     }

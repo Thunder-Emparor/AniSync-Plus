@@ -570,5 +570,6 @@ data class MangaReader(
     val mediaId: Int,
     val title: String,
     val chapterNumber: Int,
-    val sourceName: String
+    val sourceName: String,
+    val chapterUrl: String = ""
 )

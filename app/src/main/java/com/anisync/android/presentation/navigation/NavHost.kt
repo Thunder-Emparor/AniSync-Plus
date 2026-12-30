@@ -13,6 +13,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -459,9 +460,9 @@ fun AniSyncNavHost(
                             VideoPlayer(mediaId, title, ep, streamUrl, referer, origin, userAgent)
                         )
                     },
-                    onReadChapter = { mediaId, title, chapter, sourceName ->
+                    onReadChapter = { mediaId, title, chapter, sourceName, chapterUrl ->
                         navController.navigate(
-                            MangaReader(mediaId, title, chapter, sourceName)
+                            MangaReader(mediaId, title, chapter, sourceName, chapterUrl)
                         )
                     },
                     onOpenExtensionSettings = { navController.navigate(ExtensionSettings) },
@@ -1232,6 +1233,9 @@ fun AniSyncNavHost(
             // Built-in Media3 ExoPlayer Video Player (AnymeX UI + OkHttpDataSource headers)
             page<VideoPlayer>(transitions) { backStackEntry ->
                 val route: VideoPlayer = backStackEntry.toRoute()
+                val extVm: com.anisync.android.presentation.extensions.ExtensionSettingsViewModel =
+                    androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel()
+                val syncScope = androidx.compose.runtime.rememberCoroutineScope()
                 com.anisync.android.presentation.player.VideoPlayerScreen(
                     mediaId = route.mediaId,
                     title = route.title,
@@ -1240,19 +1244,29 @@ fun AniSyncNavHost(
                     referer = route.referer,
                     origin = route.origin,
                     userAgent = route.userAgent,
-                    onBackClick = popBack
+                    onBackClick = popBack,
+                    onProgressAutoSync = { mId, ep ->
+                        syncScope.launch { extVm.syncProgressLocal(mId, ep) }
+                    }
                 )
             }
 
             // Built-in Manga Reader (Yugen fast preloader/cache + AnymeX HUD)
             page<MangaReader>(transitions) { backStackEntry ->
                 val route: MangaReader = backStackEntry.toRoute()
+                val extVm: com.anisync.android.presentation.extensions.ExtensionSettingsViewModel =
+                    androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel()
+                val syncScope = androidx.compose.runtime.rememberCoroutineScope()
                 com.anisync.android.presentation.reader.MangaReaderScreen(
                     mediaId = route.mediaId,
                     title = route.title,
                     chapterNumber = route.chapterNumber,
                     sourceName = route.sourceName,
-                    onBackClick = popBack
+                    chapterUrl = route.chapterUrl,
+                    onBackClick = popBack,
+                    onChapterAutoSync = { mId, ch ->
+                        syncScope.launch { extVm.syncProgressLocal(mId, ch) }
+                    }
                 )
             }
         }

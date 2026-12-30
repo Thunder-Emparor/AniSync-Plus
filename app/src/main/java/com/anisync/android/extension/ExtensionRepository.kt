@@ -32,7 +32,7 @@ class ExtensionRepository @Inject constructor(
 ) {
     private val prefs = context.getSharedPreferences("extensions_store_v2", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+    val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .followRedirects(true)
@@ -66,6 +66,8 @@ class ExtensionRepository @Inject constructor(
      * Re-scans PackageManager for newly installed or uninstalled Mihon `tachiyomi.extension` APKs.
      */
     fun rescanInstalledPackages() {
+        val systemMihon = mihonEngine.getInstalledExtensions()
+        mihonEngine.evictUninstalled(systemMihon.map { it.pkgName }.toSet())
         val merged = mergeWithSystemInstalled(_extensions.value)
         _extensions.value = merged
         saveExtensions(merged)

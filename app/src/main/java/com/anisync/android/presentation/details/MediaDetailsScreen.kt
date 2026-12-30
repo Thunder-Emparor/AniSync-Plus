@@ -81,6 +81,8 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -250,7 +252,7 @@ fun MediaDetailsScreen(
     onOpenSearch: (PresetSearch) -> Unit = {},
     onTrailLabel: (TrailLabel) -> Unit = {},
     onPlayEpisode: (mediaId: Int, title: String, episodeNumber: Int, streamUrl: String, referer: String, origin: String, userAgent: String) -> Unit = { _, _, _, _, _, _, _ -> },
-    onReadChapter: (mediaId: Int, title: String, chapterNumber: Int, sourceName: String) -> Unit = { _, _, _, _ -> },
+    onReadChapter: (mediaId: Int, title: String, chapterNumber: Int, sourceName: String, chapterUrl: String) -> Unit = { _, _, _, _, _ -> },
     onOpenExtensionSettings: () -> Unit = {},
     navigationIcon: ImageVector = Icons.AutoMirrored.Filled.ArrowBack,
     viewModel: MediaDetailsViewModel = hiltViewModel(),
@@ -284,6 +286,7 @@ fun MediaDetailsScreen(
         mutableStateOf(com.anisync.android.presentation.details.components.DetailsBottomTab.INFO)
     }
     var selectedSourceId by rememberSaveable { mutableStateOf<String?>(null) }
+    val extScope = rememberCoroutineScope()
 
     // Loading, partial and complete pages are one tree, so data arriving fills sections in place
     // instead of swapping the page. A link with nothing known draws placeholders in every slot.
@@ -718,21 +721,33 @@ fun MediaDetailsScreen(
                                                     },
                                                     onItemClick = { item, srcName ->
                                                         if (isAnime) {
-                                                            onPlayEpisode(
-                                                                details.id,
-                                                                mediaTitle,
-                                                                item.number,
-                                                                item.url,
-                                                                item.referer,
-                                                                item.origin,
-                                                                item.userAgent
-                                                            )
+                                                            val src = activeSource
+                                                            if (src != null) {
+                                                                extScope.launch {
+                                                                    extViewModel.repository.loadStreamLinks(src, item.url)
+                                                                        .onSuccess { links ->
+                                                                            val best = links.firstOrNull()
+                                                                            if (best != null) {
+                                                                                onPlayEpisode(
+                                                                                    details.id,
+                                                                                    mediaTitle,
+                                                                                    item.number,
+                                                                                    best.url,
+                                                                                    best.referer,
+                                                                                    best.origin,
+                                                                                    best.userAgent
+                                                                                )
+                                                                            }
+                                                                        }
+                                                                }
+                                                            }
                                                         } else {
                                                             onReadChapter(
                                                                 details.id,
                                                                 mediaTitle,
                                                                 item.number,
-                                                                srcName
+                                                                srcName,
+                                                                item.url
                                                             )
                                                         }
                                                     },
