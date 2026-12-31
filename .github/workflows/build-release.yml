@@ -80,8 +80,12 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          chmod +x gradlew
-          ./gradlew assembleStableRelease
+          if [ -f ./gradlew ]; then
+            chmod +x gradlew
+            ./gradlew assembleStableRelease
+          else
+            gradle assembleStableRelease
+          fi
 
       - name: Resolve APK file names
         shell: bash
