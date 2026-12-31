@@ -477,7 +477,7 @@ fun MediaDetailsScreen(
                             }
                         }
                     } else if (isNovel || src.type == com.anisync.android.extension.ExtensionType.NOVEL) {
-                        extViewModel.repository.rememberChapterSequence(src.name, onlineItems)
+                        extViewModel.repository.rememberChapterSequence(src.name, playingItems)
                         val targetChapterUrl = completedDl?.let { "local_novel://${it.localPath}" } ?: item.url
                         onReadNovel(
                             targetId,
@@ -487,7 +487,7 @@ fun MediaDetailsScreen(
                             targetChapterUrl
                         )
                     } else {
-                        extViewModel.repository.rememberChapterSequence(src.name, onlineItems)
+                        extViewModel.repository.rememberChapterSequence(src.name, playingItems)
                         val targetChapterUrl = completedDl?.let { "local_chapter://${it.localPath}" } ?: item.url
                         onReadChapter(
                             targetId,

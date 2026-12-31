@@ -3,10 +3,10 @@ package com.anisync.android.tracker
 import android.content.SharedPreferences
 import android.net.Uri
 import android.util.Base64
+import com.anisync.android.domain.DiscoverSection
 import com.anisync.android.domain.Result
 import com.anisync.android.extension.AppContentMode
 import com.anisync.android.extension.TrackerProvider
-import com.anisync.android.presentation.discover.DiscoverSection
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType

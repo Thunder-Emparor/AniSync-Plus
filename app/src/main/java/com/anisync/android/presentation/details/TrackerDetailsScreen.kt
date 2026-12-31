@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -857,18 +858,21 @@ fun TrackerDetailsScreen(
                 }
             }
 
+            val continueItem = remember(onlineItems, trackedEntry) {
+                val nextNum = (trackedEntry?.progress ?: 0) + 1
+                onlineItems.firstOrNull { it.number >= nextNum } ?: onlineItems.firstOrNull()
+            }
             AnymeXDetailsFloatingBar(
                 selectedTab = selectedTab,
                 isAnime = isAnime,
-                activeSource = activeSource,
                 onSelectTab = { selectedTab = it },
-                onQuickPlayResume = {
-                    val nextNum = (trackedEntry?.progress ?: 0) + 1
-                    val target = onlineItems.firstOrNull { it.number >= nextNum } ?: onlineItems.firstOrNull()
-                    if (target != null) launchItem(target, false)
-                    else selectedTab = DetailsBottomTab.MEDIA
-                },
-                modifier = Modifier.align(Alignment.BottomCenter),
+                continueItem = continueItem,
+                continueSeriesTitle = media?.title ?: provider.label,
+                continueThumbnailUrl = media?.coverUrl ?: media?.posterUrl,
+                onContinueClick = continueItem?.let { item -> { launchItem(item, false) } },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding(),
             )
         }
     }

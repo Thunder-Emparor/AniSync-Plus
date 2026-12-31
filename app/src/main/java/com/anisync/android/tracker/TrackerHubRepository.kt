@@ -3,10 +3,10 @@ package com.anisync.android.tracker
 import android.content.Context
 import com.anisync.android.domain.LibraryEntry
 import com.anisync.android.domain.Result
+import com.anisync.android.domain.DiscoverSection
 import com.anisync.android.extension.AppContentMode
 import com.anisync.android.extension.TitleFuzzyMatcher
 import com.anisync.android.extension.TrackerProvider
-import com.anisync.android.presentation.discover.DiscoverSection
 import com.anisync.android.simkl.SimklRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -338,20 +338,7 @@ class TrackerHubRepository @Inject constructor(
     suspend fun syncProgressBySyntheticId(mediaId: Int, unitNumber: Int) {
         val ref = TrackerSyntheticRegistry.resolve(mediaId) ?: return
         if (ref.provider == TrackerProvider.SIMKL) {
-            val isMovie = ref.mediaKind == AppContentMode.TV_MOVIE
-            val item = (simklRepository.fetchDetails(ref.externalId, isMovie) as? Result.Success)?.data
-            val tracked = (if (isMovie) simklRepository.movieList.value else simklRepository.seriesList.value + simklRepository.animeList.value)
-                .firstOrNull { it.simklId == ref.externalId }
-            if (item != null && isLoggedIn(TrackerProvider.SIMKL)) {
-                val targetStatus = if (item.totalEpisodes != null && unitNumber >= item.totalEpisodes) {
-                    "COMPLETED"
-                } else tracked?.status ?: simklRepository.options.value.defaultWatchlistStatus
-                simklRepository.updateStatusAndProgress(
-                    media = item,
-                    alStatus = targetStatus,
-                    episodeProgress = unitNumber,
-                )
-            }
+            simklRepository.syncEpisodeProgressBySyntheticId(mediaId, unitNumber)
             return
         }
         if (!isLoggedIn(ref.provider)) return
