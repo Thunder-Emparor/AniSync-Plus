@@ -101,10 +101,12 @@ data class SimklMediaItem(
             coverUrl = posterUrl,
             progress = progress,
             totalEpisodes = totalEpisodes ?: if (isMovie) 1 else null,
+            totalChapters = null,
+            totalVolumes = null,
             type = MediaType.ANIME,
             status = userStatus,
             mediaStatus = status.uppercase(),
-            score = score,
+            score = score?.toDouble(),
             averageScore = rating?.toFloatOrNull()?.let { (it * 10f).roundToInt() },
             genres = genres,
             bannerUrl = coverUrl ?: posterUrl,
@@ -169,10 +171,12 @@ data class SimklTrackedEntry(
         coverUrl = posterUrl,
         progress = progress,
         totalEpisodes = totalEpisodes ?: if (isMovie) 1 else null,
+        totalChapters = null,
+        totalVolumes = null,
         type = MediaType.ANIME,
         status = toLibraryStatus(),
         mediaStatus = status,
-        score = score?.toFloat(),
+        score = score?.toDouble(),
         averageScore = rating?.toFloatOrNull()?.let { (it * 10f).roundToInt() },
         seasonYear = year,
         updatedAt = updatedAtMs,
@@ -610,9 +614,10 @@ class SimklRepository @Inject constructor(
         var bestItem: SimklMediaItem? = null
         var bestScore = 0f
         for (q in variants) {
-            val results = coroutineScope {
-                categories.map { cat -> async { searchMedia(cat, q, page = 1).getOrNull().orEmpty() } }
-                    .flatMap { it.await() }
+            val results: List<SimklMediaItem> = coroutineScope {
+                categories.map { cat ->
+                    async { (searchMedia(cat, q, page = 1) as? Result.Success)?.data.orEmpty() }
+                }.flatMap { it.await() }
             }
             for (item in results) {
                 val names = listOfNotNull(item.title, item.romajiTitle)

@@ -632,19 +632,21 @@ class MainActivity : AppCompatActivity() {
         if (uri.host == "simkl-auth") {
             val code = uri.getQueryParameter("code") ?: return
             lifecycleScope.launch {
-                val result = simklRepository.get().exchangeAuthCode(code)
-                result.onSuccess { profile ->
-                    Toast.makeText(
-                        this@MainActivity,
-                        "Signed in to Simkl as ${profile.name}",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }.onFailure { err ->
-                    Toast.makeText(
-                        this@MainActivity,
-                        err.message ?: "Simkl sign-in failed",
-                        Toast.LENGTH_LONG
-                    ).show()
+                when (val result = simklRepository.get().exchangeAuthCode(code)) {
+                    is com.anisync.android.domain.Result.Success -> {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Signed in to Simkl as ${result.data.name}",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    is com.anisync.android.domain.Result.Error -> {
+                        Toast.makeText(
+                            this@MainActivity,
+                            result.message.ifBlank { "Simkl sign-in failed" },
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                 }
             }
             return

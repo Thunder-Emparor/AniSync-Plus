@@ -61,6 +61,7 @@ import com.anisync.android.presentation.components.IconTooltip
 import com.anisync.android.presentation.components.UserAvatar
 import com.anisync.android.presentation.components.menu.Menu
 import com.anisync.android.presentation.login.AniListAuth
+import com.anisync.android.presentation.settings.components.SettingsPickerSheet
 import com.anisync.android.simkl.SimklOptionsConfig
 import com.anisync.android.util.AniListUrls
 import com.anisync.android.util.AppLinksUtil
@@ -726,7 +727,7 @@ private fun SimklOptionsContent(
                 items = statusOptions,
                 selected = options.defaultWatchlistStatus,
                 itemLabel = ::simklStatusLabel,
-                onSelect = { chosen ->
+                onSelect = { chosen: String ->
                     onUpdateOptions { it.copy(defaultWatchlistStatus = chosen) }
                     showStatusSheet = false
                 },
