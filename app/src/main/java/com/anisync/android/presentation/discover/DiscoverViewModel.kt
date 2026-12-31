@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
@@ -82,8 +83,13 @@ class DiscoverViewModel @Inject constructor(
         observeTabReselect()
         combine(
             appSettings.contentMode,
+            AppModeSync.activeContentMode,
             AppModeSync.activeTracker
-        ) { mode, tracker -> mode to tracker }
+        ) { settingsMode, syncedMode, tracker ->
+            val effectiveMode = if (tracker.supports(syncedMode)) syncedMode else settingsMode
+            effectiveMode to tracker
+        }
+            .distinctUntilChanged()
             .drop(1)
             .onEach { (mode, tracker) -> onModeOrTrackerChange(mode, tracker) }
             .launchIn(viewModelScope)

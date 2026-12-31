@@ -1,7 +1,5 @@
 package com.anisync.android.presentation.login
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -135,8 +133,7 @@ fun LoginScreen() {
                 ) {
                     BottomActionBar(
                         onClick = {
-                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(AniListAuth.AUTH_URL))
-                            context.startActivity(intent)
+                            com.anisync.android.util.AppLinksUtil.openInBrowser(context, AniListAuth.AUTH_URL)
                         }
                     )
                     OutlinedButton(

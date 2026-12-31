@@ -100,6 +100,17 @@
                     android:host="oauth"
                     android:pathPrefix="/simkl" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="kotatsu" />
+                <data android:host="mal-auth" />
+                <data android:host="mangabaka-auth" />
+                <data android:host="shikimori-auth" />
+                <data android:host="kitsu-auth" />
+                <data android:host="anilist-auth" />
+            </intent-filter>
              <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />

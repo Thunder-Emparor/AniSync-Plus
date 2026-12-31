@@ -180,14 +180,7 @@ fun DiscoverScreen(
 
     val currentMediaType = uiState.mediaType
     val activeContentMode = uiState.contentMode
-    val syncedContentMode by com.anisync.android.extension.AppModeSync.activeContentMode.collectAsStateWithLifecycle()
     val extensionModeActive by com.anisync.android.extension.AppModeSync.extensionModeActive.collectAsStateWithLifecycle()
-
-    LaunchedEffect(syncedContentMode) {
-        if (activeContentMode != syncedContentMode) {
-            viewModel.onAction(DiscoverAction.OnContentModeChange(syncedContentMode))
-        }
-    }
 
     // Separate scroll state memory for Anime, Manga and Novel tabs
     val mainListState =

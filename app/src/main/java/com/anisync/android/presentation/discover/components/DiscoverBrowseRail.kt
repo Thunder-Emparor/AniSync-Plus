@@ -29,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -114,6 +115,11 @@ fun DiscoverBrowseRail(
     onExtensionModeChange: (Boolean) -> Unit = {}
 ) {
     val background = MaterialTheme.colorScheme.background
+    val animeLabel = stringResource(R.string.media_type_anime)
+    val mangaLabel = stringResource(R.string.media_type_manga)
+    val novelLabel = stringResource(R.string.media_type_novel)
+    val onSelectPrimary = remember(onExtensionModeChange) { { onExtensionModeChange(false) } }
+    val onSelectExtensions = remember(onExtensionModeChange) { { onExtensionModeChange(true) } }
     Row(
         modifier = modifier.fillMaxWidth().height(MediaTypeToggleHeight),
         verticalAlignment = Alignment.CenterVertically
@@ -124,9 +130,9 @@ fun DiscoverBrowseRail(
             horizontalArrangement = Arrangement.spacedBy(ConnectedToggleDefaults.Spacing)
         ) {
             val activeLabel = when (contentMode) {
-                AppContentMode.ANIME -> if (activeTracker == TrackerProvider.ANILIST) stringResource(R.string.media_type_anime) else "Anime · ${activeTracker.label}"
-                AppContentMode.MANGA -> if (activeTracker == TrackerProvider.ANILIST) stringResource(R.string.media_type_manga) else "Manga · ${activeTracker.label}"
-                AppContentMode.NOVEL -> if (activeTracker == TrackerProvider.ANILIST) stringResource(R.string.media_type_novel) else "Novel · ${activeTracker.label}"
+                AppContentMode.ANIME -> if (activeTracker == TrackerProvider.ANILIST) animeLabel else "$animeLabel · ${activeTracker.label}"
+                AppContentMode.MANGA -> if (activeTracker == TrackerProvider.ANILIST) mangaLabel else "$mangaLabel · ${activeTracker.label}"
+                AppContentMode.NOVEL -> if (activeTracker == TrackerProvider.ANILIST) novelLabel else "$novelLabel · ${activeTracker.label}"
                 AppContentMode.TV_MOVIE -> "TV & Movie"
             }
             val activeIcon = when (contentMode) {
@@ -142,7 +148,7 @@ fun DiscoverBrowseRail(
                 leading = true,
                 showLabel = true,
                 height = MediaTypeToggleHeight,
-                onClick = { onExtensionModeChange(false) }
+                onClick = onSelectPrimary
             )
             ConnectedToggleSegment(
                 icon = Icons.Default.Extension,
@@ -151,7 +157,7 @@ fun DiscoverBrowseRail(
                 leading = false,
                 showLabel = true,
                 height = MediaTypeToggleHeight,
-                onClick = { onExtensionModeChange(true) }
+                onClick = onSelectExtensions
             )
         }
 
@@ -165,7 +171,9 @@ fun DiscoverBrowseRail(
             ) {
                 Spacer(Modifier.width(8.dp))
                 browseChipsFor(mediaType, contentMode).forEach { chip ->
-                    BrowseChipItem(chip = chip, onClick = { onChipClick(chip) })
+                    key(chip) {
+                        BrowseChipItem(chip = chip, onClick = { onChipClick(chip) })
+                    }
                 }
             }
             // The chips run under the toggle and off the right edge; both ends get a fade so the

@@ -1,8 +1,7 @@
 package com.anisync.android.presentation.profile
 
-import android.content.Intent
-import android.net.Uri
 import android.os.SystemClock
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
@@ -26,6 +25,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -55,6 +56,10 @@ import com.anisync.android.presentation.profile.components.EditProfileSheet
 import com.anisync.android.presentation.profile.components.ProfileAccounts
 import com.anisync.android.presentation.profile.components.ProfileLoadingSkeleton
 import com.anisync.android.presentation.profile.components.CancelFollowRequestDialog
+import com.anisync.android.presentation.profile.components.GuestTrackingProfilePage
+import com.anisync.android.presentation.profile.components.KitsuProfileSignInDialog
+import com.anisync.android.presentation.profile.components.LocalOtherTrackersPanel
+import com.anisync.android.presentation.profile.components.OtherTrackingProfilesOverviewShelf
 import com.anisync.android.presentation.profile.components.UnfollowDialog
 import com.anisync.android.presentation.review.ReviewHandoffs
 import com.anisync.android.presentation.util.LocalAdaptiveInfo
@@ -85,7 +90,8 @@ fun ProfileScreen(
     onOpenRecap: (String) -> Unit = {},
     onBackClick: (() -> Unit)? = null,
     navController: NavHostController? = null,
-    viewModel: ProfileViewModel = hiltViewModel()
+    viewModel: ProfileViewModel = hiltViewModel(),
+    trackerViewModel: com.anisync.android.presentation.settings.SimklSettingsViewModel = hiltViewModel(),
 ) {
     val ownProfile = isOwnProfile || viewModel.showsViewer
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -93,6 +99,7 @@ fun ProfileScreen(
     val dockRequest by viewModel.dockRequest.collectAsStateWithLifecycle()
     val heldPrivatePost by viewModel.heldPrivatePost.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val appSettings = com.anisync.android.presentation.util.LocalAppSettings.current
     val accounts by viewModel.accounts.collectAsStateWithLifecycle()
     val activeAccountId by viewModel.activeAccountId.collectAsStateWithLifecycle()
     val unreadNotificationCount = uiState.unreadNotificationCount
@@ -102,10 +109,49 @@ fun ProfileScreen(
             activeAccountId = activeAccountId,
             unreadNotificationCount = unreadNotificationCount,
             onSwitch = viewModel::switchAccount,
-            onAddAccount = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AniListAuth.AUTH_URL))) },
+            onAddAccount = { com.anisync.android.util.AppLinksUtil.openInBrowser(context, AniListAuth.AUTH_URL) },
             onManageAccounts = onManageAccounts
         )
     }.takeIf { ownProfile }
+
+    val activeTracker by com.anisync.android.extension.AppModeSync.activeTracker.collectAsStateWithLifecycle()
+    val simklProfile by trackerViewModel.profile.collectAsStateWithLifecycle()
+    val simklMovies by trackerViewModel.simklRepository.movieList.collectAsStateWithLifecycle()
+    val simklSeries by trackerViewModel.simklRepository.seriesList.collectAsStateWithLifecycle()
+    val simklAnime by trackerViewModel.simklRepository.animeList.collectAsStateWithLifecycle()
+    val simklBusy by trackerViewModel.isBusy.collectAsStateWithLifecycle()
+    val simklSyncing by trackerViewModel.isSyncingLists.collectAsStateWithLifecycle()
+    val trackerProfiles by trackerViewModel.trackerProfiles.collectAsStateWithLifecycle()
+    val trackerLibraries by trackerViewModel.trackerLibraries.collectAsStateWithLifecycle()
+    val syncingTrackers by trackerViewModel.syncingTrackers.collectAsStateWithLifecycle()
+    val trackerMessage by trackerViewModel.statusMessage.collectAsStateWithLifecycle()
+
+    var showKitsuLoginDialog by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(trackerMessage) {
+        val msg = trackerMessage ?: return@LaunchedEffect
+        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        trackerViewModel.clearMessage()
+    }
+
+    val connectExternalTracker: (com.anisync.android.extension.TrackerProvider) -> Unit = { provider ->
+        when (provider) {
+            com.anisync.android.extension.TrackerProvider.ANILIST -> {
+                com.anisync.android.util.AppLinksUtil.openInBrowser(context, AniListAuth.AUTH_URL)
+            }
+            com.anisync.android.extension.TrackerProvider.KITSU -> {
+                showKitsuLoginDialog = true
+            }
+            else -> {
+                val url = trackerViewModel.trackerHubRepository.buildAuthorizeUrl(provider)
+                if (url != null) {
+                    com.anisync.android.util.AppLinksUtil.openInBrowser(context, url)
+                } else {
+                    Toast.makeText(context, "Unable to build ${provider.label} auth URL", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
 
     // Hoisted above the adaptive layout switch so resizing across breakpoints keeps the open detail.
     var selectedTarget by rememberSaveable(stateSaver = ProfileTargetSaver) {
@@ -192,6 +238,30 @@ fun ProfileScreen(
     }
 
     ProfileColorThemeOverride(profileColor = profileColor) {
+    CompositionLocalProvider(
+        LocalOtherTrackersPanel provides if (ownProfile) {
+            {
+                OtherTrackingProfilesOverviewShelf(
+                    activeTracker = activeTracker,
+                    simklProfile = simklProfile,
+                    simklMovieCount = simklMovies.size,
+                    simklSeriesCount = simklSeries.size,
+                    simklAnimeCount = simklAnime.size,
+                    simklSyncing = simklBusy || simklSyncing,
+                    trackerProfiles = trackerProfiles,
+                    trackerLibraries = trackerLibraries,
+                    syncingTrackers = syncingTrackers,
+                    isLoggedIn = trackerViewModel.trackerHubRepository::isLoggedIn,
+                    onConnect = connectExternalTracker,
+                    onSync = trackerViewModel::refreshTracker,
+                    onLogout = trackerViewModel::logoutTracker,
+                    onSelectActive = { appSettings.setTrackerProvider(it) },
+                    onOpenWeb = { url -> com.anisync.android.util.AppLinksUtil.openInBrowser(context, url) },
+                    onOpenSettings = onNavigateToSettings,
+                )
+            }
+        } else null
+    ) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0)
@@ -205,48 +275,27 @@ fun ProfileScreen(
             val errorText = uiState.errorMessage
             when {
                 ownProfile && activeAccountId == null && profile == null -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 28.dp),
-                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        androidx.compose.material3.Icon(
-                            imageVector = Icons.Outlined.Lock,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(bottom = 12.dp),
-                        )
-                        Text(
-                            text = "Browsing without AniList",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = "Use Extensions, Downloads, Simkl, Kitsu, MAL, MangaBaka, or Shikimori anytime, or sign in to sync your AniList profile.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                            modifier = Modifier.padding(top = 8.dp, bottom = 20.dp),
-                        )
-                        androidx.compose.material3.Button(
-                            onClick = {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AniListAuth.AUTH_URL)))
-                            },
-                            modifier = Modifier.fillMaxWidth(0.75f),
-                        ) {
-                            Text("Sign in with AniList")
-                        }
-                        androidx.compose.material3.OutlinedButton(
-                            onClick = onNavigateToSettings,
-                            modifier = Modifier
-                                .padding(top = 10.dp)
-                                .fillMaxWidth(0.75f),
-                        ) {
-                            Text("Open Settings")
-                        }
-                    }
+                    GuestTrackingProfilePage(
+                        activeTracker = activeTracker,
+                        simklProfile = simklProfile,
+                        simklMovieCount = simklMovies.size,
+                        simklSeriesCount = simklSeries.size,
+                        simklAnimeCount = simklAnime.size,
+                        simklSyncing = simklBusy || simklSyncing,
+                        trackerProfiles = trackerProfiles,
+                        trackerLibraries = trackerLibraries,
+                        syncingTrackers = syncingTrackers,
+                        isLoggedIn = trackerViewModel.trackerHubRepository::isLoggedIn,
+                        onSignInAniList = {
+                            com.anisync.android.util.AppLinksUtil.openInBrowser(context, AniListAuth.AUTH_URL)
+                        },
+                        onConnectTracker = connectExternalTracker,
+                        onSyncTracker = trackerViewModel::refreshTracker,
+                        onLogoutTracker = trackerViewModel::logoutTracker,
+                        onSelectActiveTracker = { appSettings.setTrackerProvider(it) },
+                        onOpenWeb = { url -> com.anisync.android.util.AppLinksUtil.openInBrowser(context, url) },
+                        onOpenSettings = onNavigateToSettings,
+                    )
                 }
 
                 uiState.isLoading && profile == null -> {
@@ -325,6 +374,17 @@ fun ProfileScreen(
             }
         }
     }
+    }
+    }
+
+    if (showKitsuLoginDialog) {
+        KitsuProfileSignInDialog(
+            onDismiss = { showKitsuLoginDialog = false },
+            onSignIn = { username, password ->
+                showKitsuLoginDialog = false
+                trackerViewModel.loginKitsu(username, password)
+            },
+        )
     }
 
     val profile = uiState.profile

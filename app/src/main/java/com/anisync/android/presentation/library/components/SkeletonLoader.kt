@@ -312,7 +312,7 @@ fun SkeletonGrid(
         modifier = modifier.fillMaxSize(),
         userScrollEnabled = false
     ) {
-        items(itemCount) {
+        items(itemCount, key = { "skel_grid_$it" }, contentType = { "skeleton" }) {
             SkeletonGridCard()
         }
     }
@@ -335,7 +335,7 @@ fun SkeletonList(
         modifier = modifier.fillMaxSize(),
         userScrollEnabled = false
     ) {
-        items(itemCount) {
+        items(itemCount, key = { "skel_list_$it" }, contentType = { "skeleton" }) {
             SkeletonListCard()
         }
     }

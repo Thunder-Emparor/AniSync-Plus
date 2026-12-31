@@ -927,6 +927,7 @@ private fun OverviewLead(
                 onClick = { onAction(ProfileAction.SetStatusComposerVisible(true)) }
             )
             if (profile.bannerUrl == null) PicturePrompt()
+            com.anisync.android.presentation.profile.components.LocalOtherTrackersPanel.current?.invoke()
         }
         if (!isOwnProfile && comparison == null && uiState.isUserAnimeListLoading && uiState.viewerEntries.isNotEmpty()) {
             OverviewCompareCardLoading(

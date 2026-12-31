@@ -44,7 +44,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.core.net.toUri
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -300,11 +299,7 @@ fun OnboardingScreen(
         if (uiState.showSignInSheet) {
             SignInSheet(
                 onOpenAniList = {
-                    runCatching {
-                        context.startActivity(
-                            Intent(Intent.ACTION_VIEW, AniListAuth.AUTH_URL.toUri())
-                        )
-                    }
+                    AppLinksUtil.openInBrowser(context, AniListAuth.AUTH_URL)
                 },
                 onDismiss = { viewModel.onAction(OnboardingAction.DismissSignInSheet) }
             )

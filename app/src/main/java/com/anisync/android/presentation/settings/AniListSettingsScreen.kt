@@ -1,7 +1,5 @@
 package com.anisync.android.presentation.settings
 
-import android.content.Intent
-import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -129,7 +127,7 @@ fun AniListSettingsScreen(
     }
 
     fun launchOAuth() {
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AniListAuth.AUTH_URL)))
+        AppLinksUtil.openInBrowser(context, AniListAuth.AUTH_URL)
     }
 
     fun launchSimklOAuth() {
@@ -242,7 +240,7 @@ fun AniListSettingsScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Enter your Simkl App Client ID & Secret (redirect URI: anisync://simkl-auth). Leave blank to use the build's default secrets.",
+                        text = "Enter your Simkl App Client ID & Secret (PKCE redirect: com.kotatsu.deepsync://oauth/simkl, or secret redirect: anisync://simkl-auth). Leave blank to use the built-in Yugen PKCE client.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -51,9 +50,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -77,7 +74,6 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.anisync.android.R
 import com.anisync.android.extension.AppContentMode
@@ -86,7 +82,6 @@ import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.hypot
-import kotlin.math.roundToInt
 import kotlin.math.sin
 
 private data class HaloNode(
@@ -427,16 +422,15 @@ fun HaloOneThumbSwitcher(
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopStart)
-                            .offset {
-                                IntOffset(
-                                    x = (hubCenterPx.x + curX - pillHalfWPx).roundToInt(),
-                                    y = (hubCenterPx.y + curY - pillHalfHPx).roundToInt(),
-                                )
-                            }
                             .size(width = pillWidthDp, height = pillHeightDp)
-                            .scale(pillScale)
-                            .alpha(p)
-                            .graphicsLayer { rotationZ = pill.tiltDeg }
+                            .graphicsLayer {
+                                translationX = hubCenterPx.x + curX - pillHalfWPx
+                                translationY = hubCenterPx.y + curY - pillHalfHPx
+                                scaleX = pillScale
+                                scaleY = pillScale
+                                rotationZ = pill.tiltDeg
+                                alpha = p
+                            }
                             .clip(CircleShape)
                             .background(containerColor)
                             .border(
@@ -518,15 +512,14 @@ fun HaloOneThumbSwitcher(
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopStart)
-                            .offset {
-                                IntOffset(
-                                    x = (hubCenterPx.x + curX - nodeHalfPx).roundToInt(),
-                                    y = (hubCenterPx.y + curY - nodeHalfPx).roundToInt(),
-                                )
-                            }
                             .size(nodeSizeDp)
-                            .scale(nodeScale)
-                            .alpha(nodeAlpha)
+                            .graphicsLayer {
+                                translationX = hubCenterPx.x + curX - nodeHalfPx
+                                translationY = hubCenterPx.y + curY - nodeHalfPx
+                                scaleX = nodeScale
+                                scaleY = nodeScale
+                                alpha = nodeAlpha
+                            }
                             .clip(CircleShape)
                             .background(containerColor)
                             .border(width = 1.6.dp, color = borderColor, shape = CircleShape)
@@ -558,18 +551,16 @@ fun HaloOneThumbSwitcher(
                 MaterialTheme.colorScheme.onPrimaryContainer
             }
 
+            val orbIdlePeekPx = with(density) { orbIdlePeekOffset.toPx() }
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .offset {
-                        IntOffset(
-                            x = (hubCenterPx.x - orbRadiusPx).roundToInt(),
-                            y = (hubCenterPx.y - orbRadiusPx).roundToInt(),
-                        )
-                    }
-                    .offset(x = orbIdlePeekOffset)
                     .size(orbSizeDp)
-                    .alpha(orbAlpha)
+                    .graphicsLayer {
+                        translationX = hubCenterPx.x - orbRadiusPx + orbIdlePeekPx
+                        translationY = hubCenterPx.y - orbRadiusPx
+                        alpha = orbAlpha
+                    }
                     .clip(CircleShape)
                     .background(orbBgColor)
                     .semantics {

@@ -631,7 +631,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun handleAuthRedirect(intent: Intent?) {
         val uri = intent?.data ?: return
+        val oauthError = uri.getQueryParameter("error_description") ?: uri.getQueryParameter("error")
+
         if (uri.scheme == "com.kotatsu.deepsync" && uri.host == "oauth" && uri.path?.startsWith("/simkl") == true) {
+            intent.data = null
+            if (!oauthError.isNullOrBlank()) {
+                Toast.makeText(this, "Simkl auth failed: $oauthError", Toast.LENGTH_LONG).show()
+                return
+            }
             val code = uri.getQueryParameter("code") ?: return
             lifecycleScope.launch {
                 when (val result = simklRepository.get().exchangeAuthCode(
@@ -656,9 +663,15 @@ class MainActivity : AppCompatActivity() {
             }
             return
         }
-        if (uri.scheme != "anisync") return
+
+        if (uri.scheme != "anisync" && uri.scheme != "kotatsu") return
 
         if (uri.host == "simkl-auth") {
+            intent.data = null
+            if (!oauthError.isNullOrBlank()) {
+                Toast.makeText(this, "Simkl auth failed: $oauthError", Toast.LENGTH_LONG).show()
+                return
+            }
             val code = uri.getQueryParameter("code") ?: return
             lifecycleScope.launch {
                 when (val result = simklRepository.get().exchangeAuthCode(
@@ -691,6 +704,11 @@ class MainActivity : AppCompatActivity() {
             else -> null
         }
         if (yugenProvider != null) {
+            intent.data = null
+            if (!oauthError.isNullOrBlank()) {
+                Toast.makeText(this, "${yugenProvider.label} auth failed: $oauthError", Toast.LENGTH_LONG).show()
+                return
+            }
             val code = uri.getQueryParameter("code") ?: return
             lifecycleScope.launch {
                 when (val result = trackerHubRepository.get().exchangeAuthCode(yugenProvider, code)) {
@@ -715,6 +733,7 @@ class MainActivity : AppCompatActivity() {
 
         if (uri.host != "auth") return
 
+        intent.data = null
         val fragment = uri.fragment ?: return
         val params = parseFragment(fragment)
         val accessToken = params["access_token"] ?: return

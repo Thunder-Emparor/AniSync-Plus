@@ -78,7 +78,7 @@ internal class MalTrackerClient(
 ) {
     companion object {
         const val DEFAULT_CLIENT_ID = "6cd8e6349e9a36bc1fc1ab97703c9fd1"
-        const val REDIRECT_URI = "anisync://mal-auth"
+        const val REDIRECT_URI = "kotatsu://mal-auth"
         private const val API = "https://api.myanimelist.net/v2"
         private const val FIELDS =
             "id,title,main_picture,alternative_titles,synopsis,mean,status,media_type,num_episodes,num_chapters,genres,start_date"
@@ -460,7 +460,15 @@ internal class KitsuTrackerClient(
         return runCatching {
             val raw = client.newCall(req).execute().use { resp ->
                 val str = resp.body.string()
-                check(resp.isSuccessful) { "Kitsu auth HTTP ${resp.code}: $str" }
+                if (!resp.isSuccessful) {
+                    val errDetail = runCatching {
+                        val obj = JSONObject(str)
+                        obj.optString("error_description").ifBlank {
+                            obj.optJSONArray("errors")?.optJSONObject(0)?.optString("detail").orEmpty()
+                        }.ifBlank { obj.optString("error") }
+                    }.getOrNull().orEmpty()
+                    error(errDetail.ifBlank { "Kitsu auth failed (${resp.code})" })
+                }
                 str
             }
             val obj = JSONObject(raw)
@@ -840,9 +848,10 @@ internal class MangaBakaTrackerClient(
 ) {
     companion object {
         const val DEFAULT_CLIENT_ID = "fYKQAWhMFjYnXOKiIcrPKIZKQMjhAdBJ"
-        const val REDIRECT_URI = "anisync://mangabaka-auth"
+        const val REDIRECT_URI = "kotatsu://mangabaka-auth"
         private const val AUTH_BASE = "https://mangabaka.org"
         private const val API_BASE = "https://api.mangabaka.org"
+        private const val SCOPES = "library.read library.write offline_access openid"
         private const val KEY_ACCESS = "mangabaka_access_token"
         private const val KEY_REFRESH = "mangabaka_refresh_token"
         private const val KEY_VERIFIER = "mangabaka_pkce_verifier"
@@ -864,11 +873,11 @@ internal class MangaBakaTrackerClient(
         prefs.edit().putString(KEY_VERIFIER, verifier).apply()
         return "$AUTH_BASE/auth/oauth2/authorize".toHttpUrl().newBuilder()
             .addQueryParameter("client_id", cid())
-            .addQueryParameter("redirect_uri", REDIRECT_URI)
             .addQueryParameter("response_type", "code")
+            .addQueryParameter("redirect_uri", REDIRECT_URI)
+            .addQueryParameter("scope", SCOPES)
             .addQueryParameter("code_challenge", challenge)
             .addQueryParameter("code_challenge_method", "S256")
-            .addQueryParameter("scope", "openid profile library.read library.write offline_access")
             .build().toString()
     }
 
@@ -877,10 +886,12 @@ internal class MangaBakaTrackerClient(
         if (verifier.isBlank()) return Result.Error("Missing MangaBaka PKCE session; retry Sign In")
         val body = FormBody.Builder()
             .add("client_id", cid())
-            .add("code", code.trim())
-            .add("code_verifier", verifier)
             .add("redirect_uri", REDIRECT_URI)
             .add("grant_type", "authorization_code")
+            .add("code", code.trim())
+            .add("code_verifier", verifier)
+            .add("code_challenge_method", "S256")
+            .add("scope", SCOPES)
             .build()
         val req = Request.Builder().url("$AUTH_BASE/auth/oauth2/token").post(body).build()
         return runCatching {
@@ -1180,7 +1191,7 @@ internal class ShikimoriTrackerClient(
     companion object {
         const val DEFAULT_CLIENT_ID = "Mw6F0tPEOgyV7F9U9Twg50Q8SndMY7hzIOfXg0AX_XU"
         const val DEFAULT_CLIENT_SECRET = "euBMt1GGRSDpVIFQVPxZrO7Kh6X4gWyv0dABuj4B-M8"
-        const val REDIRECT_URI = "anisync://shikimori-auth"
+        const val REDIRECT_URI = "kotatsu://shikimori-auth"
         private const val BASE = "https://shikimori.one"
         private const val UA = "Kotatsu"
         private const val KEY_ACCESS = "shiki_access_token"
@@ -1199,7 +1210,7 @@ internal class ShikimoriTrackerClient(
     }
 
     fun buildAuthorizeUrl(): String =
-        "$BASE/oauth/authorize?client_id=${Uri.encode(cid())}&redirect_uri=${Uri.encode(REDIRECT_URI)}&response_type=code&scope=user_rates"
+        "$BASE/oauth/authorize?client_id=${Uri.encode(cid())}&redirect_uri=${Uri.encode(REDIRECT_URI)}&response_type=code&scope="
 
     fun exchangeCode(code: String): Result<TrackerAccountProfile> {
         val body = FormBody.Builder()
