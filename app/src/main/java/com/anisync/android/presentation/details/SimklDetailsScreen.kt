@@ -74,7 +74,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
-import coil3.ImageLoader
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
@@ -980,8 +979,8 @@ private fun formatTrackedLabel(status: String, progress: Int): String = when (st
 private suspend fun extractDominantHexFromUrl(context: Context, imageUrl: String): String? =
     withContext(Dispatchers.IO) {
         runCatching {
-            val loader = ImageLoader.Builder(context).build()
-            val req = ImageRequest.Builder(context)
+            val loader = coil3.SingletonImageLoader.get(context.applicationContext)
+            val req = ImageRequest.Builder(context.applicationContext)
                 .data(imageUrl)
                 .allowHardware(false)
                 .size(48)

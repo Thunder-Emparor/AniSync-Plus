@@ -30,7 +30,6 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.PersonAddAlt
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material.icons.outlined.VpnKey
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -117,7 +116,6 @@ fun AniListSettingsScreen(
 
     var showLogoutDialog by rememberSaveable { mutableStateOf(false) }
     var showSimklLogoutDialog by rememberSaveable { mutableStateOf(false) }
-    var showSimklTokenDialog by rememberSaveable { mutableStateOf(false) }
     var showSimklCredentialsDialog by rememberSaveable { mutableStateOf(false) }
     var showKitsuLoginDialog by rememberSaveable { mutableStateOf(false) }
     var logoutTrackerTarget by remember { mutableStateOf<TrackerProvider?>(null) }
@@ -229,44 +227,6 @@ fun AniListSettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showSimklLogoutDialog = false }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            }
-        )
-    }
-
-    if (showSimklTokenDialog) {
-        var tokenInput by rememberSaveable { mutableStateOf("") }
-        AppAlertDialog(
-            onDismissRequest = { showSimklTokenDialog = false },
-            title = { Text("Sign in with Simkl Token") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Paste your Simkl OAuth access token. Make sure a Simkl Client ID is also configured.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedTextField(
-                        value = tokenInput,
-                        onValueChange = { tokenInput = it },
-                        label = { Text("Access Token") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = tokenInput.isNotBlank(),
-                    onClick = {
-                        showSimklTokenDialog = false
-                        simklViewModel.signInWithToken(tokenInput)
-                    }
-                ) { Text("Connect") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showSimklTokenDialog = false }) {
                     Text(stringResource(R.string.cancel))
                 }
             }
@@ -582,18 +542,12 @@ fun AniListSettingsScreen(
                                 subtitle = if (simklViewModel.simklRepository.hasClientCredentials()) {
                                     "Authorize Movies, TV Series & Anime tracking via Simkl"
                                 } else {
-                                    "Configure Simkl API Client ID first or use an access token"
+                                    "Configure Simkl API Client ID first"
                                 },
                                 icon = Icons.Outlined.PersonAddAlt,
                                 onClick = ::launchSimklOAuth,
                             )
                         }
-                        SettingsItem(
-                            title = if (prof != null) "Switch token / reconnect Simkl" else "Sign in with Access Token",
-                            subtitle = "Paste a Simkl OAuth token directly",
-                            icon = Icons.Outlined.VpnKey,
-                            onClick = { showSimklTokenDialog = true },
-                        )
                     }
                 }
                 else -> {

@@ -204,6 +204,51 @@ fun ProfileScreen(
             val profile = uiState.profile
             val errorText = uiState.errorMessage
             when {
+                ownProfile && activeAccountId == null && profile == null -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 28.dp),
+                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        androidx.compose.material3.Icon(
+                            imageVector = Icons.Outlined.Lock,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(bottom = 12.dp),
+                        )
+                        Text(
+                            text = "Browsing without AniList",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = "Use Extensions, Downloads, Simkl, Kitsu, MAL, MangaBaka, or Shikimori anytime, or sign in to sync your AniList profile.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            modifier = Modifier.padding(top = 8.dp, bottom = 20.dp),
+                        )
+                        androidx.compose.material3.Button(
+                            onClick = {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(AniListAuth.AUTH_URL)))
+                            },
+                            modifier = Modifier.fillMaxWidth(0.75f),
+                        ) {
+                            Text("Sign in with AniList")
+                        }
+                        androidx.compose.material3.OutlinedButton(
+                            onClick = onNavigateToSettings,
+                            modifier = Modifier
+                                .padding(top = 10.dp)
+                                .fillMaxWidth(0.75f),
+                        ) {
+                            Text("Open Settings")
+                        }
+                    }
+                }
+
                 uiState.isLoading && profile == null -> {
                     ProfileLoadingSkeleton(name = uiState.targetName, onBackClick = onBackClick)
                 }

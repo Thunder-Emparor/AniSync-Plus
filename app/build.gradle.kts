@@ -360,7 +360,6 @@ dependencies {
     androidTestImplementation(libs.androidx.room.testing)
     debugImplementation(libs.androidx.ui.tooling)
     debugImplementation(libs.androidx.ui.test.manifest)
-    debugImplementation(libs.leakcanary)
     // Composable names in Perfetto traces, for the benchmark build only and only with
     // -PcomposeTracing=true. They cost time in every frame that composes, and the tracing library's
     // receiver starts the app ahead of a cold start, so timings come from a build without them.

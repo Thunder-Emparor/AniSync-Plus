@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -81,13 +82,15 @@ fun WelcomeStep(
     onContinue: () -> Unit,
     onCreateAccount: () -> Unit,
     onAppLocaleSelected: (AppLocale) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onStartWithoutAniList: () -> Unit = {}
 ) {
     val welcomeCopy: @Composable ColumnScope.(TextAlign) -> Unit = { textAlign ->
         WelcomeCopy(
             textAlign = textAlign,
             appLocale = appLocale,
             onContinue = onContinue,
+            onStartWithoutAniList = onStartWithoutAniList,
             onCreateAccount = onCreateAccount,
             onAppLocaleSelected = onAppLocaleSelected
         )
@@ -223,6 +226,7 @@ private fun ColumnScope.WelcomeCopy(
     textAlign: TextAlign,
     appLocale: AppLocale,
     onContinue: () -> Unit,
+    onStartWithoutAniList: () -> Unit,
     onCreateAccount: () -> Unit,
     onAppLocaleSelected: (AppLocale) -> Unit
 ) {
@@ -267,7 +271,24 @@ private fun ColumnScope.WelcomeCopy(
         }
     )
 
-    Spacer(modifier = Modifier.height(20.dp))
+    Spacer(modifier = Modifier.height(12.dp))
+
+    OutlinedButton(
+        onClick = onStartWithoutAniList,
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(50.dp)
+    ) {
+        Text(
+            text = "Start without AniList",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
+
+    Spacer(modifier = Modifier.height(18.dp))
 
     Row(
         verticalAlignment = Alignment.CenterVertically,

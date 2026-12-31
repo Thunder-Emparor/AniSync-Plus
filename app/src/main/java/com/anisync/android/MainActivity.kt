@@ -343,6 +343,7 @@ class MainActivity : AppCompatActivity() {
                                         val isLoggedIn by authRepository.isLoggedIn.collectAsStateWithLifecycle(
                                             initialValue = loggedInSeed
                                         )
+                                        val guestMode by appSettings.guestMode.collectAsStateWithLifecycle()
 
                                         // Session expired dialog
                                         var sessionExpiry by remember {
@@ -405,7 +406,7 @@ class MainActivity : AppCompatActivity() {
                                         // a one-time introduction, not a login gate.
                                         if (onboardingActive) {
                                             MenuHost { OnboardingScreen() }
-                                        } else if (isLoggedIn) {
+                                        } else if (isLoggedIn || guestMode) {
                                             key(builtAtEpoch) {
                                                 MenuHost { MainScreen(builtAtEpoch = builtAtEpoch) }
                                             }
@@ -630,12 +631,40 @@ class MainActivity : AppCompatActivity() {
 
     private fun handleAuthRedirect(intent: Intent?) {
         val uri = intent?.data ?: return
+        if (uri.scheme == "com.kotatsu.deepsync" && uri.host == "oauth" && uri.path?.startsWith("/simkl") == true) {
+            val code = uri.getQueryParameter("code") ?: return
+            lifecycleScope.launch {
+                when (val result = simklRepository.get().exchangeAuthCode(
+                    code = code,
+                    redirectUri = com.anisync.android.simkl.SimklRepository.REDIRECT_URI_PKCE
+                )) {
+                    is com.anisync.android.domain.Result.Success -> {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Signed in to Simkl as ${result.data.name}",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    is com.anisync.android.domain.Result.Error -> {
+                        Toast.makeText(
+                            this@MainActivity,
+                            result.message.ifBlank { "Simkl sign-in failed" },
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            }
+            return
+        }
         if (uri.scheme != "anisync") return
 
         if (uri.host == "simkl-auth") {
             val code = uri.getQueryParameter("code") ?: return
             lifecycleScope.launch {
-                when (val result = simklRepository.get().exchangeAuthCode(code)) {
+                when (val result = simklRepository.get().exchangeAuthCode(
+                    code = code,
+                    redirectUri = com.anisync.android.simkl.SimklRepository.REDIRECT_URI_APP
+                )) {
                     is com.anisync.android.domain.Result.Success -> {
                         Toast.makeText(
                             this@MainActivity,
@@ -695,7 +724,9 @@ class MainActivity : AppCompatActivity() {
         // subtree rebuilds itself, so no activity recreate is needed here.
         lifecycleScope.launch {
             when (accountManager.addAccount(accessToken, expiresIn)) {
-                is AccountManager.AddResult.Success -> Unit
+                is AccountManager.AddResult.Success -> {
+                    appSettings.setGuestMode(false)
+                }
                 AccountManager.AddResult.Failed -> {
                     Toast.makeText(
                         this@MainActivity,
@@ -713,6 +744,13 @@ class MainActivity : AppCompatActivity() {
             val eq = part.indexOf('=')
             if (eq <= 0) null else part.substring(0, eq) to Uri.decode(part.substring(eq + 1))
         }.toMap()
+
+    override fun onDestroy() {
+        if (isFinishing) {
+            runCatching { com.anisync.android.presentation.components.ExoPlayerCache.releaseAllCaches() }
+        }
+        super.onDestroy()
+    }
 }
 
 @Composable

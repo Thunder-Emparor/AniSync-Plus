@@ -151,8 +151,9 @@ fun NovelReaderScreen(
     val config by repository.novelSettings.collectAsState()
     val downloadsMap by repository.downloads.collectAsState()
 
-    val sourceExt = remember(sourceName) { repository.findExtensionByName(sourceName) }
-    val allChapters = remember(sourceName) { repository.getChapterSequence(sourceName) }
+    val allExtensions by repository.extensions.collectAsState()
+    val sourceExt = remember(sourceName, allExtensions) { repository.findExtensionByName(sourceName) }
+    val allChapters = remember(sourceName, activeChapterUrl) { repository.getChapterSequence(sourceName) }
 
     val bookKey = remember(mediaId, title, sourceName) {
         if (mediaId != 0) "m_$mediaId" else "s_${sourceName}_${title.lowercase().hashCode()}"

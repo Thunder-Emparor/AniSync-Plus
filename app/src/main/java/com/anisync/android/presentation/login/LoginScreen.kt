@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.Book
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -76,6 +77,7 @@ import com.anisync.android.R
 @Composable
 fun LoginScreen() {
     val context = LocalContext.current
+    val appSettings = com.anisync.android.presentation.util.LocalAppSettings.current
     var isVisible by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -126,12 +128,32 @@ fun LoginScreen() {
                     animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy)
                 ) + fadeIn()
             ) {
-                BottomActionBar(
-                    onClick = {
-                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(AniListAuth.AUTH_URL))
-                        context.startActivity(intent)
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    BottomActionBar(
+                        onClick = {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(AniListAuth.AUTH_URL))
+                            context.startActivity(intent)
+                        }
+                    )
+                    OutlinedButton(
+                        onClick = { appSettings.setGuestMode(true) },
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                    ) {
+                        Text(
+                            text = "Start without AniList",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
                     }
-                )
+                }
             }
 
             Spacer(modifier = Modifier.height(32.dp))

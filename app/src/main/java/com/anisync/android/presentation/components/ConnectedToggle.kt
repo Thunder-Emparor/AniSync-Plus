@@ -1,6 +1,9 @@
 package com.anisync.android.presentation.components
 
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
@@ -11,10 +14,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
@@ -25,7 +31,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.anisync.android.presentation.util.bouncyClickable
+import kotlinx.coroutines.launch
 
 /** Shared metrics for the app's two-segment switches. */
 object ConnectedToggleDefaults {
@@ -38,34 +44,35 @@ object ConnectedToggleDefaults {
     /** The seam between the two segments. */
     val Spacing = 2.dp
 
-    private val OuterCorner = 17.dp
-    private val SeamCorner = 7.dp
+    internal val OuterCorner = 17.dp
+    internal val SeamCorner = 7.dp
 
     /**
-     * Fully round when selected, otherwise round on the outer end with a tight corner on the seam,
-     * the connected-group shapes. The corners move on the fast spatial spring, so a selection
-     * morphs from one shape to the other instead of jumping.
+     * Morphing corner shape driven by an isolated [Animatable] instead of `animateDpAsState`
+     * to avoid Compose slot-table lambda collisions across fast mode/tracker switches.
      */
     @Composable
     fun shape(leading: Boolean, selected: Boolean, height: Dp): Shape {
         val spec = MaterialTheme.motionScheme.fastSpatialSpec<Dp>()
         val full = height / 2
-        val outer by animateDpAsState(if (selected) full else OuterCorner, spec, label = "ToggleOuterCorner")
-        val seam by animateDpAsState(if (selected) full else SeamCorner, spec, label = "ToggleSeamCorner")
-        // A spring can undershoot on the way back, and a corner below zero would not draw.
-        val start = (if (leading) outer else seam).coerceAtLeast(0.dp)
-        val end = (if (leading) seam else outer).coerceAtLeast(0.dp)
+        val targetOuter = if (selected) full else OuterCorner
+        val targetSeam = if (selected) full else SeamCorner
+        val outerAnim = remember { Animatable(targetOuter, Dp.VectorConverter) }
+        val seamAnim = remember { Animatable(targetSeam, Dp.VectorConverter) }
+
+        LaunchedEffect(targetOuter, targetSeam) {
+            launch { outerAnim.animateTo(targetOuter, spec) }
+            launch { seamAnim.animateTo(targetSeam, spec) }
+        }
+
+        val start = (if (leading) outerAnim.value else seamAnim.value).coerceAtLeast(0.dp)
+        val end = (if (leading) seamAnim.value else outerAnim.value).coerceAtLeast(0.dp)
         return RoundedCornerShape(topStart = start, bottomStart = start, topEnd = end, bottomEnd = end)
     }
 }
 
 /**
  * One half of a two-way switch, drawn the way the rest of the app draws its switchers.
- *
- * The caller owns the width: a rail that shares its row gives the segment
- * [ConnectedToggleDefaults.IconOnlyWidth] and drops the label, a row of its own gives it a weight
- * and keeps the words. [MediaTypeToggle] and the feed's scope switch are both built from this, so
- * the two cannot drift apart.
  */
 @Composable
 fun ConnectedToggleSegment(
@@ -79,6 +86,8 @@ fun ConnectedToggleSegment(
     height: Dp = ConnectedToggleDefaults.Height
 ) {
     val shape = ConnectedToggleDefaults.shape(leading = leading, selected = selected, height = height)
+    val interactionSource = remember { MutableInteractionSource() }
+    val rippleIndication = remember { ripple() }
     val content = if (selected) {
         MaterialTheme.colorScheme.onPrimary
     } else {
@@ -93,10 +102,12 @@ fun ConnectedToggleSegment(
         shape = shape,
         modifier = modifier
             .height(height)
-            .bouncyClickable(
-                onClick = onClick,
+            .clip(shape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = rippleIndication,
                 role = Role.Tab,
-                clipShape = shape
+                onClick = onClick
             )
             .clearAndSetSemantics {
                 role = Role.Tab

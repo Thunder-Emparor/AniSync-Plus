@@ -140,6 +140,7 @@ fun LibraryOverflowMenu(
                 onTogglePrivate(!showPrivateEntries)
             }
         )
+        gap()
         item(
             text = "Extensions",
             leadingIcon = Icons.Outlined.Extension,
@@ -148,6 +149,7 @@ fun LibraryOverflowMenu(
                 onOpenExtensionSettings()
             }
         )
+        gap()
         item(
             text = "Theme",
             leadingIcon = Icons.Outlined.Palette,
@@ -156,6 +158,7 @@ fun LibraryOverflowMenu(
                 onOpenAppearanceSettings()
             }
         )
+        gap()
         item(
             text = stringResource(R.string.library_refresh),
             leadingIcon = Icons.Default.Refresh,

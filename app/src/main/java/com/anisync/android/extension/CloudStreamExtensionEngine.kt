@@ -106,7 +106,11 @@ class CloudStreamExtensionEngine(
                 override fun onActivityStarted(a: Activity) = Unit
                 override fun onActivityStopped(a: Activity) = Unit
                 override fun onActivitySaveInstanceState(a: Activity, b: Bundle) = Unit
-                override fun onActivityDestroyed(a: Activity) = Unit
+                override fun onActivityDestroyed(a: Activity) {
+                    if (CommonActivity.INSTANCE.activity === a) {
+                        CommonActivity.INSTANCE.setActivityInstance(null)
+                    }
+                }
             }
         )
         setContext(WeakReference(appContext as Any))

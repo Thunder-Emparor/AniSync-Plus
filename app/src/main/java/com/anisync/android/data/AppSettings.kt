@@ -693,6 +693,16 @@ class AppSettings @Inject constructor(
     )
     val contentMode: StateFlow<AppContentMode> = _contentMode.asStateFlow()
 
+    // Start without AniList (guest mode): unlocks Extensions and alternate trackers
+    // without requiring an AniList OAuth login during onboarding or login.
+    private val _guestMode = MutableStateFlow(prefs.getBoolean(KEY_GUEST_MODE_NO_ANILIST, false))
+    val guestMode: StateFlow<Boolean> = _guestMode.asStateFlow()
+
+    fun setGuestMode(enabled: Boolean) {
+        _guestMode.value = enabled
+        prefs.edit { putBoolean(KEY_GUEST_MODE_NO_ANILIST, enabled) }
+    }
+
     // Last selected media type (Anime vs Manga), stored per surface so the Library
     // and Discover screens each keep their own preference. Encoded as a boolean
     // (true = Manga) to stay independent of the generated MediaType enum's encoding.
@@ -1976,6 +1986,7 @@ companion object {
         private const val KEY_LIBRARY_SORT_ASCENDING = "library_sort_ascending"
         private const val DEFAULT_LIBRARY_SORT = "AIRING_SOON"
         private const val KEY_LIBRARY_MEDIA_TYPE_MANGA = "library_media_type_manga"
+        private const val KEY_GUEST_MODE_NO_ANILIST = "guest_mode_no_anilist"
         private const val KEY_DISCOVER_MEDIA_TYPE_MANGA = "discover_media_type_manga"
         private const val KEY_APP_CONTENT_MODE = "app_content_mode"
         private const val KEY_PREFERRED_ANIME_TRACKER = "preferred_anime_tracker"

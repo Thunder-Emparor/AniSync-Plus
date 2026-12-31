@@ -88,6 +88,11 @@ class OnboardingViewModel @Inject constructor(
             OnboardingAction.ContinueWithAniList ->
                 if (_uiState.value.isLoggedIn) advance() else _uiState.update { copy(showSignInSheet = true) }
 
+            OnboardingAction.StartWithoutAniList -> {
+                appSettings.setGuestMode(true)
+                _uiState.update { copy(step = OnboardingStep.PERSONALISE, showSignInSheet = false) }
+            }
+
             OnboardingAction.DismissSignInSheet -> _uiState.update { copy(showSignInSheet = false) }
             OnboardingAction.Next -> advance()
             OnboardingAction.Back -> back()
@@ -98,7 +103,12 @@ class OnboardingViewModel @Inject constructor(
                 _uiState.update { copy(step = OnboardingStep.DONE, showSignInSheet = false) }
             }
 
-            OnboardingAction.Finish -> appSettings.completeOnboarding()
+            OnboardingAction.Finish -> {
+                if (!_uiState.value.isLoggedIn) {
+                    appSettings.setGuestMode(true)
+                }
+                appSettings.completeOnboarding()
+            }
             OnboardingAction.RefreshPermissions -> refreshPermissions()
 
             // The OS permission and AniSync's own master switch are separate gates. Granting one
@@ -202,7 +212,12 @@ class OnboardingViewModel @Inject constructor(
 
     private fun back() {
         sendScoreFormat()
-        val previous = _uiState.value.step.previous ?: return
+        val rawPrevious = _uiState.value.step.previous ?: return
+        val previous = if (rawPrevious == OnboardingStep.SYNCING && !_uiState.value.isLoggedIn) {
+            OnboardingStep.WELCOME
+        } else {
+            rawPrevious
+        }
         _uiState.update { copy(step = previous, showSignInSheet = false) }
     }
 

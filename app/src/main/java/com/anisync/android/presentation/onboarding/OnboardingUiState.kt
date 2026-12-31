@@ -134,6 +134,7 @@ data class OnboardingUiState(
 
 sealed interface OnboardingAction {
     data object ContinueWithAniList : OnboardingAction
+    data object StartWithoutAniList : OnboardingAction
     data object DismissSignInSheet : OnboardingAction
     data object Next : OnboardingAction
     data object Back : OnboardingAction

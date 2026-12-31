@@ -1,5 +1,6 @@
 package com.anisync.android.presentation.components.navigation
 
+import android.widget.Toast
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
@@ -60,16 +61,19 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -80,7 +84,6 @@ import com.anisync.android.extension.AppContentMode
 import com.anisync.android.extension.TrackerProvider
 import kotlinx.coroutines.delay
 import kotlin.math.PI
-import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -130,28 +133,24 @@ private val HALO_NODES = listOf(
     ),
 )
 
-private data class HaloTrackerSector(
+private data class HaloTrackerPill(
     val id: String,
     val provider: TrackerProvider,
     @DrawableRes val iconRes: Int,
-    val startAngleDeg: Float,
-    val centerAngleDeg: Float,
+    val angleDeg: Float,
     val isRasterArtwork: Boolean = false,
-)
+) {
+    val tiltDeg: Float get() = angleDeg - 270f
+}
 
-private const val TRACKER_ARC_START_DEG = 108f
-private const val TRACKER_ARC_END_DEG = 252f
-private const val TRACKER_SECTOR_SPAN_DEG = 24f // 144 / 6 symmetrical equal sections
-private const val TRACKER_SECTOR_GAP_DEG = 2.4f
-
-// Ordered top-to-bottom visually around the hub: AniList, Kitsu, MAL, MangaBaka, Shikimori, Simkl
-private val TRACKER_SECTORS = listOf(
-    HaloTrackerSector("tracker_anilist", TrackerProvider.ANILIST, R.drawable.ic_tracker_anilist, 228f, 240f),
-    HaloTrackerSector("tracker_kitsu", TrackerProvider.KITSU, R.drawable.ic_tracker_kitsu, 204f, 216f),
-    HaloTrackerSector("tracker_mal", TrackerProvider.MAL, R.drawable.ic_tracker_mal, 180f, 192f),
-    HaloTrackerSector("tracker_mangabaka", TrackerProvider.MANGABAKA, R.drawable.ic_tracker_mangabaka, 156f, 168f, isRasterArtwork = true),
-    HaloTrackerSector("tracker_shikimori", TrackerProvider.SHIKIMORI, R.drawable.ic_tracker_shikimori, 132f, 144f),
-    HaloTrackerSector("tracker_simkl", TrackerProvider.SIMKL, R.drawable.ic_tracker_simkl, 108f, 120f),
+// 6 individual tilted stadium pills equally spaced at 24deg around 180deg (120deg..240deg)
+private val TRACKER_PILLS = listOf(
+    HaloTrackerPill("tracker_anilist", TrackerProvider.ANILIST, R.drawable.ic_tracker_anilist, 240f),
+    HaloTrackerPill("tracker_kitsu", TrackerProvider.KITSU, R.drawable.ic_tracker_kitsu, 216f),
+    HaloTrackerPill("tracker_mal", TrackerProvider.MAL, R.drawable.ic_tracker_mal, 192f),
+    HaloTrackerPill("tracker_mangabaka", TrackerProvider.MANGABAKA, R.drawable.ic_tracker_mangabaka, 168f, isRasterArtwork = true),
+    HaloTrackerPill("tracker_shikimori", TrackerProvider.SHIKIMORI, R.drawable.ic_tracker_shikimori, 144f),
+    HaloTrackerPill("tracker_simkl", TrackerProvider.SIMKL, R.drawable.ic_tracker_simkl, 120f),
 )
 
 private val INVERT_COLOR_FILTER = ColorFilter.colorMatrix(
@@ -166,11 +165,12 @@ private val INVERT_COLOR_FILTER = ColorFilter.colorMatrix(
 )
 
 /**
- * Halo: One-Thumb App Switcher anchored neatly at the right thumb zone.
- * - Middle concentric C-track holds 4 symmetrical content-mode nodes (Anime, Manga, Novel, TV/Movie)
- * - Outer concentric segmented arc holds 6 symmetrical equal angular sections with icons only for all
- *   6 metadata/tracking providers (AniList, Kitsu, MAL, MangaBaka, Shikimori, Simkl)
- * - Supports auto-hide fade when idle plus both tap and one-thumb swipe-drag selection
+ * Halo: One-Thumb App Switcher anchored at the right thumb zone.
+ * - Middle curved C-track holds 4 symmetrical content-mode nodes (Anime, Manga, Novel, TV/Movie)
+ * - Outer orbital ring holds 6 individual tilted stadium icon pills symmetrically spaced for all 6
+ *   tracking services (AniList, Kitsu, MAL, MangaBaka, Shikimori, Simkl)
+ * - Unsupported content modes under the active tracker automatically fade in color; selecting an
+ *   incompatible tracker auto-switches to a supported content mode cleanly
  */
 @Composable
 fun HaloOneThumbSwitcher(
@@ -185,6 +185,7 @@ fun HaloOneThumbSwitcher(
 ) {
     if (!visible) return
 
+    val context = LocalContext.current
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     var isExpanded by remember { mutableStateOf(false) }
@@ -224,29 +225,26 @@ fun HaloOneThumbSwitcher(
         label = "haloArcProgress",
     )
 
-    val boxSizeDp = 372.dp
+    val boxSizeDp = 384.dp
     val orbSizeDp = 52.dp
     val nodeSizeDp = 44.dp
-    val arcRadiusDp = 108.dp
+    val arcRadiusDp = 104.dp
     val modeTrackStrokeDp = 62.dp
 
-    // Outer 6 equal tracker sectors separated cleanly by a gap from the middle mode track
-    val trackerBandInnerDp = 146.dp
-    val trackerBandStrokeDp = 42.dp
-    val trackerBandCenterDp = trackerBandInnerDp + trackerBandStrokeDp / 2f // 167.dp
-    val trackerBandOuterDp = trackerBandInnerDp + trackerBandStrokeDp // 188.dp
-    val trackerIconHitSizeDp = 40.dp
+    val trackerRadiusDp = 172.dp
+    val pillWidthDp = 58.dp
+    val pillHeightDp = 34.dp
 
     val boxSizePx = with(density) { boxSizeDp.toPx() }
     val orbRadiusPx = with(density) { (orbSizeDp / 2).toPx() }
     val nodeHalfPx = with(density) { (nodeSizeDp / 2).toPx() }
     val arcRadiusPx = with(density) { arcRadiusDp.toPx() }
-    val hitRadiusPx = with(density) { 36.dp.toPx() }
+    val hitRadiusPx = with(density) { 34.dp.toPx() }
 
-    val trackerCenterRadiusPx = with(density) { trackerBandCenterDp.toPx() }
-    val trackerInnerPx = with(density) { (trackerBandInnerDp - 4.dp).toPx() }
-    val trackerOuterPx = with(density) { (trackerBandOuterDp + 16.dp).toPx() }
-    val trackerHitHalfPx = with(density) { (trackerIconHitSizeDp / 2).toPx() }
+    val trackerRadiusPx = with(density) { trackerRadiusDp.toPx() }
+    val pillHalfWPx = with(density) { (pillWidthDp / 2).toPx() }
+    val pillHalfHPx = with(density) { (pillHeightDp / 2).toPx() }
+    val pillHitRadiusPx = with(density) { 34.dp.toPx() }
 
     val hubCenterPx = remember(boxSizePx, orbRadiusPx) {
         Offset(x = boxSizePx - orbRadiusPx, y = boxSizePx / 2f)
@@ -262,36 +260,44 @@ fun HaloOneThumbSwitcher(
         }
     }
 
-    val trackerIconOffsetsPx = remember(trackerCenterRadiusPx) {
-        TRACKER_SECTORS.associate { sec ->
-            val rad = sec.centerAngleDeg * PI / 180.0
-            sec.id to Offset(
-                x = (trackerCenterRadiusPx * cos(rad)).toFloat(),
-                y = (trackerCenterRadiusPx * sin(rad)).toFloat(),
+    val trackerOffsetsPx = remember(trackerRadiusPx) {
+        TRACKER_PILLS.associate { pill ->
+            val rad = pill.angleDeg * PI / 180.0
+            pill.id to Offset(
+                x = (trackerRadiusPx * cos(rad)).toFloat(),
+                y = (trackerRadiusPx * sin(rad)).toFloat(),
             )
         }
     }
 
     val triggerNodeAction: (HaloNode) -> Unit = { node ->
         interactionTick++
-        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-        isExpanded = false
         hoveredNodeId = null
         hoveredTrackerId = null
-        onSelectContentMode(node.contentMode)
+        if (!activeTracker.supports(node.contentMode)) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            Toast.makeText(
+                context,
+                "${node.label} is not supported by ${activeTracker.label}",
+                Toast.LENGTH_SHORT,
+            ).show()
+        } else {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            isExpanded = false
+            onSelectContentMode(node.contentMode)
+        }
     }
 
-    val triggerTrackerAction: (HaloTrackerSector) -> Unit = { sec ->
+    val triggerTrackerAction: (HaloTrackerPill, Boolean) -> Unit = { pill, collapseAfter ->
         interactionTick++
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-        isExpanded = false
+        if (collapseAfter) isExpanded = false
         hoveredNodeId = null
         hoveredTrackerId = null
-        onSelectTracker(sec.provider)
+        onSelectTracker(pill.provider)
     }
 
     Box(modifier = modifier.fillMaxSize()) {
-        // Scrim when expanded
         AnimatedVisibility(
             visible = isExpanded,
             enter = fadeIn(tween(220)),
@@ -314,7 +320,6 @@ fun HaloOneThumbSwitcher(
             )
         }
 
-        // Right-thumb Halo assembly anchored symmetrically above bottom navigation clearance
         Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
@@ -322,31 +327,29 @@ fun HaloOneThumbSwitcher(
                 .size(boxSizeDp),
         ) {
             val highlightedNode = HALO_NODES.firstOrNull { it.id == hoveredNodeId }
-            val highlightedTracker = TRACKER_SECTORS.firstOrNull { it.id == hoveredTrackerId }
+            val highlightedTracker = TRACKER_PILLS.firstOrNull { it.id == hoveredTrackerId }
             val idleActiveNode = if (isExpanded && highlightedNode == null && highlightedTracker == null) {
                 HALO_NODES.firstOrNull { it.contentMode == activeContentMode }
             } else null
 
             val pillText: String? = when {
                 highlightedTracker != null -> highlightedTracker.provider.label
-                highlightedNode != null -> highlightedNode.label
+                highlightedNode != null -> {
+                    if (activeTracker.supports(highlightedNode.contentMode)) highlightedNode.label
+                    else "${highlightedNode.label} (${activeTracker.label} N/A)"
+                }
                 idleActiveNode != null -> "${idleActiveNode.label} · ${activeTracker.label}"
                 else -> null
             }
 
-            // Floating indicator pill just above the concentric Halo orb
+            // Floating status badge positioned cleanly above the orb/right clear zone (zero overlap)
             AnimatedVisibility(
                 visible = isExpanded && pillText != null,
                 enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.9f),
                 exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.9f),
                 modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .offset {
-                        IntOffset(
-                            x = (hubCenterPx.x - with(density) { 126.dp.toPx() }).roundToInt(),
-                            y = (hubCenterPx.y - with(density) { 78.dp.toPx() }).roundToInt(),
-                        )
-                    },
+                    .align(Alignment.TopEnd)
+                    .padding(top = 6.dp, end = 6.dp),
             ) {
                 pillText?.let { labelText ->
                     Surface(
@@ -370,67 +373,14 @@ fun HaloOneThumbSwitcher(
                 }
             }
 
-            // Middle C-track + Outer 6 equal tracker segments
             if (arcProgress > 0.02f) {
                 val p = arcProgress.coerceIn(0f, 1f)
                 val trackColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.94f * p)
                 val strokeTrackPx = with(density) { modeTrackStrokeDp.toPx() }
-                val sectorStrokePx = with(density) { trackerBandStrokeDp.toPx() }
-
-                val sectorBaseColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f * p)
-                val sectorSelectedColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.98f * p)
-                val sectorHoverColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.98f * p)
-                val sectorBorderNormal = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.36f * p)
-                val sectorBorderActive = MaterialTheme.colorScheme.primary.copy(alpha = 0.95f * p)
-
                 val currentModeRadius = arcRadiusPx * arcProgress
-                val currentTrackerRadius = trackerCenterRadiusPx * arcProgress
-                val sectorSweepDeg = TRACKER_SECTOR_SPAN_DEG - TRACKER_SECTOR_GAP_DEG
 
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val hubCenter = Offset(size.width - orbRadiusPx, size.height / 2f)
-
-                    // Outer 6 symmetrical equal sectors
-                    TRACKER_SECTORS.forEach { sec ->
-                        val isSelected = activeTracker == sec.provider
-                        val isHovered = hoveredTrackerId == sec.id
-                        val fillColor = when {
-                            isHovered -> sectorHoverColor
-                            isSelected -> sectorSelectedColor
-                            else -> sectorBaseColor
-                        }
-                        val edgeColor = if (isHovered || isSelected) sectorBorderActive else sectorBorderNormal
-                        val arcTopLeft = Offset(
-                            hubCenter.x - currentTrackerRadius,
-                            hubCenter.y - currentTrackerRadius,
-                        )
-                        val arcSize = Size(currentTrackerRadius * 2f, currentTrackerRadius * 2f)
-                        val startDeg = sec.startAngleDeg + TRACKER_SECTOR_GAP_DEG / 2f
-
-                        drawArc(
-                            color = fillColor,
-                            startAngle = startDeg,
-                            sweepAngle = sectorSweepDeg,
-                            useCenter = false,
-                            topLeft = arcTopLeft,
-                            size = arcSize,
-                            style = Stroke(width = sectorStrokePx, cap = StrokeCap.Butt),
-                        )
-
-                        // Crisp outer rim highlight along each symmetrical slice
-                        val outerEdgeR = (trackerCenterRadiusPx + sectorStrokePx / 2f - 1.dp.toPx()) * arcProgress
-                        drawArc(
-                            color = edgeColor,
-                            startAngle = startDeg,
-                            sweepAngle = sectorSweepDeg,
-                            useCenter = false,
-                            topLeft = Offset(hubCenter.x - outerEdgeR, hubCenter.y - outerEdgeR),
-                            size = Size(outerEdgeR * 2f, outerEdgeR * 2f),
-                            style = Stroke(width = if (isHovered || isSelected) 2.2.dp.toPx() else 1.2.dp.toPx()),
-                        )
-                    }
-
-                    // Middle 4-node mode C-track
                     drawArc(
                         color = trackColor,
                         startAngle = 114f,
@@ -442,87 +392,102 @@ fun HaloOneThumbSwitcher(
                     )
                 }
 
-                // Icons inside the 6 equal outer tracker sectors (strictly icon-only, zero text labels)
-                TRACKER_SECTORS.forEach { sec ->
-                    val targetOffset = trackerIconOffsetsPx.getValue(sec.id)
+                // 6 Individual Tilted Outer Tracker Pills
+                TRACKER_PILLS.forEach { pill ->
+                    val targetOffset = trackerOffsetsPx.getValue(pill.id)
                     val curX = targetOffset.x * arcProgress
                     val curY = targetOffset.y * arcProgress
-                    val isSelected = activeTracker == sec.provider
-                    val isHovered = hoveredTrackerId == sec.id
+                    val isSelected = activeTracker == pill.provider
+                    val isHovered = hoveredTrackerId == pill.id
 
-                    val sectorSurface = when {
+                    val pillScale by animateFloatAsState(
+                        targetValue = when {
+                            isHovered -> 1.16f
+                            isSelected -> 1.08f
+                            else -> 1f
+                        },
+                        animationSpec = spring(dampingRatio = 0.72f, stiffness = 480f),
+                        label = "haloTrackerPillScale_${pill.id}",
+                    )
+                    val containerColor = when {
                         isHovered -> MaterialTheme.colorScheme.primary
                         isSelected -> MaterialTheme.colorScheme.primaryContainer
-                        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+                        else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.95f)
+                    }
+                    val borderColor = when {
+                        isHovered || isSelected -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.48f)
                     }
                     val iconTint = when {
                         isHovered -> MaterialTheme.colorScheme.onPrimary
                         isSelected -> MaterialTheme.colorScheme.onPrimaryContainer
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     }
-                    val iconScale by animateFloatAsState(
-                        targetValue = when {
-                            isHovered -> 1.22f
-                            isSelected -> 1.12f
-                            else -> 1f
-                        },
-                        animationSpec = spring(dampingRatio = 0.72f, stiffness = 480f),
-                        label = "haloTrackerIconScale_${sec.id}",
-                    )
 
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .offset {
                                 IntOffset(
-                                    x = (hubCenterPx.x + curX - trackerHitHalfPx).roundToInt(),
-                                    y = (hubCenterPx.y + curY - trackerHitHalfPx).roundToInt(),
+                                    x = (hubCenterPx.x + curX - pillHalfWPx).roundToInt(),
+                                    y = (hubCenterPx.y + curY - pillHalfHPx).roundToInt(),
                                 )
                             }
-                            .size(trackerIconHitSizeDp)
-                            .scale(iconScale)
+                            .size(width = pillWidthDp, height = pillHeightDp)
+                            .scale(pillScale)
                             .alpha(p)
+                            .graphicsLayer { rotationZ = pill.tiltDeg }
                             .clip(CircleShape)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                            ) { triggerTrackerAction(sec) }
+                            .background(containerColor)
+                            .border(
+                                width = if (isSelected || isHovered) 1.8.dp else 1.1.dp,
+                                color = borderColor,
+                                shape = CircleShape,
+                            )
+                            .clickable { triggerTrackerAction(pill, false) }
                             .semantics {
-                                contentDescription = "Switch tracker to ${sec.provider.label}"
-                                Role.Button
+                                contentDescription = "Switch tracker to ${pill.provider.label}"
+                                role = Role.Button
                             },
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (sec.isRasterArtwork) {
-                            Image(
-                                painter = painterResource(sec.iconRes),
-                                contentDescription = sec.provider.label,
-                                colorFilter = if (sectorSurface.luminance() < 0.5f) INVERT_COLOR_FILTER else null,
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .clip(CircleShape),
-                            )
-                        } else {
-                            Icon(
-                                painter = painterResource(sec.iconRes),
-                                contentDescription = sec.provider.label,
-                                tint = iconTint,
-                                modifier = Modifier.size(19.dp),
-                            )
+                        Box(
+                            modifier = Modifier.graphicsLayer { rotationZ = -pill.tiltDeg },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (pill.isRasterArtwork) {
+                                Image(
+                                    painter = painterResource(pill.iconRes),
+                                    contentDescription = pill.provider.label,
+                                    colorFilter = if (containerColor.luminance() < 0.5f) INVERT_COLOR_FILTER else null,
+                                    modifier = Modifier
+                                        .size(21.dp)
+                                        .clip(CircleShape),
+                                )
+                            } else {
+                                Icon(
+                                    painter = painterResource(pill.iconRes),
+                                    contentDescription = pill.provider.label,
+                                    tint = iconTint,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
                         }
                     }
                 }
 
-                // 4 strictly center-aligned icon circles inside the middle curved C-track
+                // 4 Content-Mode Circles inside middle C-track (unsupported modes fade cleanly)
                 HALO_NODES.forEach { node ->
                     val targetOffset = nodeOffsetsPx.getValue(node.id)
                     val curX = targetOffset.x * arcProgress
                     val curY = targetOffset.y * arcProgress
-                    val isSelectedMode = node.contentMode == activeContentMode
+                    val isSupported = activeTracker.supports(node.contentMode)
+                    val isSelectedMode = node.contentMode == activeContentMode && isSupported
                     val isHovered = hoveredNodeId == node.id
 
                     val nodeScale by animateFloatAsState(
                         targetValue = when {
+                            !isSupported -> 0.94f
                             isHovered -> 1.18f
                             isSelectedMode -> 1.06f
                             else -> 1f
@@ -530,20 +495,23 @@ fun HaloOneThumbSwitcher(
                         animationSpec = spring(dampingRatio = 0.72f, stiffness = 480f),
                         label = "haloNodeScale_${node.id}",
                     )
+                    val nodeAlpha = p * if (isSupported) 1f else 0.28f
 
                     val containerColor = when {
+                        !isSupported -> MaterialTheme.colorScheme.surfaceContainerLow
                         isHovered -> MaterialTheme.colorScheme.primary
                         isSelectedMode -> MaterialTheme.colorScheme.primaryContainer
                         else -> MaterialTheme.colorScheme.surfaceContainerHigh
                     }
                     val iconTint = when {
+                        !isSupported -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
                         isHovered -> MaterialTheme.colorScheme.onPrimary
                         isSelectedMode -> MaterialTheme.colorScheme.onPrimaryContainer
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     }
                     val borderColor = when {
-                        isHovered -> MaterialTheme.colorScheme.primary
-                        isSelectedMode -> MaterialTheme.colorScheme.primary
+                        !isSupported -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+                        isHovered || isSelectedMode -> MaterialTheme.colorScheme.primary
                         else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
                     }
 
@@ -558,26 +526,22 @@ fun HaloOneThumbSwitcher(
                             }
                             .size(nodeSizeDp)
                             .scale(nodeScale)
-                            .alpha(p),
+                            .alpha(nodeAlpha)
+                            .clip(CircleShape)
+                            .background(containerColor)
+                            .border(width = 1.6.dp, color = borderColor, shape = CircleShape)
+                            .clickable { triggerNodeAction(node) }
+                            .semantics {
+                                contentDescription = if (isSupported) node.label else "${node.label} (Unavailable)"
+                            },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(nodeSizeDp)
-                                .clip(CircleShape)
-                                .background(containerColor)
-                                .border(width = 1.6.dp, color = borderColor, shape = CircleShape)
-                                .clickable { triggerNodeAction(node) }
-                                .semantics { contentDescription = node.label },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = if (isSelectedMode) node.activeIcon else node.icon,
-                                contentDescription = node.label,
-                                tint = iconTint,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
+                        Icon(
+                            imageVector = if (isSelectedMode) node.activeIcon else node.icon,
+                            contentDescription = node.label,
+                            tint = iconTint,
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
                 }
             }
@@ -610,7 +574,7 @@ fun HaloOneThumbSwitcher(
                     .background(orbBgColor)
                     .semantics {
                         contentDescription = "Halo: One-Thumb App Switcher"
-                        Role.Button
+                        role = Role.Button
                     }
                     .pointerInput(activeContentMode, activeTracker) {
                         awaitEachGesture {
@@ -629,13 +593,13 @@ fun HaloOneThumbSwitcher(
                                 if (!change.pressed) {
                                     change.consume()
                                     val chosenTracker = hoveredTrackerId?.let { id ->
-                                        TRACKER_SECTORS.find { it.id == id }
+                                        TRACKER_PILLS.find { it.id == id }
                                     }
                                     val chosenNode = hoveredNodeId?.let { id ->
                                         HALO_NODES.find { it.id == id }
                                     }
                                     if (chosenTracker != null) {
-                                        triggerTrackerAction(chosenTracker)
+                                        triggerTrackerAction(chosenTracker, true)
                                     } else if (chosenNode != null) {
                                         triggerNodeAction(chosenNode)
                                     } else if (openedByDrag) {
@@ -666,30 +630,32 @@ fun HaloOneThumbSwitcher(
                                         x = change.position.x - orbRadiusPx,
                                         y = change.position.y - orbRadiusPx,
                                     )
-                                    val radius = hypot(vecFromOrbCenter.x, vecFromOrbCenter.y)
-                                    var angleDeg = (atan2(vecFromOrbCenter.y.toDouble(), vecFromOrbCenter.x.toDouble()) * 180.0 / PI).toFloat()
-                                    if (angleDeg < 0f) angleDeg += 360f
-
                                     var bestNodeId: String? = null
                                     var bestTrackerId: String? = null
+                                    var bestDist = Float.MAX_VALUE
 
-                                    if (radius in trackerInnerPx..trackerOuterPx && angleDeg in (TRACKER_ARC_START_DEG - 4f)..(TRACKER_ARC_END_DEG + 4f)) {
-                                        val idx = ((TRACKER_ARC_END_DEG - angleDeg) / TRACKER_SECTOR_SPAN_DEG)
-                                            .toInt()
-                                            .coerceIn(0, TRACKER_SECTORS.lastIndex)
-                                        bestTrackerId = TRACKER_SECTORS[idx].id
-                                    } else {
-                                        var bestDist = Float.MAX_VALUE
-                                        HALO_NODES.forEach { node ->
-                                            val target = nodeOffsetsPx.getValue(node.id)
-                                            val dist = hypot(
-                                                vecFromOrbCenter.x - target.x,
-                                                vecFromOrbCenter.y - target.y,
-                                            )
-                                            if (dist < hitRadiusPx && dist < bestDist) {
-                                                bestDist = dist
-                                                bestNodeId = node.id
-                                            }
+                                    TRACKER_PILLS.forEach { pill ->
+                                        val target = trackerOffsetsPx.getValue(pill.id)
+                                        val dist = hypot(
+                                            vecFromOrbCenter.x - target.x,
+                                            vecFromOrbCenter.y - target.y,
+                                        )
+                                        if (dist < pillHitRadiusPx && dist < bestDist) {
+                                            bestDist = dist
+                                            bestTrackerId = pill.id
+                                            bestNodeId = null
+                                        }
+                                    }
+                                    HALO_NODES.forEach { node ->
+                                        val target = nodeOffsetsPx.getValue(node.id)
+                                        val dist = hypot(
+                                            vecFromOrbCenter.x - target.x,
+                                            vecFromOrbCenter.y - target.y,
+                                        )
+                                        if (dist < hitRadiusPx && dist < bestDist) {
+                                            bestDist = dist
+                                            bestNodeId = node.id
+                                            bestTrackerId = null
                                         }
                                     }
 

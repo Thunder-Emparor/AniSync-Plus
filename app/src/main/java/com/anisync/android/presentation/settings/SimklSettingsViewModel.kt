@@ -54,17 +54,6 @@ class SimklSettingsViewModel @Inject constructor(
         }
     }
 
-    fun signInWithToken(token: String) {
-        viewModelScope.launch {
-            _isBusy.value = true
-            when (val res = simklRepository.signInWithAccessToken(token)) {
-                is Result.Success -> _statusMessage.value = "Signed in to Simkl as ${res.data.name}"
-                is Result.Error -> _statusMessage.value = res.message
-            }
-            _isBusy.value = false
-        }
-    }
-
     fun refreshProfileAndLists() {
         viewModelScope.launch {
             _isBusy.value = true

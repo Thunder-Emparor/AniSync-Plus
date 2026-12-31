@@ -26,6 +26,10 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import android.util.Base64
+import okhttp3.FormBody
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
@@ -242,10 +246,39 @@ class SimklRepository @Inject constructor(
 
     fun hasClientCredentials(): Boolean = effectiveClientId().isNotBlank()
 
-    fun buildAuthorizeUrl(redirectUri: String = REDIRECT_URI_APP): String? {
+    fun buildAuthorizeUrl(redirectUri: String? = null): String? {
         val cid = effectiveClientId()
         if (cid.isBlank()) return null
-        return "https://simkl.com/oauth/authorize?response_type=code&client_id=${Uri.encode(cid)}&redirect_uri=${Uri.encode(redirectUri)}"
+        val secret = effectiveClientSecret()
+        return if (secret.isBlank()) {
+            // Yugen-style AUTH V2 PKCE S256 (no client_secret embedded or required)
+            val verifier = generateCodeVerifier()
+            prefs.edit().putString(KEY_PKCE_VERIFIER, verifier).apply()
+            val challenge = createCodeChallenge(verifier)
+            val targetRedirect = redirectUri ?: REDIRECT_URI_PKCE
+            "https://simkl.com/oauth2/authorize?response_type=code" +
+                "&client_id=${Uri.encode(cid)}" +
+                "&redirect_uri=${Uri.encode(targetRedirect)}" +
+                "&scope=${Uri.encode("media:read media:write")}" +
+                "&code_challenge=${Uri.encode(challenge)}" +
+                "&code_challenge_method=S256"
+        } else {
+            val targetRedirect = redirectUri ?: REDIRECT_URI_APP
+            "https://simkl.com/oauth/authorize?response_type=code" +
+                "&client_id=${Uri.encode(cid)}" +
+                "&redirect_uri=${Uri.encode(targetRedirect)}"
+        }
+    }
+
+    private fun generateCodeVerifier(): String {
+        val bytes = ByteArray(48)
+        SecureRandom().nextBytes(bytes)
+        return Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+    }
+
+    private fun createCodeChallenge(verifier: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII))
+        return Base64.encodeToString(digest, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
     }
 
     fun saveCustomCredentials(clientId: String, clientSecret: String) {
@@ -267,37 +300,92 @@ class SimklRepository @Inject constructor(
 
     suspend fun exchangeAuthCode(
         code: String,
-        redirectUri: String = REDIRECT_URI_APP,
+        redirectUri: String? = null,
     ): Result<SimklAccountProfile> = withContext(Dispatchers.IO) {
         val cid = effectiveClientId()
-        val secret = effectiveClientSecret()
-        if (cid.isBlank() || secret.isBlank()) {
-            return@withContext Result.Error("Missing Simkl Client ID or Client Secret")
+        if (cid.isBlank()) {
+            return@withContext Result.Error("Missing Simkl Client ID")
         }
+        val secret = effectiveClientSecret()
+        val verifier = prefs.getString(KEY_PKCE_VERIFIER, "").orEmpty()
         runCatching {
-            val payload = JSONObject()
-                .put("code", code.trim())
-                .put("client_id", cid)
-                .put("client_secret", secret)
-                .put("redirect_uri", redirectUri)
-                .put("grant_type", "authorization_code")
-            val req = Request.Builder()
-                .url("https://api.simkl.com/oauth/token")
-                .header("Content-Type", "application/json")
-                .post(payload.toString().toRequestBody(jsonMediaType))
-                .build()
+            val req = if (secret.isBlank()) {
+                val form = FormBody.Builder()
+                    .add("grant_type", "authorization_code")
+                    .add("client_id", cid)
+                    .add("code", code.trim())
+                    .add("redirect_uri", redirectUri ?: REDIRECT_URI_PKCE)
+                    .apply {
+                        if (verifier.isNotBlank()) add("code_verifier", verifier)
+                    }
+                    .build()
+                Request.Builder()
+                    .url("https://api.simkl.com/oauth2/token")
+                    .header("Accept", "application/json")
+                    .post(form)
+                    .build()
+            } else {
+                val payload = JSONObject()
+                    .put("code", code.trim())
+                    .put("client_id", cid)
+                    .put("client_secret", secret)
+                    .put("redirect_uri", redirectUri ?: REDIRECT_URI_APP)
+                    .put("grant_type", "authorization_code")
+                Request.Builder()
+                    .url("https://api.simkl.com/oauth/token")
+                    .header("Content-Type", "application/json")
+                    .post(payload.toString().toRequestBody(jsonMediaType))
+                    .build()
+            }
             val bodyStr = client.newCall(req).execute().use { resp ->
                 val raw = resp.body.string()
                 check(resp.isSuccessful) { "Simkl auth failed (${resp.code}): $raw" }
                 raw
             }
-            val token = JSONObject(bodyStr).optString("access_token")
+            val tokenJson = JSONObject(bodyStr)
+            val token = tokenJson.optString("access_token")
             check(token.isNotBlank()) { "Simkl returned empty access token" }
+            val refresh = tokenJson.optString("refresh_token")
+            prefs.edit().apply {
+                remove(KEY_PKCE_VERIFIER)
+                if (refresh.isNotBlank()) putString(KEY_REFRESH_TOKEN, refresh)
+            }.apply()
             signInWithAccessToken(token)
         }.fold(
             onSuccess = { it },
             onFailure = { Result.Error(it.message ?: "Simkl token exchange failed") }
         )
+    }
+
+    private fun refreshAccessTokenSync(): Boolean {
+        val refresh = prefs.getString(KEY_REFRESH_TOKEN, "").orEmpty()
+        val cid = effectiveClientId()
+        if (refresh.isBlank() || cid.isBlank()) return false
+        return runCatching {
+            val form = FormBody.Builder()
+                .add("grant_type", "refresh_token")
+                .add("client_id", cid)
+                .add("refresh_token", refresh)
+                .build()
+            val req = Request.Builder()
+                .url("https://api.simkl.com/oauth2/token")
+                .header("Accept", "application/json")
+                .post(form)
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use false
+                val obj = JSONObject(resp.body.string())
+                val newAccess = obj.optString("access_token")
+                if (newAccess.isBlank()) return@use false
+                val newRefresh = obj.optString("refresh_token")
+                _accessToken.value = newAccess
+                prefs.edit().apply {
+                    putString(KEY_ACCESS_TOKEN, newAccess)
+                    if (newRefresh.isNotBlank()) putString(KEY_REFRESH_TOKEN, newRefresh)
+                }.apply()
+                true
+            }
+        }.getOrDefault(false)
     }
 
     suspend fun signInWithAccessToken(rawToken: String): Result<SimklAccountProfile> =
@@ -310,7 +398,6 @@ class SimklRepository @Inject constructor(
             if (infoRes is Result.Success) {
                 refreshAllLists()
             } else {
-                // Revert invalid token if settings endpoint rejected it
                 _accessToken.value = ""
                 prefs.edit().remove(KEY_ACCESS_TOKEN).apply()
             }
@@ -325,6 +412,8 @@ class SimklRepository @Inject constructor(
         _animeList.value = emptyList()
         prefs.edit()
             .remove(KEY_ACCESS_TOKEN)
+            .remove(KEY_REFRESH_TOKEN)
+            .remove(KEY_PKCE_VERIFIER)
             .remove(KEY_PROFILE)
             .remove(KEY_CACHE_MOVIES)
             .remove(KEY_CACHE_SERIES)
@@ -344,21 +433,30 @@ class SimklRepository @Inject constructor(
     }
 
     suspend fun fetchUserInfo(): Result<SimklAccountProfile> = withContext(Dispatchers.IO) {
-        val token = _accessToken.value
+        var token = _accessToken.value
         val cid = effectiveClientId()
         if (token.isBlank()) return@withContext Result.Error("Not signed in to Simkl")
         if (cid.isBlank()) return@withContext Result.Error("Simkl Client ID missing")
         runCatching {
-            val settingsReq = Request.Builder()
+            fun buildSettingsRequest(authToken: String) = Request.Builder()
                 .url("https://api.simkl.com/users/settings")
                 .header("Content-Type", "application/json")
-                .header("Authorization", "Bearer $token")
+                .header("Authorization", "Bearer $authToken")
                 .header("simkl-api-key", cid)
                 .post("{}".toRequestBody(jsonMediaType))
                 .build()
-            val settingsJson = client.newCall(settingsReq).execute().use { resp ->
-                check(resp.isSuccessful) { "Simkl settings failed (${resp.code})" }
-                JSONObject(resp.body.string())
+
+            val settingsJson = client.newCall(buildSettingsRequest(token)).execute().use { resp ->
+                if (resp.code == 401 && refreshAccessTokenSync()) {
+                    token = _accessToken.value
+                    client.newCall(buildSettingsRequest(token)).execute().use { retryResp ->
+                        check(retryResp.isSuccessful) { "Simkl settings failed (${retryResp.code})" }
+                        JSONObject(retryResp.body.string())
+                    }
+                } else {
+                    check(resp.isSuccessful) { "Simkl settings failed (${resp.code})" }
+                    JSONObject(resp.body.string())
+                }
             }
             val accountId = settingsJson.optJSONObject("account")?.opt("id")?.toString().orEmpty()
             val userObj = settingsJson.optJSONObject("user")
@@ -552,6 +650,7 @@ class SimklRepository @Inject constructor(
             val req = Request.Builder()
                 .url(url)
                 .header("User-Agent", ExtensionMediaItem.DEFAULT_USER_AGENT)
+                .header("simkl-api-key", cid)
                 .get()
                 .build()
             val raw = client.newCall(req).execute().use { resp ->
@@ -585,6 +684,7 @@ class SimklRepository @Inject constructor(
             val req = Request.Builder()
                 .url(url)
                 .header("User-Agent", ExtensionMediaItem.DEFAULT_USER_AGENT)
+                .header("simkl-api-key", cid)
                 .get()
                 .build()
             val raw = client.newCall(req).execute().use { resp ->
@@ -645,6 +745,7 @@ class SimklRepository @Inject constructor(
                 val detailReq = Request.Builder()
                     .url("https://api.simkl.com/$endpoint/$simklId?extended=full&client_id=${Uri.encode(cid)}")
                     .header("User-Agent", ExtensionMediaItem.DEFAULT_USER_AGENT)
+                    .header("simkl-api-key", cid)
                     .get()
                     .build()
                 val obj = client.newCall(detailReq).execute().use { resp ->
@@ -658,6 +759,7 @@ class SimklRepository @Inject constructor(
                         val epReq = Request.Builder()
                             .url("https://api.simkl.com/tv/episodes/$simklId?client_id=${Uri.encode(cid)}")
                             .header("User-Agent", ExtensionMediaItem.DEFAULT_USER_AGENT)
+                            .header("simkl-api-key", cid)
                             .get()
                             .build()
                         client.newCall(epReq).execute().use { epResp ->
@@ -967,10 +1069,13 @@ class SimklRepository @Inject constructor(
             SimklMediaItem.lookupSynthetic(mediaId)
 
         const val REDIRECT_URI_APP = "anisync://simkl-auth"
+        const val REDIRECT_URI_PKCE = "com.kotatsu.deepsync://oauth/simkl"
         const val REDIRECT_URI_WEB = "https://ryanyuuki.github.io/anymex-login/"
         private const val DEFAULT_PUBLIC_SIMKL_CLIENT_ID =
             "78084c0f09bc5cfefd51c0f54335dcfd69ddda17f9a3c020cef8e71c0ad2e1bd"
         private const val KEY_ACCESS_TOKEN = "simkl_access_token"
+        private const val KEY_REFRESH_TOKEN = "simkl_refresh_token"
+        private const val KEY_PKCE_VERIFIER = "simkl_pkce_verifier"
         private const val KEY_CLIENT_ID = "simkl_client_id"
         private const val KEY_CLIENT_SECRET = "simkl_client_secret"
         private const val KEY_PROFILE = "simkl_profile_json"

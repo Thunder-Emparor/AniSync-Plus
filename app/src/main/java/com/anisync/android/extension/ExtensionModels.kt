@@ -478,11 +478,14 @@ object AppModeSync {
             AppContentMode.ANIME, AppContentMode.TV_MOVIE -> com.anisync.android.type.MediaType.ANIME
             AppContentMode.MANGA, AppContentMode.NOVEL -> com.anisync.android.type.MediaType.MANGA
         }
-        activeTracker.value = when (mode) {
-            AppContentMode.TV_MOVIE -> TrackerProvider.SIMKL
-            AppContentMode.ANIME -> preferredAnimeTracker.value.takeIf { it.supports(mode) } ?: TrackerProvider.ANILIST
-            AppContentMode.MANGA -> preferredMangaTracker.value.takeIf { it.supports(mode) } ?: TrackerProvider.ANILIST
-            AppContentMode.NOVEL -> preferredNovelTracker.value.takeIf { it.supports(mode) } ?: TrackerProvider.ANILIST
+        val currentTracker = activeTracker.value
+        activeTracker.value = when {
+            mode == AppContentMode.TV_MOVIE -> TrackerProvider.SIMKL
+            currentTracker.supports(mode) -> currentTracker
+            mode == AppContentMode.ANIME -> preferredAnimeTracker.value.takeIf { it.supports(mode) } ?: TrackerProvider.ANILIST
+            mode == AppContentMode.MANGA -> preferredMangaTracker.value.takeIf { it.supports(mode) } ?: TrackerProvider.ANILIST
+            mode == AppContentMode.NOVEL -> preferredNovelTracker.value.takeIf { it.supports(mode) } ?: TrackerProvider.ANILIST
+            else -> TrackerProvider.ANILIST
         }
     }
 

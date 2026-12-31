@@ -316,7 +316,7 @@ class LnReaderEngine(
             buildList {
                 for (i in 0 until array.length()) {
                     val obj = array.optJSONObject(i) ?: continue
-                    val path = obj.optString("path").ifBlank { continue }
+                    val path = obj.optString("path").ifBlank { obj.optString("url") }.ifBlank { continue }
                     val name = obj.optString("name").ifBlank { path }
                     val cover = obj.optString("cover").takeIf { it.isNotBlank() }
                         ?.let { resolveSiteUrl(site, it) }
@@ -373,9 +373,12 @@ class LnReaderEngine(
             }
 
             val mapped = rawChapters
-                .distinctBy { it.optString("path") }
-                .mapIndexed { index, chObj ->
-                    val path = chObj.optString("path")
+                .mapNotNull { chObj ->
+                    val path = chObj.optString("path").ifBlank { chObj.optString("url") }.trim()
+                    if (path.isBlank()) null else chObj to path
+                }
+                .distinctBy { (_, path) -> path }
+                .mapIndexed { index, (chObj, path) ->
                     val chNum = chObj.optDouble("chapterNumber", Double.NaN)
                         .takeIf { !it.isNaN() && it > 0 }
                         ?.toInt()
@@ -413,26 +416,51 @@ class LnReaderEngine(
                     return@runCatching cachedFile.readText()
                 }
                 ensureLoaded(pluginId)
-                val raw = call(pluginId, "parseChapter", listOf(chapterPath))
-                val html = when (raw) {
-                    is String -> raw
-                    is JSONObject -> raw.optString("html")
-                        .ifBlank { raw.optString("content") }
-                        .ifBlank { raw.optString("body") }
-                        .ifBlank { raw.optString("text") }
-                    is JSONArray -> buildString {
-                        for (i in 0 until raw.length()) {
-                            append(raw.optString(i)).append('\n')
+                val extractHtml: (Any?) -> String? = { raw ->
+                    when (raw) {
+                        is String -> raw
+                        is JSONObject -> raw.optString("html")
+                            .ifBlank { raw.optString("content") }
+                            .ifBlank { raw.optString("body") }
+                            .ifBlank { raw.optString("text") }
+                        is JSONArray -> buildString {
+                            for (i in 0 until raw.length()) {
+                                append(raw.optString(i)).append('\n')
+                            }
                         }
-                    }
-                    else -> raw?.toString()
-                }?.takeIf { it.isNotBlank() }
-                    ?: error("${extension.name}: Empty chapter body")
-                runCatching {
-                    pruneChapterCacheIfNeeded()
-                    cachedFile.writeText(html)
+                        else -> raw?.toString()
+                    }?.takeIf { it.isNotBlank() && it != "null" }
                 }
-                html
+                var firstErr: Throwable? = null
+                var raw = runCatching { call(pluginId, "parseChapter", listOf(chapterPath)) }
+                    .onFailure { firstErr = it }
+                    .getOrNull()
+                var html = extractHtml(raw)
+                if (html == null) {
+                    val altPath = if (chapterPath.startsWith("http")) {
+                        null
+                    } else {
+                        eval("__host.resolveUrl(${JSONObject.quote(pluginId)},${JSONObject.quote(chapterPath)},false)")
+                            .takeIf { it.isNotBlank() && it != chapterPath }
+                    }
+                    if (altPath != null) {
+                        raw = runCatching { call(pluginId, "parseChapter", listOf(altPath)) }
+                            .onFailure { if (firstErr == null) firstErr = it }
+                            .getOrNull()
+                        html = extractHtml(raw)
+                    }
+                }
+                val finalHtml = html ?: throw (firstErr ?: IllegalStateException("${extension.name}: Empty chapter body"))
+                val looksLikeChallenge = finalHtml.length < 2500 &&
+                    (finalHtml.contains("Just a moment", ignoreCase = true) ||
+                        finalHtml.contains("Enable JavaScript and cookies", ignoreCase = true))
+                if (!looksLikeChallenge) {
+                    runCatching {
+                        pruneChapterCacheIfNeeded()
+                        cachedFile.writeText(finalHtml)
+                    }
+                }
+                finalHtml
             }
         }
 
@@ -516,7 +544,7 @@ class LnReaderEngine(
             }
             withContext(Dispatchers.Main) {
                 val loaded = CompletableDeferred<Unit>()
-                val view = WebView(context)
+                val view = WebView(context.applicationContext)
                 view.settings.javaScriptEnabled = true
                 view.settings.domStorageEnabled = true
                 view.webViewClient = object : WebViewClient() {
@@ -659,18 +687,39 @@ class LnReaderEngine(
             else -> null
         }
 
-        val httpUrl = spec.getString("url").toHttpUrl()
+        val pluginId = spec.optString("pluginId").takeIf { it.isNotEmpty() }
+        val pluginSite = pluginId?.let { loadPluginMeta(it)?.site }.orEmpty()
+        val resolvedUrlStr = resolveSiteUrl(pluginSite, spec.getString("url"))
+        val httpUrl = resolvedUrlStr.toHttpUrl()
         val builder = Request.Builder().url(httpUrl).method(method, body)
         var hasUa = false
+        var hasCookie = false
         headers?.let { h ->
             h.keys().forEach { k ->
+                // Strip Accept-Encoding so OkHttp auto-decompresses gzip/deflate transparently.
+                if (k.equals("Accept-Encoding", ignoreCase = true)) return@forEach
                 if (k.equals("User-Agent", ignoreCase = true)) hasUa = true
+                if (k.equals("Cookie", ignoreCase = true)) hasCookie = true
                 builder.header(k, h.optString(k))
             }
         }
         if (!hasUa) builder.header("User-Agent", ExtensionMediaItem.DEFAULT_USER_AGENT)
+        if (!hasCookie) {
+            val webCookie = runCatching { android.webkit.CookieManager.getInstance().getCookie(resolvedUrlStr) }.getOrNull()
+            if (!webCookie.isNullOrBlank()) {
+                builder.header("Cookie", webCookie)
+            }
+        }
 
         httpClient.newCall(builder.build()).execute().use { resp ->
+            val setCookies = resp.headers("Set-Cookie")
+            if (setCookies.isNotEmpty()) {
+                runCatching {
+                    val cm = android.webkit.CookieManager.getInstance()
+                    val target = resp.request.url.toString()
+                    setCookies.forEach { c -> cm.setCookie(target, c) }
+                }
+            }
             val respHeaders = JSONObject()
             resp.headers.forEach { (n, v) -> respHeaders.put(n, v) }
             val result = JSONObject()
