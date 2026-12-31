@@ -156,6 +156,8 @@ fun DiscoverScreen(
     onRecentReviewsSeeAllClick: (MediaType) -> Unit = {},
     onNavigateToCalendar: () -> Unit = {},
     onNavigateToSettings: () -> Unit = {},
+    onOpenExtensionSettings: () -> Unit = {},
+    onOpenExtensionBrowse: (extensionId: String, extensionName: String, isAnime: Boolean) -> Unit = { _, _, _ -> },
     onSearchAction: (DiscoverSearchAction) -> Unit,
     viewModel: DiscoverViewModel = hiltViewModel(),
     sharedTransitionScope: SharedTransitionScope? = null,
@@ -176,6 +178,14 @@ fun DiscoverScreen(
     val scrollBehavior = SearchBarDefaults.enterAlwaysSearchBarScrollBehavior()
 
     val currentMediaType = uiState.mediaType
+    val syncedLibraryMode by com.anisync.android.extension.AppModeSync.activeLibraryType.collectAsStateWithLifecycle()
+    val extensionModeActive by com.anisync.android.extension.AppModeSync.extensionModeActive.collectAsStateWithLifecycle()
+
+    LaunchedEffect(syncedLibraryMode) {
+        if (currentMediaType != syncedLibraryMode) {
+            viewModel.onAction(DiscoverAction.OnMediaTypeChange(syncedLibraryMode))
+        }
+    }
 
     // Separate scroll state memory for Anime vs Manga tabs
     val mainListState =
@@ -211,6 +221,8 @@ fun DiscoverScreen(
                     overflowExpanded = showOverflow,
                     onSearch = { onSearchAction(DiscoverSearchAction.OnSearch(textFieldState.text.toString())) },
                     onMediaTypeChange = { viewModel.onAction(DiscoverAction.OnMediaTypeChange(it)) },
+                    extensionModeActive = extensionModeActive,
+                    onExtensionModeChange = { com.anisync.android.extension.AppModeSync.setExtensionMode(it) },
                     onOverflowClick = { showOverflow = true },
                     onOverflowDismiss = { showOverflow = false },
                     onReorderSections = { showReorderSheet = true },
@@ -225,24 +237,39 @@ fun DiscoverScreen(
             }
         }
     ) { paddingValues ->
-        DiscoverContent(
-            state = uiState,
-            titleLanguage = titleLanguage,
-            mainListState = mainListState,
-            paddingValues = PaddingValues(top = paddingValues.calculateTopPadding()),
-            onRefresh = onRefresh,
-            onMediaClick = onMediaClick,
-            onSectionSeeAllClick = onSectionSeeAllClick,
-            onReviewClick = onReviewClick,
-            onRecentReviewsSeeAllClick = onRecentReviewsSeeAllClick,
-            onOpenCalendar = onNavigateToCalendar,
-            onAddToPlanning = { viewModel.onAction(DiscoverAction.AddToPlanning(it)) },
-            onRetrySection = { viewModel.onAction(DiscoverAction.RetrySection(it)) },
-            onRailVisible = { viewModel.onAction(DiscoverAction.RailVisible(it)) },
-            onReorderSections = { showReorderSheet = true },
-            sharedTransitionScope = sharedTransitionScope,
-            animatedVisibilityScope = animatedVisibilityScope
-        )
+        if (extensionModeActive) {
+            com.anisync.android.presentation.extensions.ExtensionModeGrid(
+                mediaType = currentMediaType,
+                onExtensionClick = { ext ->
+                    onOpenExtensionBrowse(
+                        ext.id,
+                        ext.name,
+                        ext.type == com.anisync.android.extension.ExtensionType.ANIME
+                    )
+                },
+                onOpenSettings = onOpenExtensionSettings,
+                modifier = Modifier.padding(top = paddingValues.calculateTopPadding())
+            )
+        } else {
+            DiscoverContent(
+                state = uiState,
+                titleLanguage = titleLanguage,
+                mainListState = mainListState,
+                paddingValues = PaddingValues(top = paddingValues.calculateTopPadding()),
+                onRefresh = onRefresh,
+                onMediaClick = onMediaClick,
+                onSectionSeeAllClick = onSectionSeeAllClick,
+                onReviewClick = onReviewClick,
+                onRecentReviewsSeeAllClick = onRecentReviewsSeeAllClick,
+                onOpenCalendar = onNavigateToCalendar,
+                onAddToPlanning = { viewModel.onAction(DiscoverAction.AddToPlanning(it)) },
+                onRetrySection = { viewModel.onAction(DiscoverAction.RetrySection(it)) },
+                onRailVisible = { viewModel.onAction(DiscoverAction.RailVisible(it)) },
+                onReorderSections = { showReorderSheet = true },
+                sharedTransitionScope = sharedTransitionScope,
+                animatedVisibilityScope = animatedVisibilityScope
+            )
+        }
     }
 
     ReorderSectionsSheet(
@@ -362,6 +389,8 @@ private fun DiscoverTopBar(
     overflowExpanded: Boolean,
     onSearch: () -> Unit,
     onMediaTypeChange: (MediaType) -> Unit,
+    extensionModeActive: Boolean = false,
+    onExtensionModeChange: (Boolean) -> Unit = {},
     onOverflowClick: () -> Unit,
     onOverflowDismiss: () -> Unit,
     onReorderSections: () -> Unit,
@@ -431,6 +460,8 @@ private fun DiscoverTopBar(
         DiscoverBrowseRail(
             mediaType = mediaType,
             onMediaTypeChange = onMediaTypeChange,
+            extensionModeActive = extensionModeActive,
+            onExtensionModeChange = onExtensionModeChange,
             onChipClick = onBrowseChip,
             modifier = Modifier.padding(top = 4.dp, bottom = 8.dp)
         )

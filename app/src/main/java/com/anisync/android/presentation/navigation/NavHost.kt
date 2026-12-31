@@ -259,6 +259,8 @@ fun AniSyncNavHost(
                         }
                     },
                     onOpenRecap = { navController.navigate(RecapStory(it)) },
+                    onOpenExtensionSettings = { navController.navigate(ExtensionSettings) },
+                    onOpenAppearanceSettings = { navController.navigate(SettingsLookAndFeel) },
                     sharedTransitionScope = this@SharedTransitionLayout,
                     animatedVisibilityScope = this
                 )
@@ -452,6 +454,17 @@ fun AniSyncNavHost(
                     mediaId = details.mediaId,
                     sourceScreen = details.sourceScreen,
                     onBackClick = popBack,
+                    onPlayEpisode = { mediaId, title, ep, streamUrl, referer, origin, userAgent ->
+                        navController.navigate(
+                            VideoPlayer(mediaId, title, ep, streamUrl, referer, origin, userAgent)
+                        )
+                    },
+                    onReadChapter = { mediaId, title, chapter, sourceName ->
+                        navController.navigate(
+                            MangaReader(mediaId, title, chapter, sourceName)
+                        )
+                    },
+                    onOpenExtensionSettings = { navController.navigate(ExtensionSettings) },
                     onRelationClick = { relationMediaId ->
                         navController.navigate(MediaDetails(relationMediaId, TransitionKeys.MEDIA_DETAILS))
                     },
@@ -1191,6 +1204,54 @@ fun AniSyncNavHost(
             // Media upload host config
             page<SettingsMediaUpload>(transitions) {
                 MediaUploadSettingsScreen(
+                    onBackClick = popBack
+                )
+            }
+
+            // Extension Settings & Repository Manager (AnymeX UI + Yugen CloudStream/Mihon engine)
+            page<ExtensionSettings>(transitions) {
+                com.anisync.android.presentation.extensions.ExtensionSettingsScreen(
+                    onBackClick = popBack
+                )
+            }
+
+            // Full-page Extension content browse screen
+            page<ExtensionBrowse>(transitions) { backStackEntry ->
+                val route: ExtensionBrowse = backStackEntry.toRoute()
+                com.anisync.android.presentation.extensions.ExtensionBrowseScreen(
+                    extensionId = route.extensionId,
+                    extensionName = route.extensionName,
+                    isAnime = route.isAnime,
+                    onBackClick = popBack,
+                    onMediaClick = { mediaId ->
+                        navController.navigate(MediaDetails(mediaId, "extension_browse"))
+                    }
+                )
+            }
+
+            // Built-in Media3 ExoPlayer Video Player (AnymeX UI + OkHttpDataSource headers)
+            page<VideoPlayer>(transitions) { backStackEntry ->
+                val route: VideoPlayer = backStackEntry.toRoute()
+                com.anisync.android.presentation.player.VideoPlayerScreen(
+                    mediaId = route.mediaId,
+                    title = route.title,
+                    episodeNumber = route.episodeNumber,
+                    streamUrl = route.streamUrl,
+                    referer = route.referer,
+                    origin = route.origin,
+                    userAgent = route.userAgent,
+                    onBackClick = popBack
+                )
+            }
+
+            // Built-in Manga Reader (Yugen fast preloader/cache + AnymeX HUD)
+            page<MangaReader>(transitions) { backStackEntry ->
+                val route: MangaReader = backStackEntry.toRoute()
+                com.anisync.android.presentation.reader.MangaReaderScreen(
+                    mediaId = route.mediaId,
+                    title = route.title,
+                    chapterNumber = route.chapterNumber,
+                    sourceName = route.sourceName,
                     onBackClick = popBack
                 )
             }

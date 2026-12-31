@@ -30,6 +30,8 @@ fun LibraryListDetail(
     onNavigateToNotes: () -> Unit,
     onBrowseDiscover: () -> Unit,
     onOpenRecap: (String) -> Unit,
+    onOpenExtensionSettings: () -> Unit = {},
+    onOpenAppearanceSettings: () -> Unit = {},
     sharedTransitionScope: SharedTransitionScope,
     animatedVisibilityScope: AnimatedVisibilityScope,
 ) {
@@ -43,6 +45,8 @@ fun LibraryListDetail(
             onNavigateToNotes = onNavigateToNotes,
             onBrowseDiscover = onBrowseDiscover,
             onOpenRecap = onOpenRecap,
+            onOpenExtensionSettings = onOpenExtensionSettings,
+            onOpenAppearanceSettings = onOpenAppearanceSettings,
             sharedTransitionScope = sharedTransitionScope,
             animatedVisibilityScope = animatedVisibilityScope,
         )
@@ -63,6 +67,8 @@ fun LibraryListDetail(
             onNavigateToNotes = onNavigateToNotes,
             onBrowseDiscover = onBrowseDiscover,
             onOpenRecap = onOpenRecap,
+            onOpenExtensionSettings = onOpenExtensionSettings,
+            onOpenAppearanceSettings = onOpenAppearanceSettings,
             selectedMediaId = selectedId,
             sharedTransitionScope = null,
             animatedVisibilityScope = null,

@@ -27,6 +27,8 @@ import com.anisync.android.presentation.components.SearchBarAnchor
 import com.anisync.android.presentation.components.coveredBySearch
 import com.anisync.android.presentation.components.rememberAppSearchBarState
 import com.anisync.android.presentation.navigation.Calendar
+import com.anisync.android.presentation.navigation.ExtensionBrowse
+import com.anisync.android.presentation.navigation.ExtensionSettings
 import com.anisync.android.presentation.navigation.CharacterDetails
 import com.anisync.android.presentation.navigation.LIST_DETAIL_PANE_SOURCE
 import com.anisync.android.presentation.navigation.MediaDetails
@@ -122,6 +124,10 @@ fun DiscoverListDetail(
             },
             onNavigateToCalendar = { navController.navigate(Calendar) },
             onNavigateToSettings = { navController.navigate(Settings) },
+            onOpenExtensionSettings = { navController.navigate(ExtensionSettings) },
+            onOpenExtensionBrowse = { extId, extName, isAnime ->
+                navController.navigate(ExtensionBrowse(extId, extName, isAnime))
+            },
             onSearchAction = searchViewModel::onAction,
             viewModel = viewModel,
             sharedTransitionScope = if (twoPane) null else sharedTransitionScope,

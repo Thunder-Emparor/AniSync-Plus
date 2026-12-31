@@ -1,0 +1,493 @@
+package com.anisync.android.presentation.extensions
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.ViewModel
+import com.anisync.android.extension.AppModeSync
+import com.anisync.android.extension.ExtensionEngine
+import com.anisync.android.extension.ExtensionItem
+import com.anisync.android.extension.ExtensionRepo
+import com.anisync.android.extension.ExtensionRepository
+import com.anisync.android.extension.ExtensionStatus
+import com.anisync.android.extension.ExtensionType
+import com.anisync.android.type.MediaType
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+@HiltViewModel
+class ExtensionSettingsViewModel @Inject constructor(
+    val repository: ExtensionRepository
+) : ViewModel()
+
+/**
+ * AnymeX-style Extension Settings & Repository Manager backed by Yugen's CloudStream / Mihon
+ * repository parsing engine.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ExtensionSettingsScreen(
+    onBackClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    viewModel: ExtensionSettingsViewModel = hiltViewModel()
+) {
+    val repository = viewModel.repository
+    val extensions by repository.extensions.collectAsState()
+    val repos by repository.repos.collectAsState()
+    val activeMediaType by AppModeSync.activeLibraryType.collectAsState()
+
+    var selectedType by remember(activeMediaType) {
+        mutableStateOf(
+            if (activeMediaType == MediaType.MANGA) ExtensionType.MANGA else ExtensionType.ANIME
+        )
+    }
+    var selectedTab by remember { mutableIntStateOf(0) } // 0=Installed, 1=Available, 2=Updates
+    var query by remember { mutableStateOf("") }
+    var selectedLang by remember { mutableStateOf("ALL") }
+    var showRepoDialog by remember { mutableStateOf(false) }
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+
+    val tabLabels = listOf("Installed", "Available", "Updates")
+    val targetStatus = when (selectedTab) {
+        0 -> ExtensionStatus.INSTALLED
+        1 -> ExtensionStatus.AVAILABLE
+        else -> ExtensionStatus.UPDATE_AVAILABLE
+    }
+
+    val availableLangs = remember(extensions, selectedType) {
+        listOf("ALL") + extensions
+            .filter { it.type == selectedType }
+            .map { it.language.uppercase() }
+            .distinct()
+            .sorted()
+    }
+
+    val filtered = remember(extensions, selectedType, targetStatus, query, selectedLang) {
+        extensions.filter { item ->
+            item.type == selectedType &&
+                item.status == targetStatus &&
+                (selectedLang == "ALL" || item.language.equals(selectedLang, ignoreCase = true)) &&
+                (query.isBlank() || item.name.contains(query, ignoreCase = true))
+        }.sortedWith(compareByDescending<ExtensionItem> { it.recommended }.thenBy { it.name })
+    }
+
+    if (showRepoDialog) {
+        AddRepositoryDialog(
+            repos = repos.filter { it.type == selectedType },
+            selectedType = selectedType,
+            onDismiss = { showRepoDialog = false },
+            onAdd = { url ->
+                val added = repository.addRepository(url, selectedType)
+                scope.launch {
+                    val result = repository.refreshRepository(added)
+                    snackbarHostState.showSnackbar(
+                        result.fold(
+                            onSuccess = { "Synced $it extensions from ${added.name}" },
+                            onFailure = { "Saved repo URL (offline or parse note: ${it.message})" }
+                        )
+                    )
+                }
+            },
+            onRemove = { url -> repository.removeRepository(url) }
+        )
+    }
+
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(
+                            text = "Extension Settings",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (selectedType == ExtensionType.ANIME) {
+                                "CloudStream Repositories (Anime)"
+                            } else {
+                                "Mihon Repositories (Manga)"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBackClick) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                actions = {
+                    IconButton(onClick = {
+                        scope.launch {
+                            var count = 0
+                            repos.filter { it.type == selectedType }.forEach { repo ->
+                                repository.refreshRepository(repo).onSuccess { count += it }
+                            }
+                            snackbarHostState.showSnackbar("Refreshed repositories ($count items)")
+                        }
+                    }) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Refresh repositories")
+                    }
+                    IconButton(onClick = { showRepoDialog = true }) {
+                        Icon(Icons.Default.Add, contentDescription = "Manage repositories")
+                    }
+                }
+            )
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+        ) {
+            // Anime (CloudStream) / Manga (Mihon) switcher
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = selectedType == ExtensionType.ANIME,
+                    onClick = { selectedType = ExtensionType.ANIME; selectedLang = "ALL" },
+                    label = { Text("Anime · CloudStream") }
+                )
+                FilterChip(
+                    selected = selectedType == ExtensionType.MANGA,
+                    onClick = { selectedType = ExtensionType.MANGA; selectedLang = "ALL" },
+                    label = { Text("Manga · Mihon") }
+                )
+            }
+
+            // Installed / Available / Updates tabs
+            TabRow(selectedTabIndex = selectedTab) {
+                tabLabels.forEachIndexed { idx, label ->
+                    val count = extensions.count {
+                        it.type == selectedType && it.status == when (idx) {
+                            0 -> ExtensionStatus.INSTALLED
+                            1 -> ExtensionStatus.AVAILABLE
+                            else -> ExtensionStatus.UPDATE_AVAILABLE
+                        }
+                    }
+                    Tab(
+                        selected = selectedTab == idx,
+                        onClick = { selectedTab = idx },
+                        text = { Text("$label ($count)") }
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("Search ${selectedType.name.lowercase()} extensions…") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                singleLine = true,
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+            )
+
+            // Language filter chips
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                availableLangs.forEach { lang ->
+                    FilterChip(
+                        selected = selectedLang == lang,
+                        onClick = { selectedLang = lang },
+                        label = { Text(lang) }
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
+
+            if (filtered.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(32.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "No ${selectedType.name.lowercase()} extensions in ${tabLabels[selectedTab]}.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                LazyColumn(
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(filtered, key = { it.id }) { item ->
+                        ExtensionListCard(
+                            item = item,
+                            onAction = {
+                                when (item.status) {
+                                    ExtensionStatus.INSTALLED -> {
+                                        repository.uninstall(item.id)
+                                        scope.launch { snackbarHostState.showSnackbar("Uninstalled ${item.name}") }
+                                    }
+                                    ExtensionStatus.AVAILABLE -> {
+                                        repository.installOrUpdate(item.id)
+                                        scope.launch { snackbarHostState.showSnackbar("Installed ${item.name}") }
+                                    }
+                                    ExtensionStatus.UPDATE_AVAILABLE -> {
+                                        repository.installOrUpdate(item.id)
+                                        scope.launch { snackbarHostState.showSnackbar("Updated ${item.name} to ${item.latestVersion}") }
+                                    }
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExtensionListCard(
+    item: ExtensionItem,
+    onAction: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(
+                        if (item.engine == ExtensionEngine.CLOUDSTREAM) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.tertiaryContainer
+                        }
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Extension,
+                    contentDescription = null,
+                    tint = if (item.engine == ExtensionEngine.CLOUDSTREAM) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onTertiaryContainer
+                    }
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = item.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (item.recommended) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.secondaryContainer
+                        ) {
+                            Text(
+                                text = "REC",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+                val versionText = if (item.status == ExtensionStatus.UPDATE_AVAILABLE) {
+                    "${item.version} → ${item.latestVersion}"
+                } else {
+                    item.version
+                }
+                Text(
+                    text = "${item.engine.displayName} · ${item.language} · $versionText",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            when (item.status) {
+                ExtensionStatus.INSTALLED -> {
+                    OutlinedButton(onClick = onAction) {
+                        Text("Uninstall")
+                    }
+                }
+                ExtensionStatus.AVAILABLE -> {
+                    Button(onClick = onAction) {
+                        Text("Install")
+                    }
+                }
+                ExtensionStatus.UPDATE_AVAILABLE -> {
+                    Button(onClick = onAction) {
+                        Text("Update")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AddRepositoryDialog(
+    repos: List<ExtensionRepo>,
+    selectedType: ExtensionType,
+    onDismiss: () -> Unit,
+    onAdd: (String) -> Unit,
+    onRemove: (String) -> Unit
+) {
+    var urlText by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                if (selectedType == ExtensionType.ANIME) {
+                    "CloudStream Repositories"
+                } else {
+                    "Mihon Repositories"
+                }
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = urlText,
+                    onValueChange = { urlText = it },
+                    placeholder = {
+                        Text(
+                            if (selectedType == ExtensionType.ANIME) {
+                                "https://.../repo.json"
+                            } else {
+                                "https://.../index.min.json"
+                            }
+                        )
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                repos.forEach { repo ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(repo.name, style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                repo.url,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(onClick = { onRemove(repo.url) }) {
+                            Icon(Icons.Default.DeleteOutline, contentDescription = "Remove repo")
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (urlText.isNotBlank()) {
+                        onAdd(urlText)
+                        urlText = ""
+                    }
+                    onDismiss()
+                }
+            ) {
+                Text("Add & Sync")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
+            }
+        }
+    )
+}

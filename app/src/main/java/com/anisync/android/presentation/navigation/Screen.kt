@@ -531,3 +531,44 @@ object SettingsRecapBuilder
  */
 @Serializable
 object SettingsMediaUpload
+
+/**
+ * AnymeX-style Extension Settings & Repository Manager (CloudStream + Mihon).
+ */
+@Serializable
+object ExtensionSettings
+
+/**
+ * Full-page Extension content browse screen with configurable grid & filters.
+ */
+@Serializable
+data class ExtensionBrowse(
+    val extensionId: String,
+    val extensionName: String,
+    val isAnime: Boolean
+)
+
+/**
+ * Built-in Media3 ExoPlayer Video Player screen with AnymeX UI & gestures.
+ */
+@Serializable
+data class VideoPlayer(
+    val mediaId: Int,
+    val title: String,
+    val episodeNumber: Int,
+    val streamUrl: String,
+    val referer: String = "",
+    val origin: String = "",
+    val userAgent: String = ""
+)
+
+/**
+ * Built-in Manga Reader combining Yugen's fast preloader/cache with AnymeX HUD.
+ */
+@Serializable
+data class MangaReader(
+    val mediaId: Int,
+    val title: String,
+    val chapterNumber: Int,
+    val sourceName: String
+)

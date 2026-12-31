@@ -6,7 +6,9 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.ViewAgenda
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -50,6 +52,8 @@ fun LibraryOverflowMenu(
     onOpenCalendar: () -> Unit,
     onOpenNotes: () -> Unit,
     onTogglePrivate: (Boolean) -> Unit,
+    onOpenExtensionSettings: () -> Unit = {},
+    onOpenAppearanceSettings: () -> Unit = {},
     onManageLists: () -> Unit,
     onCardOptions: () -> Unit,
     onRefresh: () -> Unit,
@@ -134,6 +138,22 @@ fun LibraryOverflowMenu(
             onClick = {
                 onDismiss()
                 onTogglePrivate(!showPrivateEntries)
+            }
+        )
+        item(
+            text = "Extension Settings",
+            leadingIcon = Icons.Outlined.Extension,
+            onClick = {
+                onDismiss()
+                onOpenExtensionSettings()
+            }
+        )
+        item(
+            text = "Appearance Settings",
+            leadingIcon = Icons.Outlined.Palette,
+            onClick = {
+                onDismiss()
+                onOpenAppearanceSettings()
             }
         )
         item(

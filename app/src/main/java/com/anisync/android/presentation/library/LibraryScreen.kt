@@ -230,6 +230,8 @@ fun LibraryScreen(
     onNavigateToNotes: () -> Unit,
     onBrowseDiscover: () -> Unit,
     onOpenRecap: (String) -> Unit,
+    onOpenExtensionSettings: () -> Unit = {},
+    onOpenAppearanceSettings: () -> Unit = {},
     viewModel: LibraryViewModel = hiltViewModel(),
     selectedMediaId: Int? = null,
     sharedTransitionScope: SharedTransitionScope? = null,
@@ -238,6 +240,9 @@ fun LibraryScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     ReportDrawnWhen { !uiState.isLoading }
     val mediaType = uiState.mediaType
+    LaunchedEffect(mediaType) {
+        com.anisync.android.extension.AppModeSync.onLibraryModeChanged(mediaType)
+    }
     val sortOption = uiState.sortOption
     val isAscending = uiState.isAscending
     val titleLanguage = uiState.titleLanguage
@@ -386,6 +391,8 @@ fun LibraryScreen(
                     onOpenCalendar = onNavigateToCalendar,
                     onOpenNotes = onNavigateToNotes,
                     onTogglePrivate = { viewModel.onAction(LibraryAction.TogglePrivateVisibility(it)) },
+                    onOpenExtensionSettings = onOpenExtensionSettings,
+                    onOpenAppearanceSettings = onOpenAppearanceSettings,
                     onManageLists = { showListManagement = true },
                     onCardOptions = { showViewOptions = true },
                     onRefresh = { viewModel.onAction(LibraryAction.Refresh) },

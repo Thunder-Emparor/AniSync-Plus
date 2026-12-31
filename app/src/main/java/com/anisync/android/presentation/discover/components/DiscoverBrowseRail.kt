@@ -17,10 +17,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Domain
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -37,6 +39,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.anisync.android.R
+import com.anisync.android.presentation.components.ConnectedToggleDefaults
+import com.anisync.android.presentation.components.ConnectedToggleSegment
 import com.anisync.android.presentation.components.MediaTypeToggle
 import com.anisync.android.presentation.components.MediaTypeToggleHeight
 import com.anisync.android.presentation.util.bouncyClickable
@@ -90,18 +94,43 @@ fun DiscoverBrowseRail(
     mediaType: MediaType,
     onMediaTypeChange: (MediaType) -> Unit,
     onChipClick: (BrowseChip) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    extensionModeActive: Boolean = false,
+    onExtensionModeChange: (Boolean) -> Unit = {}
 ) {
     val background = MaterialTheme.colorScheme.background
     Row(
         modifier = modifier.fillMaxWidth().height(MediaTypeToggleHeight),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        MediaTypeToggle(
-            selected = mediaType,
-            onSelect = onMediaTypeChange,
-            modifier = Modifier.padding(start = 16.dp)
-        )
+        // Dynamic Discovery Toggle synced with Library Mode:
+        // Keeps the active Library type (Anime or Manga) and replaces the opposite tab with Extension Mode.
+        Row(
+            modifier = Modifier.padding(start = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(ConnectedToggleDefaults.Spacing)
+        ) {
+            val activeLabel = stringResource(
+                if (mediaType == MediaType.ANIME) R.string.media_type_anime else R.string.media_type_manga
+            )
+            ConnectedToggleSegment(
+                icon = if (mediaType == MediaType.ANIME) Icons.Default.Tv else Icons.AutoMirrored.Filled.MenuBook,
+                label = activeLabel,
+                selected = !extensionModeActive,
+                leading = true,
+                showLabel = true,
+                height = MediaTypeToggleHeight,
+                onClick = { onExtensionModeChange(false) }
+            )
+            ConnectedToggleSegment(
+                icon = Icons.Default.Extension,
+                label = "Extension Mode",
+                selected = extensionModeActive,
+                leading = false,
+                showLabel = true,
+                height = MediaTypeToggleHeight,
+                onClick = { onExtensionModeChange(true) }
+            )
+        }
 
         Box(modifier = Modifier.weight(1f)) {
             Row(

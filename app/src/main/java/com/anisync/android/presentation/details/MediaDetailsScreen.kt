@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -248,6 +249,9 @@ fun MediaDetailsScreen(
     onShareCard: (mediaId: Int, coverColor: String?) -> Unit = { _, _ -> },
     onOpenSearch: (PresetSearch) -> Unit = {},
     onTrailLabel: (TrailLabel) -> Unit = {},
+    onPlayEpisode: (mediaId: Int, title: String, episodeNumber: Int, streamUrl: String, referer: String, origin: String, userAgent: String) -> Unit = { _, _, _, _, _, _, _ -> },
+    onReadChapter: (mediaId: Int, title: String, chapterNumber: Int, sourceName: String) -> Unit = { _, _, _, _ -> },
+    onOpenExtensionSettings: () -> Unit = {},
     navigationIcon: ImageVector = Icons.AutoMirrored.Filled.ArrowBack,
     viewModel: MediaDetailsViewModel = hiltViewModel(),
     themesViewModel: MediaThemesViewModel = hiltViewModel(),
@@ -273,6 +277,13 @@ fun MediaDetailsScreen(
     val cast by viewModel.cast.collectAsStateWithLifecycle()
     val staff by viewModel.staff.collectAsStateWithLifecycle()
     val mediaStats by viewModel.stats.collectAsStateWithLifecycle()
+    val extViewModel: com.anisync.android.presentation.extensions.ExtensionSettingsViewModel = hiltViewModel()
+    val allExtensions by extViewModel.repository.extensions.collectAsStateWithLifecycle()
+    val autoSelectSource by extViewModel.repository.autoSelectSource.collectAsStateWithLifecycle()
+    var detailsBottomTab by rememberSaveable {
+        mutableStateOf(com.anisync.android.presentation.details.components.DetailsBottomTab.INFO)
+    }
+    var selectedSourceId by rememberSaveable { mutableStateOf<String?>(null) }
 
     // Loading, partial and complete pages are one tree, so data arriving fills sections in place
     // instead of swapping the page. A link with nothing known draws placeholders in every slot.
@@ -501,126 +512,228 @@ fun MediaDetailsScreen(
                                 )
                             } else {
                                 val details = shownDetails
-                                DetailsPageContent(
-                                    placeholderCoverKey = viewModel.handoffCoverKey,
-                                    details = details,
-                                    known = known,
-                                    bannerPainter = bannerPainter,
-                                    bannerState = bannerState,
-                                    bannerInFlight = bannerInFlight,
-                                    sourceScreen = sourceScreen,
-                                    listState = listState,
-                                    selectedTab = selectedTab,
-                                    onTabSelected = { selectedTab = it },
-                                    following = following,
-                                    hasMoreFollowing = hasMoreFollowing,
-                                    cast = cast,
-                                    staff = staff,
-                                    onEnsureCastLoaded = viewModel::ensureCastLoaded,
-                                    onLoadMoreCast = viewModel::loadMoreCast,
-                                    onCastSortChange = viewModel::setCastSort,
-                                    onEnsureStaffLoaded = viewModel::ensureStaffLoaded,
-                                    onLoadMoreStaff = viewModel::loadMoreStaff,
-                                    onStaffSortChange = viewModel::setStaffSort,
-                                    mediaStats = mediaStats,
-                                    onEnsureStatsLoaded = viewModel::ensureStatsLoaded,
-                                    onEnsureSocialLoaded = viewModel::ensureSocialLoaded,
-                                    onRetryStats = viewModel::retryStats,
-                                    onRankingClick = { ranking ->
-                                        onOpenSearch(ranking.presetSearch(details.type))
-                                    },
-                                    onGenreClick = { genre ->
-                                        onOpenSearch(PresetSearch(searchMediaType(details.type), genre = genre))
-                                    },
-                                    onTagClick = { tag ->
-                                        onOpenSearch(PresetSearch(searchMediaType(details.type), tag = tag.name))
-                                    },
-                                    onRelationClick = onRelationClick,
-                                    onRecommendationClick = onRecommendationClick,
-                                    onCharacterClick = onCharacterClick,
-                                    onStaffClick = onStaffClick,
-                                    onVoiceActorClick = onStaffClick,
-                                    onStudioClick = onStudioClick,
-                                    onRelatedSeeAllClick = {
-                                        onRelatedSeeAllClick(
-                                            details.id,
-                                            details.getTitle(titleLanguage),
-                                            details.coverColor
+                                val isAnime = details.type == MediaType.ANIME
+                                val extType = if (isAnime) {
+                                    com.anisync.android.extension.ExtensionType.ANIME
+                                } else {
+                                    com.anisync.android.extension.ExtensionType.MANGA
+                                }
+                                val installedSources = remember(allExtensions, extType) {
+                                    allExtensions
+                                        .filter {
+                                            it.type == extType &&
+                                                it.status != com.anisync.android.extension.ExtensionStatus.AVAILABLE
+                                        }
+                                        .sortedWith(
+                                            compareByDescending<com.anisync.android.extension.ExtensionItem> { it.recommended }
+                                                .thenBy { it.name }
                                         )
-                                    },
-                                    onRecommendationsSeeAllClick = {
-                                        onRecommendationsSeeAllClick(
-                                            details.id,
-                                            details.getTitle(titleLanguage),
-                                            details.coverColor
+                                }
+                                val activeSource = if (autoSelectSource) {
+                                    installedSources.firstOrNull()
+                                } else {
+                                    installedSources.find { it.id == selectedSourceId }
+                                        ?: installedSources.firstOrNull()
+                                }
+                                val mediaTitle = details.getTitle(titleLanguage)
+                                val totalUnits = if (isAnime) details.episodes else details.chapters
+                                val currentProgress = details.progress ?: 0
+
+                                when (detailsBottomTab) {
+                                    com.anisync.android.presentation.details.components.DetailsBottomTab.INFO -> {
+                                        DetailsPageContent(
+                                            placeholderCoverKey = viewModel.handoffCoverKey,
+                                            details = details,
+                                            known = known,
+                                            bannerPainter = bannerPainter,
+                                            bannerState = bannerState,
+                                            bannerInFlight = bannerInFlight,
+                                            sourceScreen = sourceScreen,
+                                            listState = listState,
+                                            selectedTab = selectedTab,
+                                            onTabSelected = { selectedTab = it },
+                                            following = following,
+                                            hasMoreFollowing = hasMoreFollowing,
+                                            cast = cast,
+                                            staff = staff,
+                                            onEnsureCastLoaded = viewModel::ensureCastLoaded,
+                                            onLoadMoreCast = viewModel::loadMoreCast,
+                                            onCastSortChange = viewModel::setCastSort,
+                                            onEnsureStaffLoaded = viewModel::ensureStaffLoaded,
+                                            onLoadMoreStaff = viewModel::loadMoreStaff,
+                                            onStaffSortChange = viewModel::setStaffSort,
+                                            mediaStats = mediaStats,
+                                            onEnsureStatsLoaded = viewModel::ensureStatsLoaded,
+                                            onEnsureSocialLoaded = viewModel::ensureSocialLoaded,
+                                            onRetryStats = viewModel::retryStats,
+                                            onRankingClick = { ranking ->
+                                                onOpenSearch(ranking.presetSearch(details.type))
+                                            },
+                                            onGenreClick = { genre ->
+                                                onOpenSearch(PresetSearch(searchMediaType(details.type), genre = genre))
+                                            },
+                                            onTagClick = { tag ->
+                                                onOpenSearch(PresetSearch(searchMediaType(details.type), tag = tag.name))
+                                            },
+                                            onRelationClick = onRelationClick,
+                                            onRecommendationClick = onRecommendationClick,
+                                            onCharacterClick = onCharacterClick,
+                                            onStaffClick = onStaffClick,
+                                            onVoiceActorClick = onStaffClick,
+                                            onStudioClick = onStudioClick,
+                                            onRelatedSeeAllClick = {
+                                                onRelatedSeeAllClick(
+                                                    details.id,
+                                                    mediaTitle,
+                                                    details.coverColor
+                                                )
+                                            },
+                                            onRecommendationsSeeAllClick = {
+                                                onRecommendationsSeeAllClick(
+                                                    details.id,
+                                                    mediaTitle,
+                                                    details.coverColor
+                                                )
+                                            },
+                                            onThemesSeeAllClick = {
+                                                onThemesSeeAllClick(
+                                                    details.id,
+                                                    mediaTitle,
+                                                    details.coverageEpisodeCount,
+                                                    details.bannerUrl ?: details.coverUrl,
+                                                    details.coverColor
+                                                )
+                                            },
+                                            themesState = themesState,
+                                            onRetryThemes = themesViewModel::retry,
+                                            onWriteReviewClick = {
+                                                onWriteReviewClick(
+                                                    details.id,
+                                                    mediaTitle,
+                                                    details.coverColor
+                                                )
+                                            },
+                                            onReviewClick = { reviewId ->
+                                                onReviewClick(reviewId, details.coverColor)
+                                            },
+                                            onEditNotes = viewModel::openEditSheet,
+                                            discussions = discussions,
+                                            discussionsLoad = discussionsLoad,
+                                            onRetryDiscussions = viewModel::retryDiscussions,
+                                            onDiscussionClick = { threadId, threadTitle ->
+                                                onDiscussionClick(threadId, threadTitle, details.coverColor)
+                                            },
+                                            onViewAllDiscussions = {
+                                                onViewAllDiscussions(
+                                                    details.id,
+                                                    mediaTitle,
+                                                    details.coverColor
+                                                )
+                                            },
+                                            onStartDiscussion = {
+                                                onStartDiscussion(
+                                                    details.id,
+                                                    mediaTitle,
+                                                    details.coverUrl,
+                                                    details.coverColor
+                                                )
+                                            },
+                                            onScoreExplanationClick = {
+                                                onDiscussionClick(
+                                                    WEIGHTED_SCORE_THREAD_ID,
+                                                    WEIGHTED_SCORE_THREAD_TITLE,
+                                                    null
+                                                )
+                                            },
+                                            onRecommendMedia = viewModel::recommendMedia,
+                                            onUserClick = onUserClick,
+                                            onStatusSelect = viewModel::saveMediaListEntry,
+                                            onProgressChange = { progress ->
+                                                viewModel.updateProgress(progress.coerceAtLeast(0))
+                                            },
+                                            onEditEntry = viewModel::openEditSheet,
+                                            onRemoveEntry = viewModel::deleteMediaListEntry,
+                                            onRateRecommendation = viewModel::rateRecommendation,
+                                            sharedTransitionScope = sharedTransitionScope,
+                                            animatedVisibilityScope = animatedVisibilityScope,
+                                            titleLanguage = titleLanguage,
+                                            topBarHeight = paddingValues.calculateTopPadding()
                                         )
-                                    },
-                                    onThemesSeeAllClick = {
-                                        onThemesSeeAllClick(
-                                            details.id,
-                                            details.getTitle(titleLanguage),
-                                            details.coverageEpisodeCount,
-                                            details.bannerUrl ?: details.coverUrl,
-                                            details.coverColor
-                                        )
-                                    },
-                                    themesState = themesState,
-                                    onRetryThemes = themesViewModel::retry,
-                                    onWriteReviewClick = {
-                                        onWriteReviewClick(
-                                            details.id,
-                                            details.getTitle(titleLanguage),
-                                            details.coverColor
-                                        )
-                                    },
-                                    onReviewClick = { reviewId ->
-                                        onReviewClick(reviewId, details.coverColor)
-                                    },
-                                    onEditNotes = viewModel::openEditSheet,
-                                    discussions = discussions,
-                                    discussionsLoad = discussionsLoad,
-                                    onRetryDiscussions = viewModel::retryDiscussions,
-                                    onDiscussionClick = { threadId, threadTitle ->
-                                        onDiscussionClick(threadId, threadTitle, details.coverColor)
-                                    },
-                                    onViewAllDiscussions = {
-                                        onViewAllDiscussions(
-                                            details.id,
-                                            details.getTitle(titleLanguage),
-                                            details.coverColor
-                                        )
-                                    },
-                                    onStartDiscussion = {
-                                        onStartDiscussion(
-                                            details.id,
-                                            details.getTitle(titleLanguage),
-                                            details.coverUrl,
-                                            details.coverColor
-                                        )
-                                    },
-                                    onScoreExplanationClick = {
-                                        // A site announcement, not this title's thread, so it keeps
-                                        // the app's own colours.
-                                        onDiscussionClick(
-                                            WEIGHTED_SCORE_THREAD_ID,
-                                            WEIGHTED_SCORE_THREAD_TITLE,
-                                            null
-                                        )
-                                    },
-                                    onRecommendMedia = viewModel::recommendMedia,
-                                    onUserClick = onUserClick,
-                                    onStatusSelect = viewModel::saveMediaListEntry,
-                                    onProgressChange = { progress ->
-                                        viewModel.updateProgress(progress.coerceAtLeast(0))
-                                    },
-                                    onEditEntry = viewModel::openEditSheet,
-                                    onRemoveEntry = viewModel::deleteMediaListEntry,
-                                    onRateRecommendation = viewModel::rateRecommendation,
-                                    sharedTransitionScope = sharedTransitionScope,
-                                    animatedVisibilityScope = animatedVisibilityScope,
-                                    titleLanguage = titleLanguage,
-                                    topBarHeight = paddingValues.calculateTopPadding()
-                                )
+                                    }
+
+                                    com.anisync.android.presentation.details.components.DetailsBottomTab.MEDIA -> {
+                                        val units = remember(details.id, activeSource?.name, currentProgress, totalUnits, isAnime) {
+                                            val sourceName = activeSource?.name ?: "Source"
+                                            if (isAnime) {
+                                                extViewModel.repository.getEpisodesFor(details.id, sourceName, currentProgress, totalUnits)
+                                            } else {
+                                                extViewModel.repository.getChaptersFor(details.id, sourceName, currentProgress, totalUnits)
+                                            }
+                                        }
+                                        LazyColumn(
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentPadding = PaddingValues(
+                                                top = paddingValues.calculateTopPadding() + 12.dp,
+                                                bottom = 110.dp
+                                            )
+                                        ) {
+                                            item {
+                                                com.anisync.android.presentation.details.components.ExtensionSourcesAndEpisodesPanel(
+                                                    isAnime = isAnime,
+                                                    sources = installedSources,
+                                                    selectedSourceId = activeSource?.id,
+                                                    autoSelect = autoSelectSource,
+                                                    items = units,
+                                                    onToggleAutoSelect = { enabled ->
+                                                        extViewModel.repository.setAutoSelectSource(enabled)
+                                                        if (enabled) selectedSourceId = installedSources.firstOrNull()?.id
+                                                    },
+                                                    onSelectSource = { src ->
+                                                        extViewModel.repository.setAutoSelectSource(false)
+                                                        selectedSourceId = src.id
+                                                    },
+                                                    onItemClick = { item, srcName ->
+                                                        if (isAnime) {
+                                                            onPlayEpisode(
+                                                                details.id,
+                                                                mediaTitle,
+                                                                item.number,
+                                                                item.streamOrChapterUrl,
+                                                                item.referer,
+                                                                item.origin,
+                                                                item.userAgent
+                                                            )
+                                                        } else {
+                                                            onReadChapter(
+                                                                details.id,
+                                                                mediaTitle,
+                                                                item.number,
+                                                                srcName
+                                                            )
+                                                        }
+                                                    },
+                                                    onManageReposClick = onOpenExtensionSettings
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    com.anisync.android.presentation.details.components.DetailsBottomTab.COMMENTS -> {
+                                        LazyColumn(
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentPadding = PaddingValues(
+                                                top = paddingValues.calculateTopPadding() + 12.dp,
+                                                bottom = 110.dp
+                                            )
+                                        ) {
+                                            item {
+                                                com.anisync.android.presentation.details.components.AnymeXCommentsPanel(
+                                                    mediaTitle = mediaTitle
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -633,6 +746,18 @@ fun MediaDetailsScreen(
                     StatusBarScrim(
                         alpha = { 1f - overlappedFraction },
                         modifier = Modifier.align(Alignment.TopCenter)
+                    )
+                }
+
+                // Floating AnymeX-style 3-tab bottom switcher inside Details (Info | Watching/Reading | Comments)
+                shownDetails?.let { details ->
+                    com.anisync.android.presentation.details.components.AnymeXDetailsFloatingBar(
+                        selectedTab = detailsBottomTab,
+                        isAnime = details.type == MediaType.ANIME,
+                        onSelectTab = { detailsBottomTab = it },
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
                     )
                 }
             }
