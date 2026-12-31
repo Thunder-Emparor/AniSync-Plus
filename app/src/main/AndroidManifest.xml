@@ -78,6 +78,9 @@
                 <data
                     android:scheme="anisync"
                     android:host="auth" />
+                <data
+                    android:scheme="anisync"
+                    android:host="simkl-auth" />
             </intent-filter>
              <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

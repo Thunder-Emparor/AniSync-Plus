@@ -83,6 +83,7 @@ data class DiscoverUiState(
     val feeds: DiscoverFeeds = DiscoverFeeds(),
     val mediaType: MediaType = MediaType.ANIME,
     val contentMode: com.anisync.android.extension.AppContentMode = com.anisync.android.extension.AppContentMode.ANIME,
+    val activeTracker: com.anisync.android.extension.TrackerProvider = com.anisync.android.extension.TrackerProvider.ANILIST,
     /**
      * The rails to draw, in the viewer's order and already stripped of hidden ones and of
      * anything the current tab cannot show. Only these are ever asked for.
@@ -96,6 +97,9 @@ data class DiscoverUiState(
     /** Bumped when the Discover tab is reselected, asking the list to scroll back to the top. */
     val scrollToTopRequest: Long = 0L
 ) {
+    val isSimklMode: Boolean
+        get() = activeTracker == com.anisync.android.extension.TrackerProvider.SIMKL ||
+            contentMode == com.anisync.android.extension.AppContentMode.TV_MOVIE
     /**
      * No rail has finished and none has anything to draw yet, which is the only time the screen
      * shows a shimmer. A tab coming back after its lifetime refreshes behind the rails it still has.

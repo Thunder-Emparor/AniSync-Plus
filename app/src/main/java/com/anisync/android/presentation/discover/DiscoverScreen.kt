@@ -157,6 +157,7 @@ fun DiscoverScreen(
     onNavigateToCalendar: () -> Unit = {},
     onNavigateToSettings: () -> Unit = {},
     onOpenExtensionSettings: () -> Unit = {},
+    onOpenThemeSettings: () -> Unit = {},
     onOpenExtensionBrowse: (extensionId: String, extensionName: String, isAnime: Boolean) -> Unit = { _, _, _ -> },
     onSearchAction: (DiscoverSearchAction) -> Unit,
     viewModel: DiscoverViewModel = hiltViewModel(),
@@ -219,6 +220,7 @@ fun DiscoverScreen(
                     textFieldState = textFieldState,
                     mediaType = currentMediaType,
                     contentMode = activeContentMode,
+                    activeTracker = uiState.activeTracker,
                     coroutineScope = coroutineScope,
                     overflowExpanded = showOverflow,
                     onSearch = { onSearchAction(DiscoverSearchAction.OnSearch(textFieldState.text.toString())) },
@@ -229,6 +231,8 @@ fun DiscoverScreen(
                     onOverflowDismiss = { showOverflow = false },
                     onReorderSections = { showReorderSheet = true },
                     onOpenCalendar = onNavigateToCalendar,
+                    onOpenExtensions = onOpenExtensionSettings,
+                    onOpenTheme = onOpenThemeSettings,
                     onRefresh = onRefresh,
                     onOpenSettings = onNavigateToSettings,
                     onBrowseChip = { chip ->
@@ -389,6 +393,7 @@ private fun DiscoverTopBar(
     textFieldState: TextFieldState,
     mediaType: MediaType,
     contentMode: com.anisync.android.extension.AppContentMode,
+    activeTracker: com.anisync.android.extension.TrackerProvider = com.anisync.android.extension.TrackerProvider.ANILIST,
     coroutineScope: CoroutineScope,
     overflowExpanded: Boolean,
     onSearch: () -> Unit,
@@ -399,6 +404,8 @@ private fun DiscoverTopBar(
     onOverflowDismiss: () -> Unit,
     onReorderSections: () -> Unit,
     onOpenCalendar: () -> Unit,
+    onOpenExtensions: () -> Unit,
+    onOpenTheme: () -> Unit,
     onRefresh: () -> Unit,
     onOpenSettings: () -> Unit,
     onBrowseChip: (BrowseChip) -> Unit
@@ -445,6 +452,8 @@ private fun DiscoverTopBar(
                                     onDismiss = onOverflowDismiss,
                                     onReorderSections = onReorderSections,
                                     onOpenCalendar = onOpenCalendar,
+                                    onOpenExtensions = onOpenExtensions,
+                                    onOpenTheme = onOpenTheme,
                                     onRefresh = onRefresh,
                                     onOpenSettings = onOpenSettings
                                 )
@@ -464,6 +473,7 @@ private fun DiscoverTopBar(
         DiscoverBrowseRail(
             mediaType = mediaType,
             contentMode = contentMode,
+            activeTracker = activeTracker,
             onMediaTypeChange = onMediaTypeChange,
             extensionModeActive = extensionModeActive,
             onExtensionModeChange = onExtensionModeChange,
@@ -703,20 +713,41 @@ private fun LazyListScope.discoverSection(
     if (!hasContent && !failed && !reloading) return
 
     item(key = "${section.id}_header", contentType = "section_header") {
-        val title = stringResource(section.titleRes())
+        val title = when {
+            state.isSimklMode && state.contentMode == com.anisync.android.extension.AppContentMode.TV_MOVIE -> {
+                when (section) {
+                    DiscoverSection.TRENDING -> "Trending Movies & Shows"
+                    DiscoverSection.POPULAR -> "Popular US Series & Movies"
+                    DiscoverSection.NEWLY_ADDED -> "Popular K-Drama & Global"
+                    else -> stringResource(section.titleRes())
+                }
+            }
+            state.isSimklMode -> {
+                when (section) {
+                    DiscoverSection.TRENDING -> "Trending Anime · Simkl"
+                    DiscoverSection.POPULAR -> "Popular Japanese Series"
+                    else -> stringResource(section.titleRes())
+                }
+            }
+            else -> stringResource(section.titleRes())
+        }
         Spacer(Modifier.height(32.dp))
         DiscoverSectionHeader(
             title = title,
-            actionLabel = if (section == DiscoverSection.AIRING_TODAY) {
+            actionLabel = if (!state.isSimklMode && section == DiscoverSection.AIRING_TODAY) {
                 stringResource(R.string.discover_browse_schedule)
             } else {
                 null
             },
-            onActionClick = {
-                when (section) {
-                    DiscoverSection.AIRING_TODAY -> onOpenCalendar()
-                    DiscoverSection.REVIEWS -> onRecentReviewsSeeAllClick(mediaType)
-                    else -> onSectionSeeAllClick(title, section.gridSectionType(), mediaType)
+            onActionClick = if (state.isSimklMode) {
+                null
+            } else {
+                {
+                    when (section) {
+                        DiscoverSection.AIRING_TODAY -> onOpenCalendar()
+                        DiscoverSection.REVIEWS -> onRecentReviewsSeeAllClick(mediaType)
+                        else -> onSectionSeeAllClick(title, section.gridSectionType(), mediaType)
+                    }
                 }
             }
         )

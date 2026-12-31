@@ -1252,9 +1252,28 @@ fun AniSyncNavHost(
                     onMediaClick = { mediaId ->
                         navController.navigate(MediaDetails(mediaId, "extension_browse"))
                     },
+                    onSimklClick = { simklId, isMovie ->
+                        navController.navigate(SimklDetails(simklId, isMovie, "extension_browse"))
+                    },
                     onOpenFallbackDetails = { extId, extName, isAnime, itemUrl, title, coverUrl ->
                         navController.navigate(
                             ExtensionFallbackDetails(extId, extName, isAnime, itemUrl, title, coverUrl)
+                        )
+                    }
+                )
+            }
+
+            // AnymeX-style Simkl Details screen for TV Series, Movies, and Simkl Anime
+            page<SimklDetails>(transitions) { backStackEntry ->
+                val route: SimklDetails = backStackEntry.toRoute()
+                com.anisync.android.presentation.details.SimklDetailsScreen(
+                    simklId = route.simklId,
+                    isMovie = route.isMovie,
+                    onBackClick = popBack,
+                    onOpenExtensionSettings = { navController.navigate(ExtensionSettings) },
+                    onPlayEpisode = { mediaId, title, ep, streamUrl, referer, origin, userAgent ->
+                        navController.navigate(
+                            VideoPlayer(mediaId, title, ep, streamUrl, referer, origin, userAgent)
                         )
                     }
                 )
@@ -1306,7 +1325,11 @@ fun AniSyncNavHost(
                     userAgent = route.userAgent,
                     onBackClick = popBack,
                     onProgressAutoSync = { mId, ep ->
-                        if (mId > 0) syncScope.launch { extVm.syncProgressLocal(mId, ep) }
+                        if (mId > 0) {
+                            syncScope.launch { extVm.syncProgressLocal(mId, ep) }
+                        } else if (mId < 0) {
+                            syncScope.launch { extVm.syncSimklProgressBySyntheticId(mId, ep) }
+                        }
                     }
                 )
             }

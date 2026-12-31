@@ -75,6 +75,7 @@ fun FeedEmptyState(
             FeedFilter.LIST -> when (mediaType) {
                 FeedMediaType.ANIME -> R.string.media_type_anime
                 FeedMediaType.MANGA -> R.string.media_type_manga
+                FeedMediaType.NOVEL -> R.string.media_type_novel
             }
         }
     )

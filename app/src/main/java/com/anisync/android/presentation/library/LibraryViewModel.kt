@@ -61,6 +61,7 @@ class LibraryViewModel @Inject constructor(
     private val libraryRepository: LibraryRepository,
     private val detailsRepository: DetailsRepository,
     private val profileRepository: ProfileRepository,
+    private val simklRepository: com.anisync.android.simkl.SimklRepository,
     private val appSettings: AppSettings,
     private val toastManager: ToastManager,
     private val recapEntries: RecapEntries,
@@ -219,7 +220,9 @@ class LibraryViewModel @Inject constructor(
             .onEach { mode ->
                 _uiState.update { it.copy(contentMode = mode) }
                 val targetMediaType =
-                    if (mode == com.anisync.android.extension.AppContentMode.ANIME) MediaType.ANIME else MediaType.MANGA
+                    if (mode == com.anisync.android.extension.AppContentMode.ANIME ||
+                        mode == com.anisync.android.extension.AppContentMode.TV_MOVIE
+                    ) MediaType.ANIME else MediaType.MANGA
                 if (_uiState.value.mediaType != targetMediaType) {
                     onAction(LibraryAction.OnMediaTypeChange(targetMediaType))
                 }
@@ -473,37 +476,59 @@ class LibraryViewModel @Inject constructor(
         viewModelScope.launch {
             combine(
                 _uiState.map { it.mediaType }.distinctUntilChanged(),
-                appSettings.contentMode
-            ) { type, mode -> type to mode }
+                appSettings.contentMode,
+                com.anisync.android.extension.AppModeSync.activeTracker,
+            ) { type, mode, tracker -> Triple(type, mode, tracker) }
                 .distinctUntilChanged()
-                .flatMapLatest { (type, contentMode) ->
+                .flatMapLatest { (type, contentMode, activeTracker) ->
                     val listOrderFlow = if (type == com.anisync.android.type.MediaType.ANIME) appSettings.animeListOrder else appSettings.mangaListOrder
                     val hiddenListsFlow = if (type == com.anisync.android.type.MediaType.ANIME) appSettings.hiddenAnimeLists else appSettings.hiddenMangaLists
-                    
-                    combine(
+
+                    val baseFlow = combine(
                         libraryRepository.observeLibrary("", type),
                         profileRepository.observeProfile(),
                         listOrderFlow,
                         hiddenListsFlow,
                         libraryRepository.observeLibraryTags()
                     ) { libraryEntries, profile, listOrder, hiddenLists, tagsByMedia ->
-                        val filteredEntries = when {
-                            contentMode == com.anisync.android.extension.AppContentMode.NOVEL ->
-                                libraryEntries.filter { it.format == com.anisync.android.type.MediaFormat.NOVEL }
-                            type == com.anisync.android.type.MediaType.MANGA ->
-                                libraryEntries.filter { it.format != com.anisync.android.type.MediaFormat.NOVEL }
-                            else -> libraryEntries
-                        }
-                        val favorites = (profile?.favoriteAnime ?: emptyList()).filter { fav ->
-                            fav.type == type && when {
-                                contentMode == com.anisync.android.extension.AppContentMode.NOVEL ->
-                                    fav.format == com.anisync.android.type.MediaFormat.NOVEL
-                                type == com.anisync.android.type.MediaType.MANGA ->
-                                    fav.format != com.anisync.android.type.MediaFormat.NOVEL
-                                else -> true
+                        LibrarySources(libraryEntries, profile?.favoriteAnime ?: emptyList(), listOrder, hiddenLists, tagsByMedia)
+                    }
+
+                    combine(
+                        baseFlow,
+                        simklRepository.movieList,
+                        simklRepository.seriesList,
+                        simklRepository.animeList,
+                    ) { base, simklMovies, simklSeries, simklAnime ->
+                        val useSimkl = (contentMode == com.anisync.android.extension.AppContentMode.TV_MOVIE) ||
+                            (activeTracker == com.anisync.android.extension.TrackerProvider.SIMKL &&
+                                type == com.anisync.android.type.MediaType.ANIME)
+                        if (useSimkl) {
+                            val entries = if (contentMode == com.anisync.android.extension.AppContentMode.TV_MOVIE) {
+                                (simklMovies + simklSeries).map { it.toLibraryEntry() }
+                            } else {
+                                simklAnime.map { it.toLibraryEntry() }
                             }
+                            LibrarySources(entries, emptyList(), emptyList(), emptySet(), emptyMap())
+                        } else {
+                            val filteredEntries = when {
+                                contentMode == com.anisync.android.extension.AppContentMode.NOVEL ->
+                                    base.entries.filter { it.format == com.anisync.android.type.MediaFormat.NOVEL }
+                                type == com.anisync.android.type.MediaType.MANGA ->
+                                    base.entries.filter { it.format != com.anisync.android.type.MediaFormat.NOVEL }
+                                else -> base.entries
+                            }
+                            val favorites = base.favorites.filter { fav ->
+                                fav.type == type && when {
+                                    contentMode == com.anisync.android.extension.AppContentMode.NOVEL ->
+                                        fav.format == com.anisync.android.type.MediaFormat.NOVEL
+                                    type == com.anisync.android.type.MediaType.MANGA ->
+                                        fav.format != com.anisync.android.type.MediaFormat.NOVEL
+                                    else -> true
+                                }
+                            }
+                            LibrarySources(filteredEntries, favorites, base.listOrder, base.hiddenLists, base.tagsByMedia)
                         }
-                        LibrarySources(filteredEntries, favorites, listOrder, hiddenLists, tagsByMedia)
                     }
                 }
                 .combine(
@@ -776,6 +801,14 @@ class LibraryViewModel @Inject constructor(
     private fun refresh() {
         viewModelScope.launch(requestSource("library.refresh")) {
             _uiState.update { it.copy(isRefreshing = true) }
+            if (com.anisync.android.extension.AppModeSync.isSimklActive) {
+                when (val simklRes = simklRepository.refreshAllLists()) {
+                    is Result.Success -> Unit
+                    is Result.Error -> showResultError(simklRes)
+                }
+                _uiState.update { it.copy(isRefreshing = false) }
+                return@launch
+            }
             val type = _uiState.value.mediaType
             when (val result = libraryRepository.refreshLibrary(type)) {
                 is Result.Success -> syncTags(type)

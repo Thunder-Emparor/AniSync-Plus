@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Notes
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.DynamicFeed
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.automirrored.filled.MenuBook
@@ -191,6 +192,7 @@ private fun FeedFilterRail(
                             FeedChip.STATUS -> onFilterChange(FeedFilter.STATUS)
                             FeedChip.ANIME -> onListTypeChange(FeedMediaType.ANIME)
                             FeedChip.MANGA -> onListTypeChange(FeedMediaType.MANGA)
+                            FeedChip.NOVEL -> onListTypeChange(FeedMediaType.NOVEL)
                         }
                     }
                 )
@@ -207,14 +209,15 @@ private fun FeedFilterRail(
     }
 }
 
-/** The four things the rail can select, in the order they narrow the feed. */
-private enum class FeedChip { ALL, STATUS, ANIME, MANGA }
+/** The five things the rail can select, in the order they narrow the feed. */
+private enum class FeedChip { ALL, STATUS, ANIME, MANGA, NOVEL }
 
 private fun FeedChip.isSelected(filter: FeedFilter, mediaType: FeedMediaType): Boolean = when (this) {
     FeedChip.ALL -> filter == FeedFilter.ALL
     FeedChip.STATUS -> filter == FeedFilter.STATUS
     FeedChip.ANIME -> filter == FeedFilter.LIST && mediaType == FeedMediaType.ANIME
     FeedChip.MANGA -> filter == FeedFilter.LIST && mediaType == FeedMediaType.MANGA
+    FeedChip.NOVEL -> filter == FeedFilter.LIST && mediaType == FeedMediaType.NOVEL
 }
 
 @Composable
@@ -289,6 +292,7 @@ private fun FeedChip.icon(): ImageVector = when (this) {
     FeedChip.STATUS -> Icons.AutoMirrored.Outlined.Notes
     FeedChip.ANIME -> Icons.Default.Tv
     FeedChip.MANGA -> Icons.AutoMirrored.Filled.MenuBook
+    FeedChip.NOVEL -> Icons.Default.Bookmark
 }
 
 private fun FeedChip.labelRes(): Int = when (this) {
@@ -296,4 +300,5 @@ private fun FeedChip.labelRes(): Int = when (this) {
     FeedChip.STATUS -> R.string.feed_filter_status
     FeedChip.ANIME -> R.string.media_type_anime
     FeedChip.MANGA -> R.string.media_type_manga
+    FeedChip.NOVEL -> R.string.media_type_novel
 }

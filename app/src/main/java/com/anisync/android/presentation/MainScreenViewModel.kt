@@ -15,6 +15,7 @@ import com.anisync.android.domain.MainTab
 import com.anisync.android.domain.TabReselectBus
 import com.anisync.android.extension.AppContentMode
 import com.anisync.android.extension.AppModeSync
+import com.anisync.android.extension.TrackerProvider
 import com.anisync.android.presentation.components.alert.ToastManager
 import com.anisync.android.presentation.components.alert.ToastType
 import com.anisync.android.presentation.settings.RequestBudget
@@ -61,10 +62,15 @@ class MainScreenViewModel @Inject constructor(
     val navTabOrder: StateFlow<List<String>> = appSettings.navTabOrder
     val hiddenNavTabs: StateFlow<Set<String>> = appSettings.hiddenNavTabs
     val activeContentMode: StateFlow<AppContentMode> = appSettings.contentMode
+    val activeTracker: StateFlow<TrackerProvider> = AppModeSync.activeTracker
     val activeMediaType: StateFlow<MediaType> = AppModeSync.activeLibraryType
 
     fun switchAppContentMode(mode: AppContentMode) {
         appSettings.setContentMode(mode)
+    }
+
+    fun switchTrackerProvider(provider: TrackerProvider) {
+        appSettings.setTrackerProvider(provider)
     }
 
     fun switchAppMediaMode(type: MediaType) {

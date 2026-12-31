@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Domain
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.LocalOffer
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Tv
@@ -41,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.anisync.android.R
 import com.anisync.android.extension.AppContentMode
+import com.anisync.android.extension.TrackerProvider
 import com.anisync.android.presentation.components.ConnectedToggleDefaults
 import com.anisync.android.presentation.components.ConnectedToggleSegment
 import com.anisync.android.presentation.components.MediaTypeToggle
@@ -82,6 +84,10 @@ fun browseChipsFor(
         BrowseChip.GENRES,
         BrowseChip.TOP_100
     )
+    AppContentMode.TV_MOVIE -> listOf(
+        BrowseChip.TOP_100,
+        BrowseChip.GENRES
+    )
     AppContentMode.MANGA -> listOf(
         BrowseChip.GENRES,
         BrowseChip.MANHWA,
@@ -103,6 +109,7 @@ fun DiscoverBrowseRail(
     onChipClick: (BrowseChip) -> Unit,
     modifier: Modifier = Modifier,
     contentMode: AppContentMode = if (mediaType == MediaType.ANIME) AppContentMode.ANIME else AppContentMode.MANGA,
+    activeTracker: TrackerProvider = TrackerProvider.ANILIST,
     extensionModeActive: Boolean = false,
     onExtensionModeChange: (Boolean) -> Unit = {}
 ) {
@@ -111,20 +118,22 @@ fun DiscoverBrowseRail(
         modifier = modifier.fillMaxWidth().height(MediaTypeToggleHeight),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Dynamic Discovery Toggle synced with active Halo mode (Anime, Manga or Novel):
+        // Dynamic Discovery Toggle synced with active Halo mode (Anime, Manga, Novel, TV & Movie):
         Row(
             modifier = Modifier.padding(start = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(ConnectedToggleDefaults.Spacing)
         ) {
             val activeLabel = when (contentMode) {
-                AppContentMode.ANIME -> stringResource(R.string.media_type_anime)
+                AppContentMode.ANIME -> if (activeTracker == TrackerProvider.SIMKL) "Anime · Simkl" else stringResource(R.string.media_type_anime)
                 AppContentMode.MANGA -> stringResource(R.string.media_type_manga)
                 AppContentMode.NOVEL -> stringResource(R.string.media_type_novel)
+                AppContentMode.TV_MOVIE -> "TV & Movie"
             }
             val activeIcon = when (contentMode) {
                 AppContentMode.ANIME -> Icons.Default.Tv
                 AppContentMode.MANGA -> Icons.AutoMirrored.Filled.MenuBook
                 AppContentMode.NOVEL -> Icons.Default.Bookmark
+                AppContentMode.TV_MOVIE -> Icons.Default.Movie
             }
             ConnectedToggleSegment(
                 icon = activeIcon,

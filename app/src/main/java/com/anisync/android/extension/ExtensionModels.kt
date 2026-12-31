@@ -18,7 +18,13 @@ enum class ExtensionEngine(val displayName: String) {
 enum class AppContentMode(val label: String) {
     ANIME("Anime"),
     MANGA("Manga"),
-    NOVEL("Novel")
+    NOVEL("Novel"),
+    TV_MOVIE("TV Series / Movie")
+}
+
+enum class TrackerProvider(val label: String) {
+    ANILIST("AniList"),
+    SIMKL("Simkl")
 }
 
 enum class ExtensionStreamCategory(val label: String) {
@@ -410,24 +416,62 @@ object AppModeSync {
     val activeContentMode = MutableStateFlow(AppContentMode.ANIME)
     val activeLibraryType = MutableStateFlow(com.anisync.android.type.MediaType.ANIME)
     val extensionModeActive = MutableStateFlow(false)
+    val activeTracker = MutableStateFlow(TrackerProvider.ANILIST)
+    val preferredAnimeTracker = MutableStateFlow(TrackerProvider.ANILIST)
 
     val isNovelMode: Boolean
         get() = activeContentMode.value == AppContentMode.NOVEL
 
+    val isTvMovieMode: Boolean
+        get() = activeContentMode.value == AppContentMode.TV_MOVIE
+
+    val isSimklActive: Boolean
+        get() = activeTracker.value == TrackerProvider.SIMKL
+
     fun onContentModeChanged(mode: AppContentMode) {
         activeContentMode.value = mode
         activeLibraryType.value = when (mode) {
-            AppContentMode.ANIME -> com.anisync.android.type.MediaType.ANIME
+            AppContentMode.ANIME, AppContentMode.TV_MOVIE -> com.anisync.android.type.MediaType.ANIME
             AppContentMode.MANGA, AppContentMode.NOVEL -> com.anisync.android.type.MediaType.MANGA
+        }
+        activeTracker.value = when (mode) {
+            AppContentMode.TV_MOVIE -> TrackerProvider.SIMKL
+            AppContentMode.MANGA, AppContentMode.NOVEL -> TrackerProvider.ANILIST
+            AppContentMode.ANIME -> preferredAnimeTracker.value
+        }
+    }
+
+    fun onTrackerSelected(provider: TrackerProvider) {
+        activeTracker.value = provider
+        when (provider) {
+            TrackerProvider.SIMKL -> {
+                if (activeContentMode.value == AppContentMode.ANIME) {
+                    preferredAnimeTracker.value = TrackerProvider.SIMKL
+                } else if (activeContentMode.value != AppContentMode.TV_MOVIE) {
+                    onContentModeChanged(AppContentMode.TV_MOVIE)
+                }
+            }
+            TrackerProvider.ANILIST -> {
+                if (activeContentMode.value == AppContentMode.ANIME) {
+                    preferredAnimeTracker.value = TrackerProvider.ANILIST
+                } else if (activeContentMode.value == AppContentMode.TV_MOVIE) {
+                    onContentModeChanged(AppContentMode.ANIME)
+                }
+            }
         }
     }
 
     fun onLibraryModeChanged(mediaType: com.anisync.android.type.MediaType) {
         activeLibraryType.value = mediaType
-        if (mediaType == com.anisync.android.type.MediaType.ANIME) {
-            activeContentMode.value = AppContentMode.ANIME
-        } else if (activeContentMode.value == AppContentMode.ANIME) {
-            activeContentMode.value = AppContentMode.MANGA
+        if (mediaType == com.anisync.android.type.MediaType.ANIME &&
+            activeContentMode.value != AppContentMode.ANIME &&
+            activeContentMode.value != AppContentMode.TV_MOVIE
+        ) {
+            onContentModeChanged(AppContentMode.ANIME)
+        } else if (mediaType == com.anisync.android.type.MediaType.MANGA &&
+            (activeContentMode.value == AppContentMode.ANIME || activeContentMode.value == AppContentMode.TV_MOVIE)
+        ) {
+            onContentModeChanged(AppContentMode.MANGA)
         }
     }
 

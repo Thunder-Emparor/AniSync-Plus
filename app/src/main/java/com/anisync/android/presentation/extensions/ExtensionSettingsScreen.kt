@@ -117,11 +117,16 @@ import javax.inject.Inject
 @HiltViewModel
 class ExtensionSettingsViewModel @Inject constructor(
     val repository: ExtensionRepository,
+    val simklRepository: com.anisync.android.simkl.SimklRepository,
     private val libraryRepository: com.anisync.android.domain.LibraryRepository,
     private val searchRepository: com.anisync.android.domain.SearchRepository
 ) : ViewModel() {
     suspend fun syncProgressLocal(mediaId: Int, progress: Int) {
         libraryRepository.updateProgressLocal(mediaId, progress)
+    }
+
+    suspend fun syncSimklProgressBySyntheticId(mediaId: Int, progress: Int) {
+        simklRepository.syncEpisodeProgressBySyntheticId(mediaId, progress)
     }
 
     /**
@@ -215,7 +220,7 @@ fun ExtensionSettingsScreen(
     var selectedType by remember(activeContentMode) {
         mutableStateOf(
             when (activeContentMode) {
-                AppContentMode.ANIME -> ExtensionType.ANIME
+                AppContentMode.ANIME, AppContentMode.TV_MOVIE -> ExtensionType.ANIME
                 AppContentMode.MANGA -> ExtensionType.MANGA
                 AppContentMode.NOVEL -> ExtensionType.NOVEL
             }

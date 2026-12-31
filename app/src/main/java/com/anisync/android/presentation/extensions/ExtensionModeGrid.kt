@@ -55,8 +55,8 @@ import com.anisync.android.type.MediaType
 
 /**
  * Categorized Extension Grid shown inside Discovery when Extensions is toggled active.
- * - Mode-locked: when Anime mode is active, displays ONLY Anime-categorized extensions
- *   (TV/Movie CloudStream plugins are excluded until re-tagged in Extensions settings).
+ * - Mode-locked: Anime shows Anime-tagged CloudStream extensions; TV Series / Movie shows
+ *   TV/Movie-tagged CloudStream extensions; Manga shows Mihon; Novel shows LNReader.
  * - Centralizes NSFW visibility directly to AniList Settings (`AppSettings.showAdultContent`).
  */
 @Composable
@@ -73,29 +73,34 @@ fun ExtensionModeGrid(
     var categoryFilter by remember(contentMode, showNsfw) { mutableIntStateOf(0) } // 0 = All, 1 = General, 2 = NSFW
 
     val targetType = when (contentMode) {
-        AppContentMode.ANIME -> ExtensionType.ANIME
+        AppContentMode.ANIME, AppContentMode.TV_MOVIE -> ExtensionType.ANIME
         AppContentMode.MANGA -> ExtensionType.MANGA
         AppContentMode.NOVEL -> ExtensionType.NOVEL
     }
-    val allInstalledForType = remember(allExtensions, targetType) {
+    val requiredStreamCategory = if (contentMode == AppContentMode.TV_MOVIE) {
+        ExtensionStreamCategory.TV_MOVIE
+    } else {
+        ExtensionStreamCategory.ANIME
+    }
+    val allInstalledForType = remember(allExtensions, targetType, requiredStreamCategory) {
         allExtensions
             .filter {
                 it.type == targetType &&
                     it.status != ExtensionStatus.AVAILABLE &&
                     (targetType != ExtensionType.ANIME ||
                         it.engine != ExtensionEngine.CLOUDSTREAM ||
-                        it.streamCategory == ExtensionStreamCategory.ANIME)
+                        it.streamCategory == requiredStreamCategory)
             }
             .sortedWith(compareByDescending<ExtensionItem> { it.recommended }.thenBy { it.name })
     }
-    val hiddenTvMovieCount = remember(allExtensions, targetType, showNsfw) {
+    val hiddenOtherStreamCategoryCount = remember(allExtensions, targetType, requiredStreamCategory, showNsfw) {
         if (targetType != ExtensionType.ANIME) 0
         else allExtensions.count {
             it.type == ExtensionType.ANIME &&
                 it.status != ExtensionStatus.AVAILABLE &&
                 (showNsfw || !it.isNsfw) &&
                 it.engine == ExtensionEngine.CLOUDSTREAM &&
-                it.streamCategory != ExtensionStreamCategory.ANIME
+                it.streamCategory != requiredStreamCategory
         }
     }
     val visibleNsfwCount = remember(allInstalledForType) {
@@ -124,10 +129,11 @@ fun ExtensionModeGrid(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = when (targetType) {
-                        ExtensionType.ANIME -> "CloudStream · Anime"
-                        ExtensionType.MANGA -> "Mihon · Manga"
-                        ExtensionType.NOVEL -> "LNReader · Novel"
+                    text = when (contentMode) {
+                        AppContentMode.ANIME -> "CloudStream · Anime"
+                        AppContentMode.TV_MOVIE -> "CloudStream · TV Series / Movie"
+                        AppContentMode.MANGA -> "Mihon · Manga"
+                        AppContentMode.NOVEL -> "LNReader · Novel"
                     },
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
@@ -135,7 +141,10 @@ fun ExtensionModeGrid(
                 Text(
                     text = buildString {
                         append("${visibleInstalled.size} installed")
-                        if (hiddenTvMovieCount > 0) append(" · $hiddenTvMovieCount TV/Movie filtered")
+                        if (hiddenOtherStreamCategoryCount > 0) {
+                            val label = if (contentMode == AppContentMode.TV_MOVIE) "Anime" else "TV/Movie"
+                            append(" · $hiddenOtherStreamCategoryCount $label filtered")
+                        }
                         if (!showNsfw && visibleNsfwCount > 0) append(" · $visibleNsfwCount 18+ hidden")
                     },
                     style = MaterialTheme.typography.bodySmall,
@@ -185,15 +194,18 @@ fun ExtensionModeGrid(
                     Text(
                         text = when {
                             !showNsfw && visibleNsfwCount > 0 ->
-                                "18+ extensions are hidden by AniList Content Filter"
-                            hiddenTvMovieCount > 0 ->
+                                "18+ extensions are hidden by Tracking Content Filter"
+                            hiddenOtherStreamCategoryCount > 0 && contentMode == AppContentMode.TV_MOVIE ->
+                                "Tag installed CloudStream plugins as TV / Movie inside Extensions"
+                            hiddenOtherStreamCategoryCount > 0 ->
                                 "Installed CloudStream plugins are tagged TV / Movie"
                             categoryFilter == 2 ->
                                 "No installed NSFW (18+) extensions"
-                            else -> when (targetType) {
-                                ExtensionType.ANIME -> "No Anime CloudStream extensions installed"
-                                ExtensionType.MANGA -> "No Mihon extensions installed"
-                                ExtensionType.NOVEL -> "No LNReader Novel extensions installed"
+                            else -> when (contentMode) {
+                                AppContentMode.ANIME -> "No Anime CloudStream extensions installed"
+                                AppContentMode.TV_MOVIE -> "No TV / Movie CloudStream extensions installed"
+                                AppContentMode.MANGA -> "No Mihon extensions installed"
+                                AppContentMode.NOVEL -> "No LNReader Novel extensions installed"
                             }
                         },
                         style = MaterialTheme.typography.titleSmall

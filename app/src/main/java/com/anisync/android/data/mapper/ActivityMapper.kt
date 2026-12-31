@@ -23,6 +23,7 @@ internal fun ActivityFields.toDomain(): UserActivity? {
             mediaCoverColor = l.media?.coverImage?.color,
             mediaIsAdult = l.media?.isAdult == true,
             mediaType = l.media?.type.toActivityMediaType(),
+            mediaFormat = l.media?.format,
             timestamp = (l.createdAt?.toLong() ?: 0L) * 1000L,
             mediaScore = null,
             userId = l.user?.id,

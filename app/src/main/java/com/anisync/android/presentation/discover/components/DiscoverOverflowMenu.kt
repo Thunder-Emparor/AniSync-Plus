@@ -3,6 +3,8 @@ package com.anisync.android.presentation.discover.components
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.Composable
@@ -14,11 +16,11 @@ import com.anisync.android.type.MediaType
 /**
  * The Discover search bar's overflow.
  *
- * It takes the place of a filter button that duplicated the chip already inside the search
- * overlay, and it is where rail reordering lives: a per-screen preference has no business
- * occupying a permanent control on a browse surface.
- *
- * The airing calendar entry is anime-only, for the same reason the timeline is.
+ * Groups items into pill cards matching the Material 3 Expressive menu layout:
+ * - Card 1: Reorder sections + Airing calendar (anime-only)
+ * - Card 2: Extensions
+ * - Card 3: Theme
+ * - Card 4: Refresh + Settings
  */
 @Composable
 fun DiscoverOverflowMenu(
@@ -27,6 +29,8 @@ fun DiscoverOverflowMenu(
     onDismiss: () -> Unit,
     onReorderSections: () -> Unit,
     onOpenCalendar: () -> Unit,
+    onOpenExtensions: () -> Unit = {},
+    onOpenTheme: () -> Unit = {},
     onRefresh: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -49,6 +53,24 @@ fun DiscoverOverflowMenu(
                 }
             )
         }
+        gap()
+        item(
+            text = stringResource(R.string.extensions_title),
+            leadingIcon = Icons.Default.Extension,
+            onClick = {
+                onDismiss()
+                onOpenExtensions()
+            }
+        )
+        gap()
+        item(
+            text = "Theme",
+            leadingIcon = Icons.Default.Palette,
+            onClick = {
+                onDismiss()
+                onOpenTheme()
+            }
+        )
         gap()
         item(
             text = stringResource(R.string.discover_refresh),

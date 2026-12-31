@@ -259,6 +259,7 @@ fragment ActivityFields on ActivityUnion {
         color
       }
       type
+      format
       isAdult
     }
   }

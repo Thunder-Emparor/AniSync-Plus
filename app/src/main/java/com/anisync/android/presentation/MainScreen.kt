@@ -100,6 +100,7 @@ import com.anisync.android.data.NavBarStyle
 import com.anisync.android.data.WhatsNewItem
 import com.anisync.android.domain.MainTab
 import com.anisync.android.extension.AppContentMode
+import com.anisync.android.extension.TrackerProvider
 import com.anisync.android.presentation.components.SupportPromptCard
 import com.anisync.android.presentation.components.rememberActiveWhatsNew
 import com.anisync.android.presentation.components.alert.LocalRateLimitMonitor
@@ -357,6 +358,7 @@ fun MainScreen(
     val navTabOrder by viewModel.navTabOrder.collectAsStateWithLifecycle()
     val hiddenNavTabs by viewModel.hiddenNavTabs.collectAsStateWithLifecycle()
     val activeContentMode by viewModel.activeContentMode.collectAsStateWithLifecycle()
+    val activeTracker by viewModel.activeTracker.collectAsStateWithLifecycle()
     val navBarSuppressor = remember { MainNavBarSuppressor() }
 
     // Cold-launch restore: open on the tab pinned under Open on, or else the tab the user
@@ -445,6 +447,8 @@ fun MainScreen(
                     hiddenNavTabs = hiddenNavTabs,
                     activeContentMode = activeContentMode,
                     onSelectContentMode = viewModel::switchAppContentMode,
+                    activeTracker = activeTracker,
+                    onSelectTracker = viewModel::switchTrackerProvider,
                     onHaloComingSoon = viewModel::showHaloComingSoon,
                     onTabSelected = viewModel::onMainTabSelected,
                     onTabTapped = viewModel::onTabTapped,
@@ -461,6 +465,8 @@ fun MainScreen(
                     hiddenNavTabs = hiddenNavTabs,
                     activeContentMode = activeContentMode,
                     onSelectContentMode = viewModel::switchAppContentMode,
+                    activeTracker = activeTracker,
+                    onSelectTracker = viewModel::switchTrackerProvider,
                     onHaloComingSoon = viewModel::showHaloComingSoon,
                     onTabSelected = viewModel::onMainTabSelected,
                     onTabTapped = viewModel::onTabTapped,
@@ -484,7 +490,20 @@ private fun MainNavHost(
         navController = navController,
         startDestination = startDestination,
         onMediaClick = { mediaId, sourceScreen ->
-            navController.navigateSafely(MediaDetails(mediaId, sourceScreen))
+            val resolvedSimkl = if (mediaId < 0) {
+                com.anisync.android.simkl.SimklRepository.resolveSyntheticMediaId(mediaId)
+            } else null
+            if (resolvedSimkl != null) {
+                navController.navigateSafely(
+                    com.anisync.android.presentation.navigation.SimklDetails(
+                        simklId = resolvedSimkl.first,
+                        isMovie = resolvedSimkl.second,
+                        sourceScreen = sourceScreen,
+                    )
+                )
+            } else {
+                navController.navigateSafely(MediaDetails(mediaId, sourceScreen))
+            }
         },
         modifier = modifier
     )
@@ -508,6 +527,8 @@ private fun CompactNavLayout(
     hiddenNavTabs: Set<String>,
     activeContentMode: AppContentMode,
     onSelectContentMode: (AppContentMode) -> Unit,
+    activeTracker: TrackerProvider,
+    onSelectTracker: (TrackerProvider) -> Unit,
     onHaloComingSoon: (String) -> Unit,
     onTabSelected: (String) -> Unit,
     onTabTapped: (MainTab, Boolean) -> Unit,
@@ -600,6 +621,8 @@ private fun CompactNavLayout(
                 visible = showHalo,
                 activeContentMode = activeContentMode,
                 onSelectContentMode = onSelectContentMode,
+                activeTracker = activeTracker,
+                onSelectTracker = onSelectTracker,
                 onComingSoon = onHaloComingSoon,
                 bottomClearance = barInset,
             )
@@ -626,6 +649,8 @@ private fun RailNavLayout(
     hiddenNavTabs: Set<String>,
     activeContentMode: AppContentMode,
     onSelectContentMode: (AppContentMode) -> Unit,
+    activeTracker: TrackerProvider,
+    onSelectTracker: (TrackerProvider) -> Unit,
     onHaloComingSoon: (String) -> Unit,
     onTabSelected: (String) -> Unit,
     onTabTapped: (MainTab, Boolean) -> Unit,
@@ -675,6 +700,8 @@ private fun RailNavLayout(
             visible = showHaloRail,
             activeContentMode = activeContentMode,
             onSelectContentMode = onSelectContentMode,
+            activeTracker = activeTracker,
+            onSelectTracker = onSelectTracker,
             onComingSoon = onHaloComingSoon,
             bottomClearance = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
         )

@@ -35,7 +35,7 @@ class FeedRepositoryImpl @Inject constructor(
         // else: All has to mean both types, or it drops half the updates without saying so.
         val listType = when (mediaType) {
             FeedMediaType.ANIME -> ActivityType.ANIME_LIST
-            FeedMediaType.MANGA -> ActivityType.MANGA_LIST
+            FeedMediaType.MANGA, FeedMediaType.NOVEL -> ActivityType.MANGA_LIST
         }
         val typeIn = when (filter) {
             FeedFilter.ALL -> listOf(
@@ -47,54 +47,66 @@ class FeedRepositoryImpl @Inject constructor(
             FeedFilter.LIST -> listOf(listType)
         }
 
-        val response = apolloClient
-            .query(
-                GetActivityFeedQuery(
-                    page = page,
-                    perPage = perPage,
-                    type_in = Optional.present(typeIn),
-                    isFollowing = Optional.present(scope == FeedScope.FOLLOWING),
-                    hasRepliesOrTypeText = Optional.present(scope == FeedScope.GLOBAL)
+        val collected = mutableListOf<com.anisync.android.domain.UserActivity>()
+        var fetchPage = page
+        var lastHasNext = false
+        val maxSubRequests = if (filter == FeedFilter.LIST && mediaType == FeedMediaType.NOVEL) 3 else 1
+
+        for (attempt in 0 until maxSubRequests) {
+            val response = apolloClient
+                .query(
+                    GetActivityFeedQuery(
+                        page = fetchPage,
+                        perPage = perPage,
+                        type_in = Optional.present(typeIn),
+                        isFollowing = Optional.present(scope == FeedScope.FOLLOWING),
+                        hasRepliesOrTypeText = Optional.present(scope == FeedScope.GLOBAL)
+                    )
                 )
-            )
-            .fetchPolicy(FetchPolicy.NetworkOnly)
-            .doNotStore(true)
-            .execute()
+                .fetchPolicy(FetchPolicy.NetworkOnly)
+                .doNotStore(true)
+                .execute()
 
-        // A request that never made it carries an exception rather than GraphQL errors, and its
-        // data is null. Reading that as an empty page is how a rate limit came out as "no activity
-        // yet" instead of saying what happened.
-        response.exception?.let { throw it }
-        if (response.hasErrors()) {
-            throw Exception(response.errors?.firstOrNull()?.message ?: "Failed to load feed")
-        }
-        val pageData = response.data?.Page ?: throw Exception("Failed to load feed")
-
-        // Respect the viewer's AniList adult options (mirrored into AppSettings), as the website does.
-        // AniList leaves this filtering to each app.
-        val items = pageData.activities
-            ?.filterNotNull()
-            // Hide activity from users the viewer has blocked on AniList (issue #76). isBlocked is
-            // selected inline on the feed query (not the shared ActivityFields fragment) — see Feed.graphql.
-            ?.filterNot { activity ->
-                activity.onListActivity?.user?.isBlocked == true ||
-                    activity.onTextActivity?.user?.isBlocked == true ||
-                    activity.onMessageActivity?.messenger?.isBlocked == true ||
-                    activity.onMessageActivity?.recipient?.isBlocked == true
+            response.exception?.let { throw it }
+            if (response.hasErrors()) {
+                throw Exception(response.errors?.firstOrNull()?.message ?: "Failed to load feed")
             }
-            ?.mapNotNull { it.activityFields.toDomain() }
-            ?.filterAdultActivities(
-                showAdultContent = appSettings.showAdultContent.value,
-                showOthersAdultActivity = appSettings.othersAdultActivity.value,
-                viewerId = accountStore.activeAccount.value?.id,
-            )
-            ?.distinctBy { it.id }
-            ?: emptyList()
+            val pageData = response.data?.Page ?: throw Exception("Failed to load feed")
+
+            val pageItems = pageData.activities
+                ?.filterNotNull()
+                ?.filterNot { activity ->
+                    activity.onListActivity?.user?.isBlocked == true ||
+                        activity.onTextActivity?.user?.isBlocked == true ||
+                        activity.onMessageActivity?.messenger?.isBlocked == true ||
+                        activity.onMessageActivity?.recipient?.isBlocked == true
+                }
+                ?.mapNotNull { it.activityFields.toDomain() }
+                ?.filterAdultActivities(
+                    showAdultContent = appSettings.showAdultContent.value,
+                    showOthersAdultActivity = appSettings.othersAdultActivity.value,
+                    viewerId = accountStore.activeAccount.value?.id,
+                )
+                ?.filter { activity ->
+                    if (filter != FeedFilter.LIST) true
+                    else when (mediaType) {
+                        FeedMediaType.NOVEL -> activity.mediaFormat == com.anisync.android.type.MediaFormat.NOVEL
+                        FeedMediaType.MANGA -> activity.mediaFormat != com.anisync.android.type.MediaFormat.NOVEL
+                        FeedMediaType.ANIME -> true
+                    }
+                }
+                .orEmpty()
+
+            collected.addAll(pageItems)
+            lastHasNext = pageData.pageInfo?.hasNextPage == true
+            if (!lastHasNext || collected.size >= 6) break
+            fetchPage++
+        }
 
         FeedPage(
-            items = items,
-            hasNextPage = pageData.pageInfo?.hasNextPage == true,
-            currentPage = pageData.pageInfo?.currentPage ?: page
+            items = collected.distinctBy { it.id },
+            hasNextPage = lastHasNext,
+            currentPage = fetchPage
         )
     }
 }

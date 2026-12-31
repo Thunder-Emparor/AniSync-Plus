@@ -23,6 +23,7 @@ import com.anisync.android.domain.media.MediaHost
 import com.anisync.android.domain.recap.DEFAULT_KEPT_MONTHS
 import com.anisync.android.extension.AppContentMode
 import com.anisync.android.extension.AppModeSync
+import com.anisync.android.extension.TrackerProvider
 import com.anisync.android.type.MediaType
 import com.anisync.android.ui.theme.AppPaletteStyles
 import com.anisync.android.ui.theme.FontAxisOverrides
@@ -291,18 +292,33 @@ class AppSettings @Inject constructor(
         MutableStateFlow(prefs.getBoolean(KEY_NAV_BAR_DOUBLE_TAP_SEARCH, true))
     val navBarDoubleTapSearch: StateFlow<Boolean> = _navBarDoubleTapSearch.asStateFlow()
 
-    private val _navTabOrder =
-        MutableStateFlow(parseNavTabOrder(prefs.getString(KEY_NAV_TAB_ORDER, null)))
-    val navTabOrder: StateFlow<List<String>> = _navTabOrder.asStateFlow()
+    private val _navTabOrder: MutableStateFlow<List<String>>
+    val navTabOrder: StateFlow<List<String>>
 
-    private val _hiddenNavTabs =
-        MutableStateFlow(
-            sanitizeHiddenNavTabs(
+    private val _hiddenNavTabs: MutableStateFlow<Set<String>>
+    val hiddenNavTabs: StateFlow<Set<String>>
+
+    init {
+        if (!prefs.getBoolean(KEY_NAV_TABS_V2_DEFAULT, false)) {
+            prefs.edit()
+                .putBoolean(KEY_NAV_TABS_V2_DEFAULT, true)
+                .putString(KEY_NAV_TAB_ORDER, MAIN_NAV_TAB_KEYS.joinToString(","))
+                .putString(KEY_HIDDEN_NAV_TABS, DEFAULT_HIDDEN_NAV_TABS.joinToString(","))
+                .apply()
+            _navTabOrder = MutableStateFlow(MAIN_NAV_TAB_KEYS)
+            _hiddenNavTabs = MutableStateFlow(DEFAULT_HIDDEN_NAV_TABS)
+        } else {
+            val order = parseNavTabOrder(prefs.getString(KEY_NAV_TAB_ORDER, null))
+            val hidden = sanitizeHiddenNavTabs(
                 parseHiddenNavTabs(prefs.getString(KEY_HIDDEN_NAV_TABS, null)),
-                _navTabOrder.value
+                order
             )
-        )
-    val hiddenNavTabs: StateFlow<Set<String>> = _hiddenNavTabs.asStateFlow()
+            _navTabOrder = MutableStateFlow(order)
+            _hiddenNavTabs = MutableStateFlow(hidden)
+        }
+        navTabOrder = _navTabOrder.asStateFlow()
+        hiddenNavTabs = _hiddenNavTabs.asStateFlow()
+    }
 
     // Whether holding a back arrow opens the trail of pages behind it. Off, a long press is a tap.
     private val _backTrailEnabled = MutableStateFlow(prefs.getBoolean(KEY_BACK_TRAIL, true))
@@ -635,10 +651,14 @@ class AppSettings @Inject constructor(
     // Last selected feed media type. Kept apart from the Library and Discover ones: the feed asks
     // the question about other people's list activity, not about your own shelf.
     private val _feedMediaType = MutableStateFlow(
-        if (prefs.getBoolean(KEY_FEED_MEDIA_TYPE_MANGA, false)) {
-            FeedMediaType.MANGA
-        } else {
-            FeedMediaType.ANIME
+        run {
+            val savedName = prefs.getString(KEY_FEED_MEDIA_TYPE, null)
+            FeedMediaType.entries.firstOrNull { it.name == savedName }
+                ?: if (prefs.getBoolean(KEY_FEED_MEDIA_TYPE_MANGA, false)) {
+                    FeedMediaType.MANGA
+                } else {
+                    FeedMediaType.ANIME
+                }
         }
     )
     val feedMediaType: StateFlow<FeedMediaType> = _feedMediaType.asStateFlow()
@@ -650,6 +670,10 @@ class AppSettings @Inject constructor(
 
     private val _contentMode = MutableStateFlow(
         run {
+            val savedTracker = prefs.getString(KEY_PREFERRED_ANIME_TRACKER, null)
+            AppModeSync.preferredAnimeTracker.value =
+                TrackerProvider.entries.firstOrNull { it.name == savedTracker }
+                    ?: TrackerProvider.ANILIST
             val saved = prefs.getString(KEY_APP_CONTENT_MODE, null)
             AppContentMode.entries.firstOrNull { it.name == saved }
                 ?: if (prefs.getBoolean(KEY_LIBRARY_MEDIA_TYPE_MANGA, false)) {
@@ -1507,11 +1531,14 @@ class AppSettings @Inject constructor(
     }
 
     /**
-     * Persist the last selected feed media type (Anime vs Manga).
+     * Persist the last selected feed media type (Anime, Manga, or Novel).
      */
     fun setFeedMediaType(type: FeedMediaType) {
         _feedMediaType.value = type
-        prefs.edit().putBoolean(KEY_FEED_MEDIA_TYPE_MANGA, type == FeedMediaType.MANGA).apply()
+        prefs.edit()
+            .putString(KEY_FEED_MEDIA_TYPE, type.name)
+            .putBoolean(KEY_FEED_MEDIA_TYPE_MANGA, type == FeedMediaType.MANGA)
+            .apply()
     }
 
     /**
@@ -1523,14 +1550,46 @@ class AppSettings @Inject constructor(
     }
 
     /**
-     * Persist the active top-level content mode (Anime / Manga / Novel) switched via Halo
-     * and keep Library & Discover media types aligned seamlessly.
+     * Persist the active top-level content mode (Anime / Manga / Novel / TV Series & Movie)
+     * switched via Halo and keep Library, Discover & active tracker aligned seamlessly.
      */
     fun setContentMode(mode: AppContentMode) {
         _contentMode.value = mode
         prefs.edit().putString(KEY_APP_CONTENT_MODE, mode.name).apply()
         AppModeSync.onContentModeChanged(mode)
-        val mediaType = if (mode == AppContentMode.ANIME) MediaType.ANIME else MediaType.MANGA
+        val mediaType = if (mode == AppContentMode.ANIME || mode == AppContentMode.TV_MOVIE) {
+            MediaType.ANIME
+        } else {
+            MediaType.MANGA
+        }
+        if (_libraryMediaType.value != mediaType) {
+            _libraryMediaType.value = mediaType
+            prefs.edit().putBoolean(KEY_LIBRARY_MEDIA_TYPE_MANGA, mediaType == MediaType.MANGA).apply()
+        }
+        if (_discoverMediaType.value != mediaType) {
+            _discoverMediaType.value = mediaType
+            prefs.edit().putBoolean(KEY_DISCOVER_MEDIA_TYPE_MANGA, mediaType == MediaType.MANGA).apply()
+        }
+    }
+
+    /**
+     * Persist the active metadata & tracking provider switched via Halo's inner tracker switches.
+     */
+    fun setTrackerProvider(provider: TrackerProvider) {
+        AppModeSync.onTrackerSelected(provider)
+        val syncedMode = AppModeSync.activeContentMode.value
+        if (_contentMode.value != syncedMode) {
+            _contentMode.value = syncedMode
+            prefs.edit().putString(KEY_APP_CONTENT_MODE, syncedMode.name).apply()
+        }
+        prefs.edit()
+            .putString(KEY_PREFERRED_ANIME_TRACKER, AppModeSync.preferredAnimeTracker.value.name)
+            .apply()
+        val mediaType = if (syncedMode == AppContentMode.ANIME || syncedMode == AppContentMode.TV_MOVIE) {
+            MediaType.ANIME
+        } else {
+            MediaType.MANGA
+        }
         if (_libraryMediaType.value != mediaType) {
             _libraryMediaType.value = mediaType
             prefs.edit().putBoolean(KEY_LIBRARY_MEDIA_TYPE_MANGA, mediaType == MediaType.MANGA).apply()
@@ -1547,10 +1606,15 @@ class AppSettings @Inject constructor(
     fun setLibraryMediaType(type: MediaType) {
         _libraryMediaType.value = type
         prefs.edit().putBoolean(KEY_LIBRARY_MEDIA_TYPE_MANGA, type == MediaType.MANGA).apply()
-        if (type == MediaType.ANIME && _contentMode.value != AppContentMode.ANIME) {
+        if (type == MediaType.ANIME &&
+            _contentMode.value != AppContentMode.ANIME &&
+            _contentMode.value != AppContentMode.TV_MOVIE
+        ) {
             _contentMode.value = AppContentMode.ANIME
             prefs.edit().putString(KEY_APP_CONTENT_MODE, AppContentMode.ANIME.name).apply()
-        } else if (type == MediaType.MANGA && _contentMode.value == AppContentMode.ANIME) {
+        } else if (type == MediaType.MANGA &&
+            (_contentMode.value == AppContentMode.ANIME || _contentMode.value == AppContentMode.TV_MOVIE)
+        ) {
             _contentMode.value = AppContentMode.MANGA
             prefs.edit().putString(KEY_APP_CONTENT_MODE, AppContentMode.MANGA.name).apply()
         }
@@ -1563,10 +1627,15 @@ class AppSettings @Inject constructor(
     fun setDiscoverMediaType(type: MediaType) {
         _discoverMediaType.value = type
         prefs.edit().putBoolean(KEY_DISCOVER_MEDIA_TYPE_MANGA, type == MediaType.MANGA).apply()
-        if (type == MediaType.ANIME && _contentMode.value != AppContentMode.ANIME) {
+        if (type == MediaType.ANIME &&
+            _contentMode.value != AppContentMode.ANIME &&
+            _contentMode.value != AppContentMode.TV_MOVIE
+        ) {
             _contentMode.value = AppContentMode.ANIME
             prefs.edit().putString(KEY_APP_CONTENT_MODE, AppContentMode.ANIME.name).apply()
-        } else if (type == MediaType.MANGA && _contentMode.value == AppContentMode.ANIME) {
+        } else if (type == MediaType.MANGA &&
+            (_contentMode.value == AppContentMode.ANIME || _contentMode.value == AppContentMode.TV_MOVIE)
+        ) {
             _contentMode.value = AppContentMode.MANGA
             prefs.edit().putString(KEY_APP_CONTENT_MODE, AppContentMode.MANGA.name).apply()
         }
@@ -1740,6 +1809,7 @@ companion object {
         private const val KEY_NAV_BAR_DOUBLE_TAP_SEARCH = "nav_bar_double_tap_search"
         private const val KEY_NAV_TAB_ORDER = "nav_tab_order"
         private const val KEY_HIDDEN_NAV_TABS = "hidden_nav_tabs"
+        private const val KEY_NAV_TABS_V2_DEFAULT = "nav_tabs_v2_default_applied"
 
         const val NAV_TAB_LIBRARY = "library"
         const val NAV_TAB_DISCOVER = "discover"
@@ -1750,13 +1820,14 @@ companion object {
         const val MIN_VISIBLE_MAIN_NAV_TABS = 2
 
         val MAIN_NAV_TAB_KEYS = listOf(
-            NAV_TAB_LIBRARY,
             NAV_TAB_DISCOVER,
+            NAV_TAB_LIBRARY,
             NAV_TAB_FEED,
-            NAV_TAB_FORUM,
             NAV_TAB_DOWNLOADS,
             NAV_TAB_PROFILE,
+            NAV_TAB_FORUM,
         )
+        val DEFAULT_HIDDEN_NAV_TABS = setOf(NAV_TAB_FORUM)
 
         fun sanitizeNavTabOrder(order: List<String>): List<String> {
             val validSet = MAIN_NAV_TAB_KEYS.toSet()
@@ -1790,7 +1861,7 @@ companion object {
         }
 
         private fun parseHiddenNavTabs(raw: String?): Set<String> {
-            if (raw.isNullOrBlank()) return emptySet()
+            if (raw.isNullOrBlank()) return DEFAULT_HIDDEN_NAV_TABS
             return raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
         }
         private const val KEY_BACK_TRAIL = "back_trail"
@@ -1871,6 +1942,7 @@ companion object {
         private const val KEY_FEED_FILTER = "feed_filter"
         private const val KEY_FEED_GROUP_LIST_UPDATES = "feed_group_list_updates"
         private const val KEY_FEED_MEDIA_TYPE_MANGA = "feed_media_type_manga"
+        private const val KEY_FEED_MEDIA_TYPE = "feed_media_type"
         private const val KEY_LIBRARY_GRID_VIEW = "library_grid_view"
         private const val KEY_DISCOVER_ANIME_SECTIONS = "discover_anime_sections"
         private const val KEY_DISCOVER_MANGA_SECTIONS = "discover_manga_sections"
@@ -1896,6 +1968,7 @@ companion object {
         private const val KEY_LIBRARY_MEDIA_TYPE_MANGA = "library_media_type_manga"
         private const val KEY_DISCOVER_MEDIA_TYPE_MANGA = "discover_media_type_manga"
         private const val KEY_APP_CONTENT_MODE = "app_content_mode"
+        private const val KEY_PREFERRED_ANIME_TRACKER = "preferred_anime_tracker"
         private const val KEY_FORUM_FEED = "forum_feed"
         private const val KEY_FORUM_SECTIONS = "forum_sections"
         private const val KEY_FORUM_HIDDEN_SECTIONS = "forum_hidden_sections"

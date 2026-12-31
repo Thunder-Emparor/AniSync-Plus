@@ -139,6 +139,9 @@ class MainActivity : AppCompatActivity() {
     lateinit var libraryRepository: com.anisync.android.domain.LibraryRepository
 
     @Inject
+    lateinit var simklRepository: Lazy<com.anisync.android.simkl.SimklRepository>
+
+    @Inject
     lateinit var userOptionsRepository: Lazy<com.anisync.android.domain.UserOptionsRepository>
 
     @Inject
@@ -624,7 +627,30 @@ class MainActivity : AppCompatActivity() {
 
     private fun handleAuthRedirect(intent: Intent?) {
         val uri = intent?.data ?: return
-        if (uri.scheme != "anisync" || uri.host != "auth") return
+        if (uri.scheme != "anisync") return
+
+        if (uri.host == "simkl-auth") {
+            val code = uri.getQueryParameter("code") ?: return
+            lifecycleScope.launch {
+                val result = simklRepository.get().exchangeAuthCode(code)
+                result.onSuccess { profile ->
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Signed in to Simkl as ${profile.name}",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }.onFailure { err ->
+                    Toast.makeText(
+                        this@MainActivity,
+                        err.message ?: "Simkl sign-in failed",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+            return
+        }
+
+        if (uri.host != "auth") return
 
         val fragment = uri.fragment ?: return
         val params = parseFragment(fragment)

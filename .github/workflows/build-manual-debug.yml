@@ -69,6 +69,9 @@ jobs:
           ls -lh "${GITHUB_WORKSPACE}/app/libs/libgopeed.aar"
 
       - name: Build Debug APK
+        env:
+          SIMKL_CLIENT_ID: ${{ secrets.SIMKL_CLIENT_ID }}
+          SIMKL_CLIENT_SECRET: ${{ secrets.SIMKL_CLIENT_SECRET }}
         run: |
           if [ -f ./gradlew ]; then
             chmod +x gradlew

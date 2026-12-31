@@ -449,7 +449,7 @@
     <string name="app_lock_message">AniSync is locked</string>
     <string name="app_lock_unlock">Unlock</string>
     <string name="app_lock_unavailable">Set up a screen lock (PIN, pattern, password or biometrics) in your device settings first</string>
-    <string name="settings_anilist_account">AniList Settings</string>
+    <string name="settings_anilist_account">Tracking Settings</string>
     <string name="settings_sent_follow_requests">Sent follow requests</string>
     <string name="settings_sent_follow_requests_desc">Requests still waiting for an answer</string>
     <string name="sent_follow_requests_empty">No pending follow requests</string>
@@ -459,7 +459,7 @@
     <string name="sent_follow_requests_retry">Retry</string>
     <string name="sent_follow_requests_cancel">Cancel request</string>
     <string name="sent_follow_requests_load_more">Load more</string>
-    <string name="settings_anilist_account_desc">Accounts, adult content, languages, score format</string>
+    <string name="settings_anilist_account_desc">AniList &amp; Simkl accounts, adult content, tracking</string>
     <string name="settings_notifications">Notifications</string>
     <string name="settings_notifications_desc">Episode alerts, forum activity</string>
     <string name="settings_recaps">Recaps</string>
@@ -2847,7 +2847,7 @@
     <string name="recap_settings_count_repeats_desc">Repeat viewings add to time and episodes</string>
     <string name="recap_settings_show_adult">Name adult titles</string>
     <string name="recap_settings_show_adult_desc">Adult titles always count. This also shows their names, covers and songs</string>
-    <string name="recap_settings_show_adult_on">On while adult content is on in AniList Settings</string>
+    <string name="recap_settings_show_adult_on">On while adult content is on in Tracking Settings</string>
     <string name="recap_settings_theme_song">Theme song</string>
     <string name="recap_settings_theme_song_desc">Plays the opening or ending of your top title, from AnimeThemes</string>
     <string name="recap_settings_mobile_data">Use mobile data for songs</string>

@@ -57,7 +57,11 @@ sealed interface DiscoverTarget {
 }
 
 private fun DiscoverTarget.toPaneRoute(): Any = when (this) {
-    is DiscoverTarget.Media -> MediaDetails(id, LIST_DETAIL_PANE_SOURCE)
+    is DiscoverTarget.Media -> com.anisync.android.simkl.SimklRepository.resolveSyntheticMediaId(id)
+        ?.let { (simklId, isMovie) ->
+            com.anisync.android.presentation.navigation.SimklDetails(simklId, isMovie, LIST_DETAIL_PANE_SOURCE)
+        }
+        ?: MediaDetails(id, LIST_DETAIL_PANE_SOURCE)
     is DiscoverTarget.Review -> ReviewDetail(id, sourceScreen = LIST_DETAIL_PANE_SOURCE)
 }
 
@@ -125,6 +129,7 @@ fun DiscoverListDetail(
             onNavigateToCalendar = { navController.navigate(Calendar) },
             onNavigateToSettings = { navController.navigate(Settings) },
             onOpenExtensionSettings = { navController.navigate(ExtensionSettings) },
+            onOpenThemeSettings = { navController.navigate(com.anisync.android.presentation.navigation.SettingsLookAndFeel) },
             onOpenExtensionBrowse = { extId, extName, isAnime ->
                 navController.navigate(ExtensionBrowse(extId, extName, isAnime))
             },

@@ -602,3 +602,13 @@ data class ExtensionFallbackDetails(
     val title: String,
     val coverUrl: String = ""
 )
+
+/**
+ * AnymeX-style Details screen powered by Simkl metadata + watchlist sync + CloudStream sources.
+ */
+@Serializable
+data class SimklDetails(
+    val simklId: String,
+    val isMovie: Boolean,
+    val sourceScreen: String = ""
+)

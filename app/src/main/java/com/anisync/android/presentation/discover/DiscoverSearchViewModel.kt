@@ -21,19 +21,24 @@ import com.anisync.android.domain.MediaTag
 import com.anisync.android.domain.OriginCountry
 import com.anisync.android.domain.Result
 import com.anisync.android.domain.ResultCategory
+import com.anisync.android.domain.SearchEverythingResult
 import com.anisync.android.domain.SearchFilters
 import com.anisync.android.domain.SearchRepository
 import com.anisync.android.domain.SearchSort
 import com.anisync.android.domain.SearchSortColumn
 import com.anisync.android.domain.seasonOfMonth
+import com.anisync.android.extension.AppContentMode
+import com.anisync.android.extension.AppModeSync
 import com.anisync.android.presentation.components.alert.ToastManager
 import com.anisync.android.presentation.discover.components.BrowseChip
+import com.anisync.android.simkl.SimklRepository
 import com.anisync.android.type.MediaFormat
 import com.anisync.android.type.MediaType
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -53,6 +58,7 @@ class DiscoverSearchViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val searchRepository: SearchRepository,
     private val detailsRepository: DetailsRepository,
+    private val simklRepository: SimklRepository,
     private val appSettings: AppSettings,
     private val toastManager: ToastManager
 ) : ViewModel() {
@@ -279,17 +285,62 @@ class DiscoverSearchViewModel @Inject constructor(
         filters: SearchFilters,
         buckets: SearchBuckets,
         page: Int = 1
-    ) = searchRepository.searchEverything(
-        query = query,
-        filters = filters,
-        page = page,
-        wantAnime = buckets.anime,
-        wantManga = buckets.manga,
-        wantCharacters = buckets.characters,
-        wantStaff = buckets.staff,
-        wantUsers = buckets.users,
-        wantStudios = buckets.studios
-    )
+    ): Result<SearchEverythingResult> {
+        if (AppModeSync.isSimklActive && query.trim().length >= 2) {
+            return coroutineScope {
+                if (AppModeSync.activeContentMode.value == AppContentMode.TV_MOVIE) {
+                    val mv = async { simklRepository.searchMedia("movies", query, page) }
+                    val tv = async { simklRepository.searchMedia("tv", query, page) }
+                    val rMv = mv.await()
+                    val rTv = tv.await()
+                    if (rMv is Result.Error && rTv is Result.Error) {
+                        return@coroutineScope Result.Error(rMv.message)
+                    }
+                    val entries = buildList {
+                        val a = (rMv as? Result.Success)?.data.orEmpty()
+                        val b = (rTv as? Result.Success)?.data.orEmpty()
+                        val maxLen = maxOf(a.size, b.size)
+                        for (i in 0 until maxLen) {
+                            if (i < b.size) add(b[i].toLibraryEntry())
+                            if (i < a.size) add(a[i].toLibraryEntry())
+                        }
+                    }
+                    Result.Success(
+                        SearchEverythingResult(
+                            anime = entries,
+                            animeTotal = entries.size,
+                            animeHasNextPage = false,
+                        )
+                    )
+                } else {
+                    when (val res = simklRepository.searchMedia("anime", query, page)) {
+                        is Result.Success -> {
+                            val entries = res.data.map { it.toLibraryEntry() }
+                            Result.Success(
+                                SearchEverythingResult(
+                                    anime = entries,
+                                    animeTotal = entries.size,
+                                    animeHasNextPage = false,
+                                )
+                            )
+                        }
+                        is Result.Error -> Result.Error(res.message)
+                    }
+                }
+            }
+        }
+        return searchRepository.searchEverything(
+            query = query,
+            filters = filters,
+            page = page,
+            wantAnime = buckets.anime,
+            wantManga = buckets.manga,
+            wantCharacters = buckets.characters,
+            wantStaff = buckets.staff,
+            wantUsers = buckets.users,
+            wantStudios = buckets.studios
+        )
+    }
 
     /** A filter narrows what is typed, so changing one runs the search for it as well. */
     private fun updateFilters(filters: SearchFilters) {

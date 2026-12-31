@@ -77,6 +77,11 @@ android {
         }
 
         resValue("string", "app_name", "AniSync")
+
+        val simklClientId = (System.getenv("SIMKL_CLIENT_ID") ?: "").replace("\"", "\\\"")
+        val simklClientSecret = (System.getenv("SIMKL_CLIENT_SECRET") ?: "").replace("\"", "\\\"")
+        buildConfigField("String", "SIMKL_CLIENT_ID", "\"$simklClientId\"")
+        buildConfigField("String", "SIMKL_CLIENT_SECRET", "\"$simklClientSecret\"")
     }
 
     // Strip AGP-injected dependency-metadata signing block so F-Droid's

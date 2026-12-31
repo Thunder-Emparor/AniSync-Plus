@@ -84,13 +84,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import coil3.compose.AsyncImage
+import com.anisync.android.extension.AppModeSync
 import com.anisync.android.extension.ExtensionCatalogCard
 import com.anisync.android.extension.ExtensionEngine
 import com.anisync.android.extension.ExtensionFilterMode
 import com.anisync.android.extension.ExtensionImageRequest
 import com.anisync.android.extension.ExtensionMatchResolution
 import com.anisync.android.extension.ExtensionStatus
+import com.anisync.android.extension.ExtensionStreamCategory
 import com.anisync.android.extension.ExtensionTitleCandidate
+import com.anisync.android.simkl.SimklMediaItem
 import com.anisync.android.presentation.components.filtersheet.SortSheet
 import com.anisync.android.presentation.library.components.SortActionButton
 import eu.kanade.tachiyomi.source.model.Filter
@@ -115,6 +118,7 @@ fun ExtensionBrowseScreen(
     isAnime: Boolean,
     onBackClick: () -> Unit,
     onMediaClick: (Int) -> Unit,
+    onSimklClick: (simklId: String, isMovie: Boolean) -> Unit = { _, _ -> },
     onOpenFallbackDetails: (
         extensionId: String,
         extensionName: String,
@@ -192,8 +196,34 @@ fun ExtensionBrowseScreen(
                 viewModel.repository.rememberShowUrl(ext.id, directId, card.url, card.title)
                 onMediaClick(directId)
             } else {
+                val isTvMoviePlugin = ext.engine == ExtensionEngine.CLOUDSTREAM &&
+                    ext.streamCategory == ExtensionStreamCategory.TV_MOVIE
+                val useSimkl = isTvMoviePlugin || (activeIsAnime && AppModeSync.isSimklActive)
                 resolvingCard = card
                 scope.launch {
+                    if (useSimkl && viewModel.simklRepository.hasClientCredentials()) {
+                        val simklMatch = viewModel.simklRepository.findBestMatch(
+                            title = card.title,
+                            includeMovies = isTvMoviePlugin,
+                            includeTv = true,
+                        )
+                        if (simklMatch != null) {
+                            val synId = SimklMediaItem.syntheticMediaId(simklMatch.simklId, simklMatch.isMovie)
+                            viewModel.repository.rememberShowUrl(ext.id, synId, card.url, card.title)
+                            resolvingCard = null
+                            onSimklClick(simklMatch.simklId, simklMatch.isMovie)
+                            return@launch
+                        } else if (isTvMoviePlugin) {
+                            resolvingCard = null
+                            onOpenFallbackDetails(ext.id, ext.name, activeIsAnime, card.url, card.title, card.coverUrl.orEmpty())
+                            return@launch
+                        }
+                    } else if (isTvMoviePlugin) {
+                        resolvingCard = null
+                        onOpenFallbackDetails(ext.id, ext.name, activeIsAnime, card.url, card.title, card.coverUrl.orEmpty())
+                        return@launch
+                    }
+
                     when (val res = viewModel.resolveAniListMatch(card.title, activeIsAnime)) {
                         is ExtensionMatchResolution.ExactOrHigh -> {
                             viewModel.repository.rememberShowUrl(ext.id, res.mediaId, card.url, card.title)
@@ -464,7 +494,7 @@ fun ExtensionBrowseScreen(
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                text = "Enable \"Show adult content (18+)\" in AniList Settings to browse this source.",
+                                text = "Enable \"Show adult content (18+)\" in Tracking Settings to browse this source.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

@@ -106,6 +106,7 @@ data class UserActivity(
     /** ANIME or MANGA for MEDIA_LIST activities; null for text/message. Tags the card with a
      *  type label that mirrors AniList's rendered media links. */
     val mediaType: ActivityMediaType? = null,
+    val mediaFormat: com.anisync.android.type.MediaFormat? = null,
     val timestamp: Long,
     val mediaScore: Int? = null,
     val text: String? = null,
