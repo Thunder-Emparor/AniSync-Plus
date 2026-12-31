@@ -935,7 +935,7 @@ fun DownloadsScreen(
                                             mId,
                                             entry.mediaTitle,
                                             entry.itemNumber,
-                                            Uri.fromFile(File(entry.localPath)).toString(),
+                                            Uri.fromFile(java.io.File(entry.localPath)).toString(),
                                         )
                                         "NOVEL" -> onReadOfflineNovel(
                                             mId,

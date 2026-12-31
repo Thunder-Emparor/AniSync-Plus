@@ -473,7 +473,7 @@ class LibraryViewModel @Inject constructor(
         viewModelScope.launch {
             combine(
                 _uiState.map { it.mediaType }.distinctUntilChanged(),
-                appSettings.contentMode.distinctUntilChanged()
+                appSettings.contentMode
             ) { type, mode -> type to mode }
                 .distinctUntilChanged()
                 .flatMapLatest { (type, contentMode) ->

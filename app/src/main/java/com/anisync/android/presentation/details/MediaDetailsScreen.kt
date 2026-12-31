@@ -378,7 +378,7 @@ fun MediaDetailsScreen(
         with(sharedTransitionScope) {
             val details = shownDetails
             val isNovel = !isAnime && (
-                details?.format == com.anisync.android.type.MediaFormat.NOVEL ||
+                details?.format.equals("NOVEL", ignoreCase = true) ||
                     com.anisync.android.extension.AppModeSync.isNovelMode
                 )
             val installedSources = remember(allExtensions, isAnime, isNovel, showNsfwExtensions) {
