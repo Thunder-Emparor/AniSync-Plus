@@ -726,7 +726,7 @@ private fun SimklOptionsContent(
                 title = "Default watchlist status",
                 items = statusOptions,
                 selected = options.defaultWatchlistStatus,
-                itemLabel = ::simklStatusLabel,
+                itemLabel = { simklStatusLabel(it) },
                 onSelect = { chosen: String ->
                     onUpdateOptions { it.copy(defaultWatchlistStatus = chosen) }
                     showStatusSheet = false
