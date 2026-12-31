@@ -153,7 +153,6 @@ fun NovelReaderScreen(
 
     val allExtensions by repository.extensions.collectAsState()
     val sourceExt = remember(sourceName, allExtensions) { repository.findExtensionByName(sourceName) }
-    val allChapters = remember(sourceName, activeChapterUrl) { repository.getChapterSequence(sourceName) }
 
     val bookKey = remember(mediaId, title, sourceName) {
         if (mediaId != 0) "m_$mediaId" else "s_${sourceName}_${title.lowercase().hashCode()}"
@@ -162,7 +161,8 @@ fun NovelReaderScreen(
 
     var activeChapterUrl by remember(chapterUrl) { mutableStateOf(chapterUrl) }
     var activeChapterNumber by remember(chapterNumber) { mutableIntStateOf(chapterNumber) }
-    var activeChapterTitle by remember(chapterNumber, chapterUrl) {
+    val allChapters = remember(sourceName, activeChapterUrl) { repository.getChapterSequence(sourceName) }
+    var activeChapterTitle by remember(chapterNumber, chapterUrl, allChapters) {
         mutableStateOf(
             allChapters.find { it.url == chapterUrl || it.number == chapterNumber }?.title
                 ?: "Chapter $chapterNumber"
