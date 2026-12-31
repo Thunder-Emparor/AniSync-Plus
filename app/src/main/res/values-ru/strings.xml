@@ -530,11 +530,6 @@
     <string name="new_list_name">Название нового списка</string>
     <string name="pinned">Закреплено</string>
     <string name="thread_locked_desc">Эта тема закрыта и не может получать новые ответы.</string>
-    <string name="settings_sponsors">Пожертвовать</string>
-    <string name="sponsors_title">Пожертвовать</string>
-    <string name="sponsors_hero_headline">Угостить меня кофе</string>
-    <string name="sponsors_become_button">Угостить кофе</string>
-    <string name="sponsors_github_button">GitHub</string>
     <string name="link_repository">Репозиторий</string>
     <string name="link_developer">Разработчик</string>
     <string name="by_author">автор: %s</string>
@@ -1340,11 +1335,6 @@
     <string name="hide_from_status_lists_desc">Не показывать в общих недавних обновлениях</string>
     <string name="replied_to">Ответ на: %s</string>
     <string name="cd_developer_avatar">Аватар разработчика</string>
-    <string name="settings_sponsors_desc">Угостите меня кофе в поддержку AniSync</string>
-    <string name="sponsors_hero_body">AniSync бесплатен, без рекламы и с открытым исходным кодом — сделан в моё свободное время. Если он скрашивает ваш день, вы можете оставить чаевые в поддержку разработки. Чаевые совершенно необязательны — ничего покупать не нужно, и никаких бонусов за них нет. Имена ниже — просто моя благодарность всем, кто помог.</string>
-    <string name="support_card_title">Нравится AniSync %1$s?</string>
-    <string name="support_card_body">AniSync бесплатен, без рекламы и с открытым исходным кодом, создан в моё свободное время. Если это обновление оказалось полезным, чашка кофе поможет выпустить следующее.</string>
-    <string name="support_card_dismiss">Не сейчас</string>
     <string name="empty_list_anime_action">Начните отслеживать аниме, добавляя сериалы на вкладке «Обзор»</string>
     <string name="empty_list_manga_action">Начните отслеживать мангу, добавляя произведения на вкладке «Обзор»</string>
     <string name="empty_search_results_title">Нет результатов по запросу %s</string>
@@ -1451,9 +1441,6 @@
     <string name="dev_tools_onboarding_section">Знакомство</string>
     <string name="dev_tools_replay_onboarding">Повторить знакомство</string>
     <string name="dev_tools_replay_onboarding_subtitle">Заново открывает первый запуск поверх работающего приложения. При выходе вы вернётесь на вкладку «Библиотека».</string>
-    <string name="dev_tools_support_section">Карточка поддержки</string>
-    <string name="dev_tools_show_support_card">Показать карточку поддержки</string>
-    <string name="dev_tools_show_support_card_subtitle">Показывает карточку с предложением поддержки, которую приложение показывает один раз после обновления, не дожидаясь его.</string>
     <string name="tags_expand">Развернуть</string>
     <string name="tags_collapse">Свернуть</string>
     <plurals name="tags_more">

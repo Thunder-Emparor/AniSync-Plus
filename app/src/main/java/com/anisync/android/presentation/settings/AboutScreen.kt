@@ -335,7 +335,7 @@ private fun AboutHero(
             label = "TitleSwap"
         ) { isRevealed ->
             Text(
-                text = if (isRevealed) "Developed by Mohammed" else stringResource(R.string.app_name),
+                text = if (isRevealed) "Developed by Thunder-Emparor" else stringResource(R.string.app_name),
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onBackground,
@@ -393,7 +393,7 @@ fun AboutScreen(
     onNavigateToOpenSourceLicenses: () -> Unit,
     onNavigateToAcknowledgments: () -> Unit,
     onNavigateToLinks: () -> Unit,
-    onNavigateToSupport: () -> Unit,
+    onNavigateToFeedback: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -449,9 +449,9 @@ fun AboutScreen(
             )
             SettingsDivider()
             SettingsItem(
-                title = stringResource(R.string.settings_sponsors),
-                subtitle = stringResource(R.string.settings_sponsors_desc),
-                onClick = onNavigateToSupport
+                title = stringResource(R.string.settings_feedback),
+                subtitle = stringResource(R.string.settings_feedback_desc),
+                onClick = onNavigateToFeedback
             )
         }
 

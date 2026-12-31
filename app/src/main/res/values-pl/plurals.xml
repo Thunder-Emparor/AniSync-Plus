@@ -432,18 +432,6 @@
         <item quantity="many">Przeczytano ponownie %1$d razy</item>
         <item quantity="other">Przeczytano ponownie %1$d razy</item>
     </plurals>
-    <plurals name="settings_sponsors_count">
-        <item quantity="one">Podziękowania dla %1$d wspierającego</item>
-        <item quantity="few">Podziękowania dla %1$d wspierających</item>
-        <item quantity="many">Podziękowania dla %1$d wspierających</item>
-        <item quantity="other">Podziękowania dla %1$d wspierających</item>
-    </plurals>
-    <plurals name="support_thanks_people">
-        <item quantity="one">osoba</item>
-        <item quantity="few">osoby</item>
-        <item quantity="many">osób</item>
-        <item quantity="other">osób</item>
-    </plurals>
     <plurals name="recap_settings_stored_desc">
         <item quantity="one">Zachowano %1$s miesiąc, %2$s. Wyczyszczone podsumowania zostaną odbudowane z AniList, gdy je otworzysz</item>
         <item quantity="few">Zachowano %1$s miesiące, %2$s. Wyczyszczone podsumowania zostaną odbudowane z AniList, gdy je otworzysz</item>

@@ -6,9 +6,6 @@ contact_links:
   - name: AniList API Status
     url: https://anilist.co/forum/thread
     about: AniSync Plus relies on external tracker APIs including AniList. Check upstream service status before reporting sync or login problems.
-  - name: Upstream Project (AniSync)
-    url: https://github.com/Marco-9456/AniSync
-    about: AniSync Plus is a GPLv3 fork of AniSync by Marco-9456.
   - name: Latest Release
     url: https://github.com/Thunder-Emparor/AniSync-Plus/releases/latest
     about: Make sure you are on the latest release before filing a bug.

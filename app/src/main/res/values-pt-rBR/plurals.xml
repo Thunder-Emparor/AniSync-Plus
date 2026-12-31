@@ -445,16 +445,6 @@
         <item quantity="many">Relido %1$d vezes</item>
         <item quantity="other">Relido %1$d vezes</item>
     </plurals>
-    <plurals name="settings_sponsors_count">
-        <item quantity="one">Obrigado a %1$d apoiador</item>
-        <item quantity="many">Obrigado aos %1$d apoiadores</item>
-        <item quantity="other">Obrigado aos %1$d apoiadores</item>
-    </plurals>
-    <plurals name="support_thanks_people">
-        <item quantity="one">pessoa</item>
-        <item quantity="many">pessoas</item>
-        <item quantity="other">pessoas</item>
-    </plurals>
     <plurals name="profile_list_titles">
         <item quantity="one">%1$s título</item>
         <item quantity="many">%1$s títulos</item>

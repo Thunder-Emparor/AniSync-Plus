@@ -1,6 +1,5 @@
 package com.anisync.android.presentation.profile.components
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -11,7 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -19,13 +17,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.outlined.PersonAddAlt
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.AssistChip
@@ -34,8 +30,6 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -49,20 +43,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.anisync.android.R
-import com.anisync.android.extension.AppContentMode
 import com.anisync.android.extension.TrackerProvider
 import com.anisync.android.presentation.components.AppAlertDialog
 import com.anisync.android.presentation.components.AppCircularProgressIndicator
 import com.anisync.android.presentation.components.HeaderLevel
+import com.anisync.android.presentation.components.KitsuCredentialInputs
 import com.anisync.android.presentation.components.SectionHeader
+import com.anisync.android.presentation.components.TrackerAccountDisplay
+import com.anisync.android.presentation.components.TrackerLogoBadge
+import com.anisync.android.presentation.components.TrackingServiceAuthCard
 import com.anisync.android.presentation.components.UserAvatar
 import com.anisync.android.presentation.components.menu.Menu
+import com.anisync.android.presentation.components.trackerSupportedModesSummary
+import com.anisync.android.presentation.components.trackerWebUrl
 import com.anisync.android.simkl.SimklAccountProfile
 import com.anisync.android.tracker.TrackerAccountProfile
 import com.anisync.android.tracker.TrackerUserEntry
@@ -76,27 +72,6 @@ private val EXTERNAL_TRACKERS = listOf(
     TrackerProvider.MANGABAKA,
     TrackerProvider.SHIKIMORI,
 )
-
-private fun TrackerProvider.iconRes(): Int = when (this) {
-    TrackerProvider.ANILIST -> R.drawable.ic_tracker_anilist
-    TrackerProvider.KITSU -> R.drawable.ic_tracker_kitsu
-    TrackerProvider.MAL -> R.drawable.ic_tracker_mal
-    TrackerProvider.MANGABAKA -> R.drawable.ic_tracker_mangabaka
-    TrackerProvider.SHIKIMORI -> R.drawable.ic_tracker_shikimori
-    TrackerProvider.SIMKL -> R.drawable.ic_tracker_simkl
-}
-
-private fun TrackerProvider.webUrl(): String = when (this) {
-    TrackerProvider.SIMKL -> "https://simkl.com"
-    TrackerProvider.KITSU -> "https://kitsu.app"
-    TrackerProvider.MAL -> "https://myanimelist.net"
-    TrackerProvider.MANGABAKA -> "https://mangabaka.org"
-    TrackerProvider.SHIKIMORI -> "https://shikimori.one"
-    TrackerProvider.ANILIST -> "https://anilist.co"
-}
-
-private fun TrackerProvider.supportedModesSummary(): String =
-    AppContentMode.entries.filter { supports(it) }.joinToString(" · ") { it.label }
 
 /**
  * Compact horizontal shelf on own Profile Overview showcasing connected and available
@@ -149,7 +124,7 @@ internal fun OtherTrackingProfilesOverviewShelf(
                     else -> "Not connected"
                 }
                 val detailText = when {
-                    !connected -> provider.supportedModesSummary()
+                    !connected -> provider.trackerSupportedModesSummary()
                     provider == TrackerProvider.SIMKL -> {
                         val total = simklMovieCount + simklSeriesCount + simklAnimeCount
                         if (total > 0) "$total entries · ${simklProfile?.episodesWatched ?: 0} eps"
@@ -269,7 +244,7 @@ internal fun OtherTrackingProfilesOverviewShelf(
                             leadingIcon = Icons.AutoMirrored.Filled.OpenInNew,
                             onClick = {
                                 menuOpen = false
-                                onOpenWeb(provider.webUrl())
+                                onOpenWeb(provider.trackerWebUrl())
                             },
                         )
                         gap()
@@ -307,6 +282,7 @@ internal fun GuestTrackingProfilePage(
     isLoggedIn: (TrackerProvider) -> Boolean,
     onSignInAniList: () -> Unit,
     onConnectTracker: (TrackerProvider) -> Unit,
+    onLoginKitsu: (username: String, password: String) -> Unit,
     onSyncTracker: (TrackerProvider) -> Unit,
     onLogoutTracker: (TrackerProvider) -> Unit,
     onSelectActiveTracker: (TrackerProvider) -> Unit,
@@ -351,48 +327,16 @@ internal fun GuestTrackingProfilePage(
         }
 
         item(key = "anilist_guest_card", contentType = "anilist_card") {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                shape = RoundedCornerShape(24.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        TrackerLogoBadge(provider = TrackerProvider.ANILIST, size = 42)
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "AniList (Not Signed In)",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = "Sign in anytime for social feed, reviews, and full AniList stats — or use the trackers below.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                    Button(
-                        onClick = onSignInAniList,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.PersonAddAlt,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Sign in with AniList")
-                    }
-                }
-            }
+            TrackingServiceAuthCard(
+                provider = TrackerProvider.ANILIST,
+                accounts = emptyList(),
+                headerSubtitle = "Not signed in · ${TrackerProvider.ANILIST.trackerSupportedModesSummary()}",
+                isActiveService = activeTracker == TrackerProvider.ANILIST,
+                isHighlighted = activeTracker == TrackerProvider.ANILIST,
+                primaryButtonText = "Sign in to AniList",
+                onOpenWeb = { onOpenWeb(TrackerProvider.ANILIST.trackerWebUrl()) },
+                onOAuthSignIn = onSignInAniList,
+            )
         }
 
         items(EXTERNAL_TRACKERS, key = { "guest_${it.name}" }, contentType = { "tracker_card" }) { provider ->
@@ -408,7 +352,7 @@ internal fun GuestTrackingProfilePage(
                 trackerLibraries[provider].orEmpty().size
             }
             val statsLine = when {
-                !connected -> "Supports: ${provider.supportedModesSummary()}"
+                !connected -> provider.trackerSupportedModesSummary()
                 provider == TrackerProvider.SIMKL -> {
                     val compShows = simkl?.showsCompleted ?: 0
                     val compMovies = simkl?.moviesCompleted ?: 0
@@ -418,73 +362,40 @@ internal fun GuestTrackingProfilePage(
                 else -> prof?.subtitle?.ifBlank { "$cachedCount cached entries" } ?: "$cachedCount cached entries"
             }
 
-            Surface(
-                color = if (activeTracker == provider) {
-                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerLow
-                },
-                shape = RoundedCornerShape(22.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        if (connected && !avatarUrl.isNullOrBlank()) {
-                            UserAvatar(url = avatarUrl, contentDescription = null, size = 44.dp)
-                        } else {
-                            TrackerLogoBadge(provider = provider, size = 44)
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(
-                                    text = if (connected) accountName else provider.label,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    shape = RoundedCornerShape(8.dp),
-                                ) {
-                                    Text(
-                                        text = provider.label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                    )
-                                }
-                            }
-                            Text(
-                                text = statsLine,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        IconButton(onClick = { onOpenWeb(provider.webUrl()) }) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                contentDescription = "Open ${provider.label}",
-                            )
-                        }
-                    }
+            val accountDisplays = if (connected) {
+                listOf(
+                    TrackerAccountDisplay(
+                        id = provider.name,
+                        name = accountName.ifBlank { provider.label },
+                        avatarUrl = avatarUrl,
+                        statusText = statsLine,
+                        isActive = activeTracker == provider,
+                        isBusy = busy,
+                    )
+                )
+            } else emptyList()
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (connected) {
+            TrackingServiceAuthCard(
+                provider = provider,
+                accounts = accountDisplays,
+                headerSubtitle = provider.trackerSupportedModesSummary(),
+                isActiveService = activeTracker == provider,
+                isHighlighted = activeTracker == provider,
+                isBusy = busy,
+                primaryButtonText = "Sign in to ${provider.label}",
+                showSignInSection = !connected,
+                onOpenWeb = { onOpenWeb(provider.trackerWebUrl()) },
+                onOAuthSignIn = if (provider != TrackerProvider.KITSU) {
+                    { onConnectTracker(provider) }
+                } else null,
+                onCredentialSignIn = if (provider == TrackerProvider.KITSU) onLoginKitsu else null,
+                footerContent = if (connected) {
+                    {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             AssistChip(
                                 onClick = { onSelectActiveTracker(provider) },
                                 label = {
@@ -503,7 +414,7 @@ internal fun GuestTrackingProfilePage(
                             FilledTonalButton(
                                 enabled = !busy,
                                 onClick = { onSyncTracker(provider) },
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(16.dp),
                             ) {
                                 if (busy) {
                                     AppCircularProgressIndicator(
@@ -524,48 +435,10 @@ internal fun GuestTrackingProfilePage(
                             TextButton(onClick = { onLogoutTracker(provider) }) {
                                 Text("Sign Out", color = MaterialTheme.colorScheme.error)
                             }
-                        } else {
-                            OutlinedButton(
-                                enabled = !busy,
-                                onClick = { onConnectTracker(provider) },
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text("Sign in with ${provider.label}")
-                            }
                         }
                     }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun TrackerLogoBadge(provider: TrackerProvider, size: Int) {
-    val iconRes = provider.iconRes()
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-        shape = CircleShape,
-        modifier = Modifier.size(size.dp),
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            if (provider == TrackerProvider.MANGABAKA) {
-                Image(
-                    painter = painterResource(iconRes),
-                    contentDescription = provider.label,
-                    modifier = Modifier
-                        .size((size * 0.62f).dp)
-                        .clip(CircleShape),
-                )
-            } else {
-                Icon(
-                    painter = painterResource(iconRes),
-                    contentDescription = provider.label,
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size((size * 0.56f).dp),
-                )
-            }
+                } else null,
+            )
         }
     }
 }
@@ -581,34 +454,27 @@ internal fun KitsuProfileSignInDialog(
         onDismissRequest = onDismiss,
         title = { Text("Sign in to Kitsu") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    text = "Sign in with your Kitsu email/username and password (Yugen OAuth password grant).",
+                    text = "Sign in directly with your Kitsu email or username and password.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                OutlinedTextField(
-                    value = username,
-                    onValueChange = { username = it },
-                    label = { Text("Email or Username") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text("Password") },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth(),
+                KitsuCredentialInputs(
+                    username = username,
+                    onUsernameChange = { username = it },
+                    password = password,
+                    onPasswordChange = { password = it },
+                    onSubmit = { onSignIn(username.trim(), password) },
                 )
             }
         },
         confirmButton = {
-            TextButton(
+            Button(
                 enabled = username.isNotBlank() && password.isNotBlank(),
-                onClick = { onSignIn(username, password) },
-            ) { Text("Sign In") }
+                shape = RoundedCornerShape(16.dp),
+                onClick = { onSignIn(username.trim(), password) },
+            ) { Text("Sign in to Kitsu") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }

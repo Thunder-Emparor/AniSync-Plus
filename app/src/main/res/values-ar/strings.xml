@@ -945,14 +945,6 @@
     <string name="thread_locked_desc">هذا الموضوع مغلق ولا يمكن تلقي ردود جديدة فيه.</string>
     <!-- Settings / About -->
     <string name="cd_developer_avatar">الصورة الرمزية للمطور</string>
-    <!-- Donate screen -->
-    <string name="settings_sponsors">تبرّع</string>
-    <string name="settings_sponsors_desc">اشترِ لي قهوة لدعم AniSync</string>
-    <string name="sponsors_title">تبرّع</string>
-    <string name="sponsors_hero_headline">اشترِ لي قهوة</string>
-    <string name="sponsors_hero_body">AniSync مجاني وبلا إعلانات ومفتوح المصدر — صُنع في وقت فراغي. إذا كان يضيف شيئًا إلى يومك، يمكنك ترك إكرامية لدعم التطوير. الإكراميات اختيارية تمامًا، فلا شيء للشراء ولا مزايا مرتبطة بها. الأسماء أدناه هي شكري لكل من ساعد.</string>
-    <string name="sponsors_become_button">اشترِ قهوة</string>
-    <string name="sponsors_github_button">GitHub</string>
     <string name="link_repository">المستودع</string>
     <string name="link_developer">المطوّر</string>
     <string name="by_author">بقلم %s</string>

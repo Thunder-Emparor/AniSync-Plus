@@ -552,10 +552,6 @@
     <string name="dev_tools_onboarding_section">Початкове навчання</string>
     <string name="dev_tools_replay_onboarding">Повторити початкове навчання</string>
     <string name="dev_tools_replay_onboarding_subtitle">Знову відкриває початкове навчання поверх запущеного застосунку. Після виходу повертає на вкладку «Бібліотека».</string>
-    <string name="dev_tools_support_section">Картка підтримки</string>
-    <string name="dev_tools_show_support_card">Показати картку підтримки</string>
-    <string name="dev_tools_arm_support_card">Показати після наступної зміни списку</string>
-    <string name="dev_tools_show_support_card_subtitle">Картка підказки чекатиме на оновлення функцій, а потім з’явиться після синхронізації зміни списку з AniList. Її можна показати зараз або налаштувати появу після наступної зміни списку.</string>
     <string name="debug_rate_limit_section">Ліміт запитів</string>
     <string name="debug_rate_limit_remaining">Залишилося</string>
     <string name="debug_rate_limit_in_flight">У роботі</string>

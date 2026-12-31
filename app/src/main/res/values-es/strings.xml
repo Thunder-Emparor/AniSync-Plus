@@ -608,13 +608,6 @@
     <string name="replied_to">Respondió a: %s</string>
     <string name="thread_locked_desc">Este hilo está bloqueado y no puede recibir nuevas respuestas.</string>
     <string name="cd_developer_avatar">Avatar del desarrollador</string>
-    <string name="settings_sponsors">Donar</string>
-    <string name="settings_sponsors_desc">Cómprame un café para aportar a AniSync</string>
-    <string name="sponsors_title">Donar</string>
-    <string name="sponsors_hero_headline">Cómprame un café</string>
-    <string name="sponsors_hero_body">AniSync es libre, sin anuncios y de código abierto; lo creé en mi tiempo libre. Si te alegra el día, puedes dejar una propina para apoyar su desarrollo. Las propinas son totalmente opcionales: no hay nada que comprar ni beneficios asociados. Los nombres que aparecen a continuación son simplemente mi agradecimiento a todos los que me han ayudado.</string>
-    <string name="sponsors_become_button">Compra un café</string>
-    <string name="sponsors_github_button">GitHub</string>
     <string name="link_repository">Repositorio</string>
     <string name="link_developer">Desarrollador</string>
     <string name="by_author">por %s</string>

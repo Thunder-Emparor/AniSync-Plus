@@ -1047,9 +1047,8 @@ class AppSettings @Inject constructor(
     }
 
     /**
-     * The last build the old support card recorded, or 0 if it never ran. Nothing writes it any
-     * more: [WhatsNewStore] and [SupportPromptStore] read it once, to tell an update from one of
-     * those builds apart from a fresh install.
+     * Last recorded build version code from legacy builds, or 0 if it never ran.
+     * [WhatsNewStore] reads it once to tell an update from a fresh install.
      */
     fun lastSeenVersionCode(): Int = prefs.getInt(KEY_LAST_SEEN_VERSION_CODE, 0)
 

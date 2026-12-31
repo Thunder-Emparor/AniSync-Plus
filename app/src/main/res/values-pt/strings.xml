@@ -555,13 +555,6 @@
     <string name="replied_to">Respondido para: %s</string>
     <string name="thread_locked_desc">Este tópico está trancado e não pode receber novas respostas.</string>
     <string name="cd_developer_avatar">Avatar do programador</string>
-    <string name="settings_sponsors">Doar</string>
-    <string name="settings_sponsors_desc">Compre-me um café para apoiar o AniSync</string>
-    <string name="sponsors_title">Doar</string>
-    <string name="sponsors_hero_headline">Compre-me um café</string>
-    <string name="sponsors_hero_body">O AniSync é gratuito, livre de anúncios e de código aberto — feito no meu tempo livre. Se ele melhora o seu dia, pode deixar uma contribuição para apoiar o desenvolvimento. As contribuições são totalmente opcionais — não há nada para comprar e nenhum benefício extra incluso. Os nomes abaixo são apenas o meu muito obrigado a todos que ajudaram.</string>
-    <string name="sponsors_become_button">Comprar um café</string>
-    <string name="sponsors_github_button">GitHub</string>
     <string name="link_repository">Repositório</string>
     <string name="link_developer">Programador</string>
     <string name="by_author">por %s</string>
@@ -1652,12 +1645,6 @@
     <string name="media_attach_error_offline">Sem conexão para %1$s. Verifique a sua rede ou tente novamente.</string>
     <string name="media_attach_error_generic">Upload falhou</string>
     <string name="person_empty_credits_filtered">Nenhum crédito de produção corresponde à estes filtros.</string>
-    <string name="support_card_title">A aproveitar o AniSync %1$s?</string>
-    <string name="support_card_body">O AniSync é gratuito, livre de anúncios e de código aberto, feito no meu tempo livre. Se esta atualização valer a pena, um café ajuda a garantir a próxima.</string>
-    <string name="support_card_dismiss">Agora não</string>
-    <string name="dev_tools_support_section">Cartão de apoio</string>
-    <string name="dev_tools_show_support_card">Mostrar cartão de apoio</string>
-    <string name="dev_tools_show_support_card_subtitle">Exibe o cartão de gorjeta que a app mostra uma única vez após uma atualização, sem precisar aguardar por uma.</string>
     <string name="api_error_rate_limited">Muitas requisições. Por favor, espere %1$d segundos.</string>
     <string name="api_error_deferred">A aguardar a recuperação da cota de requisições.</string>
     <string name="api_error_session_expired">A sua sessão expirou. Por favor, faça o login novamente.</string>

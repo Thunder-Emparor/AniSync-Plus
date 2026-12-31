@@ -142,46 +142,6 @@ fun DeveloperToolsScreen(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // Support card: the same card a feature update raises, without the update or the waits. It
-        // is hosted above the navigation, so Show now floats it over this screen straight away.
-        SettingsGroup {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        stringResource(R.string.dev_tools_support_section),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.tertiary
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        stringResource(R.string.dev_tools_show_support_card_subtitle),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    FilledTonalButton(
-                        onClick = { viewModel.onAction(SettingsAction.ShowSupportCard) },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(stringResource(R.string.dev_tools_show_support_card))
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    FilledTonalButton(
-                        onClick = { viewModel.onAction(SettingsAction.ArmSupportCard) },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(stringResource(R.string.dev_tools_arm_support_card))
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-
         // Build Information
         SettingsGroup {
             Surface(

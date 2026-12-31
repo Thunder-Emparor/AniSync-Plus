@@ -21,6 +21,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.PauseCircle
+import androidx.compose.material.icons.outlined.PlayCircle
+import androidx.compose.material.icons.outlined.RemoveCircleOutline
+import androidx.compose.material.icons.outlined.Replay
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -231,15 +237,17 @@ internal fun AniListOptionsContent(
 
     SectionLabel("Create list activity for")
     SettingsGroup {
-        AniListListActivityStatus.entries.forEach { status ->
+        LIST_ACTIVITY_STATUS_ORDER.forEach { status ->
             val disabled = options?.disabledListActivity?.get(status) == true
             SwitchSettingsItem(
                 title = status.label(),
+                subtitle = status.activitySubtitle(),
+                icon = status.icon(),
                 checked = !disabled, // "create activity" = NOT disabled
                 onCheckedChange = { create ->
                     onAction(AniListOptionsAction.SetListActivityDisabled(status, disabled = !create))
                 },
-                )
+            )
         }
     }
 
@@ -268,7 +276,7 @@ internal fun AniListOptionsContent(
 // ── Small building blocks ────────────────────────────────────────────────────────────────────────
 
 @Composable
-private fun SectionHeader(text: String) {
+internal fun SectionHeader(text: String) {
     Text(
         text = text,
         style = MaterialTheme.typography.bodyMedium,
@@ -430,6 +438,33 @@ private fun AniListListActivityStatus.label(): String = when (this) {
     AniListListActivityStatus.PAUSED -> "Paused"
     AniListListActivityStatus.REPEATING -> "Rewatching / Rereading"
 }
+
+private fun AniListListActivityStatus.activitySubtitle(): String = when (this) {
+    AniListListActivityStatus.CURRENT -> "Post updates as episodes or chapters progress"
+    AniListListActivityStatus.PLANNING -> "Post an update when adding to Planning"
+    AniListListActivityStatus.PAUSED -> "Post an update when pausing a title"
+    AniListListActivityStatus.COMPLETED -> "Post an update when finishing a title"
+    AniListListActivityStatus.DROPPED -> "Post an update when dropping a title"
+    AniListListActivityStatus.REPEATING -> "Post updates when rewatching or rereading"
+}
+
+private fun AniListListActivityStatus.icon() = when (this) {
+    AniListListActivityStatus.CURRENT -> Icons.Outlined.PlayCircle
+    AniListListActivityStatus.PLANNING -> Icons.Outlined.BookmarkBorder
+    AniListListActivityStatus.PAUSED -> Icons.Outlined.PauseCircle
+    AniListListActivityStatus.COMPLETED -> Icons.Outlined.CheckCircle
+    AniListListActivityStatus.DROPPED -> Icons.Outlined.RemoveCircleOutline
+    AniListListActivityStatus.REPEATING -> Icons.Outlined.Replay
+}
+
+private val LIST_ACTIVITY_STATUS_ORDER = listOf(
+    AniListListActivityStatus.CURRENT,
+    AniListListActivityStatus.PLANNING,
+    AniListListActivityStatus.PAUSED,
+    AniListListActivityStatus.COMPLETED,
+    AniListListActivityStatus.DROPPED,
+    AniListListActivityStatus.REPEATING,
+)
 
 /**
  * Title languages offered in the picker. The creator-stylised variants are intentionally excluded —

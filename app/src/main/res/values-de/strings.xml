@@ -913,14 +913,6 @@
     <string name="thread_locked_desc">Dieser Thread ist gesperrt und kann keine neuen Antworten erhalten.</string>
     <!-- Settings / About -->
     <string name="cd_developer_avatar">Avatar des Entwicklers</string>
-    <!-- Donate screen -->
-    <string name="settings_sponsors">Spenden</string>
-    <string name="settings_sponsors_desc">Spendiere mir einen Kaffee, um AniSync zu unterstützen</string>
-    <string name="sponsors_title">Spenden</string>
-    <string name="sponsors_hero_headline">Spendiere mir einen Kaffee</string>
-    <string name="sponsors_hero_body">AniSync ist kostenlos, werbefrei und quelloffen — entstanden in meiner Freizeit. Wenn es deinen Tag verschönert, kannst du mit einem Trinkgeld die Entwicklung unterstützen. Trinkgelder sind völlig freiwillig, es gibt nichts zu kaufen und keine Vorteile dabei. Die Namen unten sind einfach mein Dankeschön an alle, die geholfen haben.</string>
-    <string name="sponsors_become_button">Kaffee spendieren</string>
-    <string name="sponsors_github_button">GitHub</string>
     <string name="link_repository">Repository</string>
     <string name="link_developer">Entwickler</string>
     <string name="by_author">von %s</string>

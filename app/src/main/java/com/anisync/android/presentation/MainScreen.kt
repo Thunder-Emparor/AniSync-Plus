@@ -80,7 +80,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -101,7 +100,6 @@ import com.anisync.android.data.WhatsNewItem
 import com.anisync.android.domain.MainTab
 import com.anisync.android.extension.AppContentMode
 import com.anisync.android.extension.TrackerProvider
-import com.anisync.android.presentation.components.SupportPromptCard
 import com.anisync.android.presentation.components.rememberActiveWhatsNew
 import com.anisync.android.presentation.components.alert.LocalRateLimitMonitor
 import com.anisync.android.presentation.components.alert.ProvideToastManager
@@ -124,7 +122,6 @@ import com.anisync.android.presentation.navigation.MediaDetails
 import com.anisync.android.presentation.navigation.Profile
 import com.anisync.android.presentation.navigation.RailInset
 import com.anisync.android.presentation.navigation.Settings
-import com.anisync.android.presentation.navigation.SettingsSupport
 import com.anisync.android.presentation.navigation.isMainTab
 import com.anisync.android.presentation.navigation.isRailTab
 import com.anisync.android.presentation.navigation.navigateSafely
@@ -415,21 +412,6 @@ fun MainScreen(
         sharedLimit = sharedLimit,
     )
 
-    // The tip card. Hosted here rather than on a screen so it floats over whichever page the list
-    // edit that raised it was made on, just above the navigation bar.
-    val supportPromptVisible by viewModel.supportPromptVisible.collectAsStateWithLifecycle()
-    val supportPrompt: @Composable (bottomPadding: Dp) -> Unit = { bottomPadding ->
-        SupportPromptCard(
-            visible = supportPromptVisible,
-            onTip = {
-                viewModel.onSupportPromptTip()
-                navController.navigateSafely(SettingsSupport)
-            },
-            onDismiss = viewModel::onSupportPromptDismissed,
-            bottomPadding = bottomPadding
-        )
-    }
-
     ProvideToastManager(toastManager = viewModel.toastManager) {
         CompositionLocalProvider(
             LocalMainNavBarSuppressor provides navBarSuppressor,
@@ -453,7 +435,6 @@ fun MainScreen(
                     onTabSelected = viewModel::onMainTabSelected,
                     onTabTapped = viewModel::onTabTapped,
                     onTabSearch = viewModel::onTabSearchRequested,
-                    supportPrompt = supportPrompt,
                     toastHost = { TopToastHost(toastManager = viewModel.toastManager) }
                 )
             } else {
@@ -471,7 +452,6 @@ fun MainScreen(
                     onTabSelected = viewModel::onMainTabSelected,
                     onTabTapped = viewModel::onTabTapped,
                     onTabSearch = viewModel::onTabSearchRequested,
-                    supportPrompt = supportPrompt,
                     toastHost = { TopToastHost(toastManager = viewModel.toastManager) }
                 )
             }
@@ -540,7 +520,6 @@ private fun CompactNavLayout(
     onTabSelected: (String) -> Unit,
     onTabTapped: (MainTab, Boolean) -> Unit,
     onTabSearch: (MainTab) -> Unit,
-    supportPrompt: @Composable (bottomPadding: Dp) -> Unit,
     toastHost: @Composable () -> Unit
 ) {
     var barHeightPx by remember { mutableIntStateOf(0) }
@@ -634,8 +613,6 @@ private fun CompactNavLayout(
                 bottomClearance = barInset,
             )
 
-            supportPrompt(barInset + 12.dp)
-
             toastHost()
         }
     }
@@ -662,7 +639,6 @@ private fun RailNavLayout(
     onTabSelected: (String) -> Unit,
     onTabTapped: (MainTab, Boolean) -> Unit,
     onTabSearch: (MainTab) -> Unit,
-    supportPrompt: @Composable (bottomPadding: Dp) -> Unit,
     toastHost: @Composable () -> Unit
 ) {
     // Bridges a tab's contextual primary action into the rail header (Material 3 hosts the FAB in the
@@ -712,7 +688,6 @@ private fun RailNavLayout(
             onComingSoon = onHaloComingSoon,
             bottomClearance = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
         )
-        supportPrompt(WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 24.dp)
         toastHost()
     }
 }

@@ -29,6 +29,7 @@ import com.anisync.android.presentation.navigation.SettingsAcknowledgments
 import com.anisync.android.presentation.navigation.SettingsAniList
 import com.anisync.android.presentation.navigation.SettingsDataUsage
 import com.anisync.android.presentation.navigation.SettingsDeveloperTools
+import com.anisync.android.presentation.navigation.SettingsFeedback
 import com.anisync.android.presentation.navigation.SettingsFontPlayground
 import com.anisync.android.presentation.navigation.SettingsGeneral
 import com.anisync.android.presentation.navigation.SettingsLanguage
@@ -41,7 +42,6 @@ import com.anisync.android.presentation.navigation.SettingsRecapBuilder
 import com.anisync.android.presentation.navigation.SettingsRecaps
 import com.anisync.android.presentation.navigation.SettingsSentFollowRequests
 import com.anisync.android.presentation.navigation.SettingsStorage
-import com.anisync.android.presentation.navigation.SettingsSupport
 import com.anisync.android.presentation.navigation.SettingsUpdates
 import com.anisync.android.presentation.navigation.TwoPaneListDetailScaffold
 import com.anisync.android.presentation.navigation.UserProfile
@@ -107,7 +107,7 @@ enum class SettingsCategory {
     DataUsage,
     MediaUpload,
     Updates,
-    Support,
+    Feedback,
     About,
     DeveloperTools,
 }
@@ -122,7 +122,7 @@ private fun SettingsCategory.toPaneRoute(): Any = when (this) {
     SettingsCategory.DataUsage -> SettingsDataUsage
     SettingsCategory.MediaUpload -> SettingsMediaUpload
     SettingsCategory.Updates -> SettingsUpdates
-    SettingsCategory.Support -> SettingsSupport
+    SettingsCategory.Feedback -> SettingsFeedback
     SettingsCategory.About -> SettingsAbout
     SettingsCategory.DeveloperTools -> SettingsDeveloperTools
 }
@@ -210,14 +210,14 @@ private fun SettingsDetailPane(
             composable<SettingsDataUsage> { DataUsageScreen(onBackClick = popOrClose) }
             composable<SettingsMediaUpload> { MediaUploadSettingsScreen(onBackClick = popOrClose) }
             composable<SettingsUpdates> { UpdatesScreen(onBackClick = popOrClose) }
-            composable<SettingsSupport> { SupportScreen(onBackClick = popOrClose) }
+            composable<SettingsFeedback> { FeedbackScreen(onBackClick = popOrClose) }
             composable<SettingsAbout> {
                 AboutScreen(
                     onBackClick = popOrClose,
                     onNavigateToOpenSourceLicenses = { paneNav.navigate(SettingsOpenSourceLicenses) },
                     onNavigateToAcknowledgments = { paneNav.navigate(SettingsAcknowledgments) },
                     onNavigateToLinks = { paneNav.navigate(SettingsLinks) },
-                    onNavigateToSupport = { paneNav.navigate(SettingsSupport) },
+                    onNavigateToFeedback = { paneNav.navigate(SettingsFeedback) },
                 )
             }
             composable<SettingsOpenSourceLicenses> { OpenSourceLicensesScreen(onBackClick = popOrClose) }

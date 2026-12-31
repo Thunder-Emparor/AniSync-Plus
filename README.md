@@ -12,10 +12,10 @@
   <a href="https://github.com/Thunder-Emparor/AniSync-Plus/releases"><img src="https://img.shields.io/github/v/release/Thunder-Emparor/AniSync-Plus?include_prereleases&style=flat&logo=github&label=Release" alt="Latest Release"></a>
 </p>
 
-**AniSync Plus** (`com.anisync.plus`) is an independent, derivative open-source fork of [AniSync](https://github.com/Marco-9456/AniSync) (`Marco-9456/AniSync`), extending AniSync's offline-first Material 3 Expressive architecture with multi-tracker support, sandboxed extensions, built-in readers/video player, and background downloads.
+**AniSync Plus** (`com.anisync.plus`) is an open-source, offline-first Material 3 Expressive Android application maintained by **Thunder-Emparor** for multi-tracker sync, sandboxed extensions, built-in readers/video player, and background downloads.
 
 > [!NOTE]
-> AniSync Plus is not affiliated with AniSync (`Marco-9456`), AniList, Simkl, Kitsu, MyAnimeList, MangaBaka, or Shikimori. It installs separately under `com.anisync.plus` in compliance with the upstream GPLv3 license and trademark notice.
+> AniSync Plus is maintained at [Thunder-Emparor/AniSync-Plus](https://github.com/Thunder-Emparor/AniSync-Plus) and is not affiliated with AniList, Simkl, Kitsu, MyAnimeList, MangaBaka, or Shikimori. It installs under `com.anisync.plus`.
 
 ---
 
@@ -50,7 +50,7 @@ Download APKs from the [GitHub Releases](https://github.com/Thunder-Emparor/AniS
 
 This project is licensed under the **GNU General Public License v3.0** — see [LICENSE](LICENSE).
 
-- Upstream base project: [Marco-9456/AniSync](https://github.com/Marco-9456/AniSync) (GPLv3)
+- Maintainer & repository: [Thunder-Emparor/AniSync-Plus](https://github.com/Thunder-Emparor/AniSync-Plus)
 - Extension runtime & tracker inspiration: [Project-DeepSync/Yugen](https://github.com/Project-DeepSync/Yugen)
 - UI & reader/player inspiration: [RyanYuuki/AnymeX](https://github.com/RyanYuuki/AnymeX)
 - Download engine: [GopeedLab/gopeed](https://github.com/GopeedLab/gopeed)

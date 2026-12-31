@@ -646,13 +646,6 @@
     <string name="replied_to">இதற்குப் பதிலளித்தார்: %s</string>
     <string name="thread_locked_desc">இந்த த்ரெட் பூட்டப்பட்டுள்ளது மற்றும் புதிய பதில்களைப் பெற முடியாது.</string>
     <string name="cd_developer_avatar">உருவாக்குபவர் அவதார்</string>
-    <string name="settings_sponsors">நன்கொடை</string>
-    <string name="settings_sponsors_desc">AniSync ஐ ஆதரிக்க எனக்கு ஒரு காபி வாங்கவும்</string>
-    <string name="sponsors_title">நன்கொடை</string>
-    <string name="sponsors_hero_headline">எனக்கு ஒரு காபி வாங்கிக் கொடு</string>
-    <string name="sponsors_hero_body">AniSync இலவசம், விளம்பரம் இல்லாதது மற்றும் திறந்த மூலமானது - எனது ஓய்வு நேரத்தில் உருவாக்கப்பட்டது. இது உங்கள் நாளை பிரகாசமாக்கினால், வளர்ச்சியை ஆதரிக்க ஒரு உதவிக்குறிப்பை நீங்கள் விட்டுவிடலாம். உதவிக்குறிப்புகள் முற்றிலும் விருப்பமானவை - வாங்க எதுவும் இல்லை மற்றும் சலுகைகள் எதுவும் இணைக்கப்படவில்லை. கீழே உள்ள பெயர்கள் உதவிய அனைவருக்கும் எனது நன்றிகள் மட்டுமே.</string>
-    <string name="sponsors_become_button">ஒரு காபி வாங்கு</string>
-    <string name="sponsors_github_button">அறிவிலிமையம்</string>
     <string name="link_repository">களஞ்சியம்</string>
     <string name="link_developer">உருவாக்குநர்</string>
     <string name="by_author">%s மூலம்</string>

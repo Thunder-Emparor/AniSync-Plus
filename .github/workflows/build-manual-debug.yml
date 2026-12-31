@@ -75,9 +75,9 @@ jobs:
         run: |
           if [ -f ./gradlew ]; then
             chmod +x gradlew
-            ./gradlew assembleStableDebug
+            ./gradlew testStableDebugUnitTest assembleStableDebug
           else
-            gradle assembleStableDebug
+            gradle testStableDebugUnitTest assembleStableDebug
           fi
 
       - name: Resolve APK file names

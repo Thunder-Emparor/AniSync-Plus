@@ -7,10 +7,8 @@ import com.anisync.android.data.AppSettings
 import com.anisync.android.data.NavBarStyle
 import com.anisync.android.data.NotificationBadgeStore
 import com.anisync.android.data.NotificationReadStore
-import com.anisync.android.data.SupportPromptStore
 import com.anisync.android.data.network.RateLimitMonitor
 import com.anisync.android.data.network.RequestLedger
-import com.anisync.android.domain.ListSaves
 import com.anisync.android.domain.MainTab
 import com.anisync.android.domain.TabReselectBus
 import com.anisync.android.extension.AppContentMode
@@ -23,7 +21,6 @@ import com.anisync.android.type.MediaType
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -40,8 +37,6 @@ class MainScreenViewModel @Inject constructor(
     private val notificationReadStore: NotificationReadStore,
     private val appSettings: AppSettings,
     private val whatsNewStore: com.anisync.android.data.WhatsNewStore,
-    private val supportPrompt: SupportPromptStore,
-    listSaves: ListSaves,
     val toastManager: ToastManager,
     /** Drives the rate limit notice and the pull-to-refresh gates. */
     val rateLimitMonitor: RateLimitMonitor,
@@ -143,29 +138,11 @@ class MainScreenViewModel @Inject constructor(
         viewModelScope.launch { notificationBadgeStore.refresh() }
     }
 
-    /**
-     * The tip card. A feature update arms it at launch, and it rises once a list edit reaches
-     * AniList, so it never stands between someone and what they opened the app for.
-     */
-    val supportPromptVisible: StateFlow<Boolean> = supportPrompt.visible
-
     init {
         whatsNewStore.noteLaunch()
-        supportPrompt.noteLaunch()
         // Rows already read on this device are subtracted from AniList's count, which only ever
         // clears all at once. Applied here so the badge is right before the inbox is ever opened.
         notificationReadStore.syncBadge()
-        viewModelScope.launch {
-            listSaves.count.drop(1).collect { supportPrompt.onListSaved() }
-        }
-    }
-
-    fun onSupportPromptDismissed() {
-        supportPrompt.onNotNow()
-    }
-
-    fun onSupportPromptTip() {
-        supportPrompt.onTipOpened()
     }
 
     private companion object {

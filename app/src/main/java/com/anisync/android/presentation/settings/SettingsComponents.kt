@@ -98,8 +98,8 @@ fun SettingsScreenScaffold(
 }
 
 /**
- * Below this width a settings page is one column. At or above it the pages that split, Look and
- * feel and Support AniSync, keep their top block pinned beside a scrolling column.
+ * Below this width a settings page is one column. At or above it, wide pages such as Look and
+ * feel keep their top block pinned beside a scrolling column.
  */
 internal val SettingsTwoColumnMinWidth = 720.dp
 

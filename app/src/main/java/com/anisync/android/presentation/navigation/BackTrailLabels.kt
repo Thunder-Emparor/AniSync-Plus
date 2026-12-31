@@ -18,6 +18,7 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.DynamicFeed
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Extension
+import androidx.compose.material.icons.outlined.Feedback
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Info
@@ -36,7 +37,6 @@ import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Update
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.rounded.Link
-import androidx.compose.material.icons.rounded.VolunteerActivism
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -247,7 +247,7 @@ private fun screenRow(destination: NavDestination): TrailRow {
         destination.hasRoute<SettingsDataUsage>() -> Icons.Outlined.DataUsage to R.string.settings_data_usage
         destination.hasRoute<SettingsMediaUpload>() -> Icons.Outlined.CloudUpload to R.string.settings_media_upload
         destination.hasRoute<SettingsUpdates>() -> Icons.Outlined.Update to R.string.settings_updates
-        destination.hasRoute<SettingsSupport>() -> Icons.Rounded.VolunteerActivism to R.string.sponsors_title
+        destination.hasRoute<SettingsFeedback>() -> Icons.Outlined.Feedback to R.string.feedback_title
         destination.hasRoute<SettingsAbout>() -> Icons.Outlined.Info to R.string.settings_about
         destination.hasRoute<SettingsOpenSourceLicenses>() ->
             Icons.Outlined.Description to R.string.settings_open_source_licenses

@@ -79,7 +79,7 @@ import com.anisync.android.presentation.settings.RecapsScreen
 import com.anisync.android.presentation.settings.SentFollowRequestsScreen
 import com.anisync.android.presentation.settings.SettingsListDetail
 import com.anisync.android.presentation.settings.StorageScreen
-import com.anisync.android.presentation.settings.SupportScreen
+import com.anisync.android.presentation.settings.FeedbackScreen
 import com.anisync.android.presentation.settings.UpdatesScreen
 import com.anisync.android.presentation.share.studio.ShareStudioScreen
 import com.anisync.android.presentation.share.studio.ShareStudioSubject
@@ -1164,13 +1164,13 @@ fun AniSyncNavHost(
                     onNavigateToOpenSourceLicenses = { navController.navigate(SettingsOpenSourceLicenses) },
                     onNavigateToAcknowledgments = { navController.navigate(SettingsAcknowledgments) },
                     onNavigateToLinks = { navController.navigate(SettingsLinks) },
-                    onNavigateToSupport = { navController.navigate(SettingsSupport) }
+                    onNavigateToFeedback = { navController.navigate(SettingsFeedback) }
                 )
             }
 
-            // Support AniSync
-            page<SettingsSupport>(transitions) {
-                SupportScreen(
+            // Feedback & Share
+            page<SettingsFeedback>(transitions) {
+                FeedbackScreen(
                     onBackClick = popBack
                 )
             }

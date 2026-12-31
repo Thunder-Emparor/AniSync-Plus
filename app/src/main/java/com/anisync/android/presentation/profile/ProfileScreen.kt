@@ -290,6 +290,9 @@ fun ProfileScreen(
                             com.anisync.android.util.AppLinksUtil.openInBrowser(context, AniListAuth.AUTH_URL)
                         },
                         onConnectTracker = connectExternalTracker,
+                        onLoginKitsu = { username, password ->
+                            trackerViewModel.loginKitsu(username, password)
+                        },
                         onSyncTracker = trackerViewModel::refreshTracker,
                         onLogoutTracker = trackerViewModel::logoutTracker,
                         onSelectActiveTracker = { appSettings.setTrackerProvider(it) },

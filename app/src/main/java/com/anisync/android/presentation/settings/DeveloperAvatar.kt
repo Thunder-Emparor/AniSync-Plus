@@ -12,8 +12,8 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** The developer's GitHub picture, behind About's easter egg and on Support AniSync. */
-private const val DEVELOPER_AVATAR_URL = "https://avatars.githubusercontent.com/u/41828058?v=4"
+/** The developer's GitHub picture, revealed by About's long-press easter egg. */
+private const val DEVELOPER_AVATAR_URL = "https://avatars.githubusercontent.com/u/119070819?v=4"
 
 /**
  * The image loader serves a disk cached image for as long as the cache holds it, and this picture

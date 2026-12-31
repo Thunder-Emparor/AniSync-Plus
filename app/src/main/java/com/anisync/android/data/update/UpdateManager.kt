@@ -49,6 +49,10 @@ class UpdateManager @Inject constructor(
         private const val TAG = "UpdateManager"
         private const val REPO_OWNER = "Thunder-Emparor"
         private const val REPO_NAME = "AniSync-Plus"
+        private const val RELEASES_API_URL =
+            "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases"
+        private const val USER_AGENT =
+            "AniSyncPlus/${BuildConfig.VERSION_NAME} (+https://github.com/$REPO_OWNER/$REPO_NAME)"
         private const val CONNECT_TIMEOUT_MS = 15_000
         private const val READ_TIMEOUT_MS = 30_000
         private const val DOWNLOAD_READ_TIMEOUT_MS = 60_000
@@ -80,15 +84,7 @@ class UpdateManager @Inject constructor(
         _updateState.value = UpdateState.Checking
         return withContext(Dispatchers.IO) {
             try {
-                val url = URL(
-                    "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases"
-                )
-                val connection = (url.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    setRequestProperty("Accept", "application/vnd.github.v3+json")
-                    connectTimeout = CONNECT_TIMEOUT_MS
-                    readTimeout = READ_TIMEOUT_MS
-                }
+                val connection = openReleasesConnection()
 
                 try {
                     if (connection.responseCode != HttpURLConnection.HTTP_OK) {
@@ -100,10 +96,9 @@ class UpdateManager @Inject constructor(
 
                     val response = connection.inputStream.bufferedReader().use { it.readText() }
                     val releases = json.parseToJsonElement(response).jsonArray
-                    val currentVersionCode = versionToCode(BuildConfig.VERSION_NAME)
 
                     var latestRelease: Release? = null
-                    var latestVersionCode = currentVersionCode
+                    var latestTag = BuildConfig.VERSION_NAME
 
                     for (element in releases) {
                         val releaseJson = element.jsonObject
@@ -113,9 +108,8 @@ class UpdateManager @Inject constructor(
 
                         val tagName =
                             releaseJson["tag_name"]?.jsonPrimitive?.content ?: continue
-                        val versionCode = versionToCode(tagName)
 
-                        if (versionCode > latestVersionCode) {
+                        if (isNewerVersion(tagName, latestTag)) {
                             val assets = releaseJson["assets"]?.jsonArray ?: continue
                             val downloadUrl = apkUrlFor(assets)
 
@@ -125,7 +119,7 @@ class UpdateManager @Inject constructor(
                                 val authorAvatarUrl =
                                     authorObj?.get("avatar_url")?.jsonPrimitive?.content
 
-                                latestVersionCode = versionCode
+                                latestTag = tagName
                                 latestRelease = Release(
                                     tagName = tagName,
                                     prerelease = isPrerelease,
@@ -183,6 +177,7 @@ class UpdateManager @Inject constructor(
                     try {
                         val url = URL(release.downloadUrl)
                         val connection = (url.openConnection() as HttpURLConnection).apply {
+                            setRequestProperty("User-Agent", USER_AGENT)
                             connectTimeout = CONNECT_TIMEOUT_MS
                             readTimeout = DOWNLOAD_READ_TIMEOUT_MS
                             instanceFollowRedirects = true
@@ -329,15 +324,7 @@ class UpdateManager @Inject constructor(
         _updateState.value = UpdateState.Checking
         return withContext(Dispatchers.IO) {
             try {
-                val url = URL(
-                    "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases"
-                )
-                val connection = (url.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    setRequestProperty("Accept", "application/vnd.github.v3+json")
-                    connectTimeout = CONNECT_TIMEOUT_MS
-                    readTimeout = READ_TIMEOUT_MS
-                }
+                val connection = openReleasesConnection()
 
                 try {
                     if (connection.responseCode != HttpURLConnection.HTTP_OK) {
@@ -405,25 +392,63 @@ class UpdateManager @Inject constructor(
         return pickApk(apks, Build.SUPPORTED_ABIS.asList())
     }
 
+    private fun openReleasesConnection(): HttpURLConnection =
+        (URL(RELEASES_API_URL).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            setRequestProperty("Accept", "application/vnd.github.v3+json")
+            setRequestProperty("User-Agent", USER_AGENT)
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+        }
+
     /**
      * Converts a semver-like version string to a comparable integer code.
      * Always uses exactly [VERSION_SEGMENT_COUNT] segments for consistent comparison.
-     *
-     * Examples:
-     * - "1.0.1" -> 1_000_001
-     * - "v2.3.0" -> 2_003_000
-     * - "1.0" -> 1_000_000
      */
-    internal fun versionToCode(version: String): Int {
-        val cleanVersion = version.replace(Regex("[^0-9.]"), "")
-        val parts = cleanVersion.split(".")
-        var code = 0
-        for (i in 0 until VERSION_SEGMENT_COUNT) {
-            val part = parts.getOrNull(i)?.toIntOrNull() ?: 0
-            code = code * VERSION_SEGMENT_MULTIPLIER + part
-        }
-        return code
+    internal fun versionToCode(version: String): Int = parseSemVerCode(version)
+}
+
+internal fun isNewerVersion(candidateTag: String, currentVersion: String): Boolean =
+    compareReleaseVersions(candidateTag, currentVersion) > 0
+
+internal fun parseSemVerCode(version: String): Int {
+    val core = version.trim().removePrefix("v").substringBefore('-').substringBefore('+')
+    val parts = core.split(".")
+    var code = 0
+    for (i in 0 until VERSION_SEGMENT_COUNT) {
+        val part = parts.getOrNull(i)?.filter { it.isDigit() }?.toIntOrNull() ?: 0
+        code = code * 1000 + part
     }
+    return code
+}
+
+/**
+ * Compares two GitHub release tags or version strings (`v0.1.0-beta`, `0.1.0-beta.2`, `0.1.0`).
+ * Within the same `major.minor.patch` triple, stable releases rank higher than pre-releases.
+ */
+internal fun compareReleaseVersions(a: String, b: String): Int {
+    val coreDiff = parseSemVerCode(a).compareTo(parseSemVerCode(b))
+    if (coreDiff != 0) return coreDiff
+
+    val preA = a.trim().removePrefix("v").substringBefore('+').substringAfter('-', missingDelimiterValue = "")
+    val preB = b.trim().removePrefix("v").substringBefore('+').substringAfter('-', missingDelimiterValue = "")
+    if (preA == preB) return 0
+    if (preA.isEmpty()) return 1
+    if (preB.isEmpty()) return -1
+
+    return preReleaseRank(preA).compareTo(preReleaseRank(preB))
+}
+
+private fun preReleaseRank(pre: String): Int {
+    val lower = pre.lowercase()
+    val stage = when {
+        lower.startsWith("rc") -> 30_000
+        lower.startsWith("beta") -> 20_000
+        lower.startsWith("alpha") -> 10_000
+        else -> 5_000
+    }
+    val subNum = Regex("\\d+").find(lower)?.value?.toIntOrNull() ?: 0
+    return stage + subNum
 }
 
 /**

@@ -1,8 +1,9 @@
 package com.anisync.android.presentation.settings
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Code
-import androidx.compose.material.icons.outlined.ForkRight
+import androidx.compose.material.icons.outlined.NewReleases
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -33,16 +34,23 @@ fun LinksScreen(
             SettingsDivider()
             SettingsItem(
                 title = stringResource(R.string.link_developer),
-                subtitle = "https://github.com/Thunder-Emparor",
+                subtitle = "Thunder-Emparor — https://github.com/Thunder-Emparor",
                 icon = Icons.Outlined.Person,
                 onClick = { context.launchUrl("https://github.com/Thunder-Emparor") }
             )
             SettingsDivider()
             SettingsItem(
-                title = "Upstream AniSync (Marco-9456)",
-                subtitle = "https://github.com/Marco-9456/AniSync",
-                icon = Icons.Outlined.ForkRight,
-                onClick = { context.launchUrl("https://github.com/Marco-9456/AniSync") }
+                title = stringResource(R.string.link_releases),
+                subtitle = "https://github.com/Thunder-Emparor/AniSync-Plus/releases",
+                icon = Icons.Outlined.NewReleases,
+                onClick = { context.launchUrl("https://github.com/Thunder-Emparor/AniSync-Plus/releases") }
+            )
+            SettingsDivider()
+            SettingsItem(
+                title = stringResource(R.string.link_issues),
+                subtitle = "https://github.com/Thunder-Emparor/AniSync-Plus/issues",
+                icon = Icons.Outlined.BugReport,
+                onClick = { context.launchUrl("https://github.com/Thunder-Emparor/AniSync-Plus/issues") }
             )
         }
     }

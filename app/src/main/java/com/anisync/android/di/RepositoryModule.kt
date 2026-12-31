@@ -146,11 +146,6 @@ abstract class RepositoryModule {
     ): com.anisync.android.data.RecapCheckpoints
 
     @Binds
-    abstract fun bindSupportersRepository(
-        impl: com.anisync.android.data.SupportersRepositoryImpl
-    ): com.anisync.android.domain.SupportersRepository
-
-    @Binds
     abstract fun bindAccountMemory(
         impl: AccountMemoryImpl
     ): AccountMemory

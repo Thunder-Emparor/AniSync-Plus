@@ -483,11 +483,10 @@ object SettingsDataUsage
 object SettingsAbout
 
 /**
- * Support AniSync: a tip through Ko-fi or GitHub Sponsors, the people who left one, and free ways
- * to help.
+ * Feedback & sharing screen: share AniSync Plus with friends or open a bug/idea on GitHub.
  */
 @Serializable
-object SettingsSupport
+object SettingsFeedback
 
 /**
  * Open source licenses screen.

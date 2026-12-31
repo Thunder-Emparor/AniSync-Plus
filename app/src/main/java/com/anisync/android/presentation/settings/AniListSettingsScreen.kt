@@ -1,39 +1,32 @@
 package com.anisync.android.presentation.settings
 
 import android.widget.Toast
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.PersonAddAlt
+import androidx.compose.material.icons.outlined.Explicit
+import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -46,10 +39,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -60,8 +52,12 @@ import com.anisync.android.extension.TrackerProvider
 import com.anisync.android.presentation.components.AppAlertDialog
 import com.anisync.android.presentation.components.AppCircularProgressIndicator
 import com.anisync.android.presentation.components.IconTooltip
-import com.anisync.android.presentation.components.UserAvatar
-import com.anisync.android.presentation.components.menu.Menu
+import com.anisync.android.presentation.components.TrackerAccountDisplay
+import com.anisync.android.presentation.components.TrackingServiceAuthCard
+import com.anisync.android.presentation.components.trackerIconRes
+import com.anisync.android.presentation.components.trackerStatusDisplayLabel
+import com.anisync.android.presentation.components.trackerSupportedModesSummary
+import com.anisync.android.presentation.components.trackerWebUrl
 import com.anisync.android.presentation.login.AniListAuth
 import com.anisync.android.presentation.settings.components.SettingsPickerSheet
 import com.anisync.android.simkl.SimklOptionsConfig
@@ -115,7 +111,6 @@ fun AniListSettingsScreen(
     var showLogoutDialog by rememberSaveable { mutableStateOf(false) }
     var showSimklLogoutDialog by rememberSaveable { mutableStateOf(false) }
     var showSimklCredentialsDialog by rememberSaveable { mutableStateOf(false) }
-    var showKitsuLoginDialog by rememberSaveable { mutableStateOf(false) }
     var logoutTrackerTarget by remember { mutableStateOf<TrackerProvider?>(null) }
     var customClientTarget by remember { mutableStateOf<TrackerProvider?>(null) }
     var accountToRemove by remember { mutableStateOf<Account?>(null) }
@@ -143,7 +138,7 @@ fun AniListSettingsScreen(
         when (provider) {
             TrackerProvider.ANILIST -> launchOAuth()
             TrackerProvider.SIMKL -> launchSimklOAuth()
-            TrackerProvider.KITSU -> showKitsuLoginDialog = true
+            TrackerProvider.KITSU -> Unit
             else -> {
                 val url = simklViewModel.trackerHubRepository.buildAuthorizeUrl(provider)
                 if (url != null) AppLinksUtil.openInBrowser(context, url)
@@ -276,53 +271,6 @@ fun AniListSettingsScreen(
         )
     }
 
-    if (showKitsuLoginDialog) {
-        var username by rememberSaveable { mutableStateOf("") }
-        var password by rememberSaveable { mutableStateOf("") }
-        AppAlertDialog(
-            onDismissRequest = { showKitsuLoginDialog = false },
-            title = { Text("Sign in to Kitsu") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Enter your Kitsu email/username and password.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedTextField(
-                        value = username,
-                        onValueChange = { username = it },
-                        label = { Text("Email or Username") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = password,
-                        onValueChange = { password = it },
-                        label = { Text("Password") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = username.isNotBlank() && password.isNotBlank(),
-                    onClick = {
-                        showKitsuLoginDialog = false
-                        simklViewModel.loginKitsu(username, password)
-                    }
-                ) { Text("Sign In") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showKitsuLoginDialog = false }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            }
-        )
-    }
-
     logoutTrackerTarget?.let { trk ->
         AppAlertDialog(
             onDismissRequest = { logoutTrackerTarget = null },
@@ -426,13 +374,7 @@ fun AniListSettingsScreen(
                     }
                 }
                 else -> {
-                    val webUrl = when (currentProvider) {
-                        TrackerProvider.KITSU -> "https://kitsu.app"
-                        TrackerProvider.MAL -> "https://myanimelist.net"
-                        TrackerProvider.MANGABAKA -> "https://mangabaka.org"
-                        TrackerProvider.SHIKIMORI -> "https://shikimori.one"
-                        else -> "https://anilist.co"
-                    }
+                    val webUrl = currentProvider.trackerWebUrl()
                     IconTooltip("Open ${currentProvider.label} on web") {
                         IconButton(onClick = { AppLinksUtil.openInBrowser(context, webUrl) }) {
                             Icon(Icons.AutoMirrored.Filled.OpenInNew, "Open ${currentProvider.label} on web")
@@ -461,14 +403,7 @@ fun AniListSettingsScreen(
             contentPadding = PaddingValues(bottom = 4.dp),
         ) {
             itemsIndexed(providers) { idx, trk ->
-                val iconRes = when (trk) {
-                    TrackerProvider.ANILIST -> R.drawable.ic_tracker_anilist
-                    TrackerProvider.KITSU -> R.drawable.ic_tracker_kitsu
-                    TrackerProvider.MAL -> R.drawable.ic_tracker_mal
-                    TrackerProvider.MANGABAKA -> R.drawable.ic_tracker_mangabaka
-                    TrackerProvider.SHIKIMORI -> R.drawable.ic_tracker_shikimori
-                    TrackerProvider.SIMKL -> R.drawable.ic_tracker_simkl
-                }
+                val iconRes = trk.trackerIconRes()
                 FilterChip(
                     selected = pagerState.currentPage == idx,
                     onClick = { coroutineScope.launch { pagerState.animateScrollToPage(idx) } },
@@ -492,7 +427,7 @@ fun AniListSettingsScreen(
             }
         }
 
-        // ── Swipeable Account Cards (6 Providers in HorizontalPager) ─────────────────────────────
+        // ── Unified Swipeable Account & Sign-In Cards (All 6 Providers) ──────────────────────────
         HorizontalPager(
             state = pagerState,
             pageSpacing = 12.dp,
@@ -501,85 +436,124 @@ fun AniListSettingsScreen(
             val pTrk = providers[page]
             when (pTrk) {
                 TrackerProvider.ANILIST -> {
-                    SettingsGroup(modifier = Modifier.fillMaxWidth()) {
-                        accounts.forEach { account ->
-                            AccountRow(
-                                account = account,
-                                isActive = account.id == activeAccount?.id,
-                                onSwitch = {
+                    val accountDisplays = accounts.map { account ->
+                        val isActive = account.id == activeAccount?.id
+                        val status = when {
+                            account.isExpired -> stringResource(R.string.account_expired)
+                            isActive -> stringResource(R.string.account_active)
+                            else -> stringResource(R.string.settings_account_anilist)
+                        }
+                        TrackerAccountDisplay(
+                            id = account.id.toString(),
+                            name = account.name.ifBlank { stringResource(R.string.settings_account_unknown) },
+                            avatarUrl = account.avatarUrl,
+                            statusText = status,
+                            isActive = isActive,
+                            isExpired = account.isExpired,
+                            onRowClick = if (!isActive) {
+                                {
                                     if (account.isExpired) launchOAuth()
                                     else accountViewModel.switch(account.id)
-                                },
-                                onReauthenticate = ::launchOAuth,
-                                onRemove = { accountToRemove = account }
-                            )
-                        }
-                        SettingsItem(
-                            title = stringResource(R.string.account_add),
-                            subtitle = stringResource(R.string.account_add_desc),
-                            icon = Icons.Outlined.PersonAddAlt,
-                            onClick = ::launchOAuth
+                                }
+                            } else null,
+                            onSwitch = if (!isActive && !account.isExpired) {
+                                { accountViewModel.switch(account.id) }
+                            } else null,
+                            onReauthenticate = if (!isActive && account.isExpired) ::launchOAuth else null,
+                            onRemoveOrSignOut = if (!isActive) {
+                                { accountToRemove = account }
+                            } else {
+                                { showLogoutDialog = true }
+                            },
+                            removeLabel = if (isActive) {
+                                stringResource(R.string.control_log_out)
+                            } else {
+                                stringResource(R.string.account_remove)
+                            },
                         )
                     }
+                    TrackingServiceAuthCard(
+                        provider = TrackerProvider.ANILIST,
+                        accounts = accountDisplays,
+                        headerSubtitle = if (accounts.isEmpty()) {
+                            TrackerProvider.ANILIST.trackerSupportedModesSummary()
+                        } else {
+                            "${accounts.size} account${if (accounts.size == 1) "" else "s"} on this device · ${TrackerProvider.ANILIST.trackerSupportedModesSummary()}"
+                        },
+                        primaryButtonText = if (accounts.isEmpty()) {
+                            stringResource(R.string.empty_sign_in_title)
+                        } else {
+                            stringResource(R.string.account_add_desc)
+                        },
+                        showSignInSection = true,
+                        onOAuthSignIn = ::launchOAuth,
+                    )
                 }
                 TrackerProvider.SIMKL -> {
                     val prof = simklProfile
-                    SettingsGroup(modifier = Modifier.fillMaxWidth()) {
-                        if (prof != null) {
-                            SimklAccountRow(
-                                name = prof.name,
+                    val hasCreds = simklViewModel.simklRepository.hasClientCredentials()
+                    val accountDisplays = if (prof != null) {
+                        listOf(
+                            TrackerAccountDisplay(
+                                id = prof.id.ifBlank { "simkl" },
+                                name = prof.name.ifBlank { "Simkl User" },
                                 avatarUrl = prof.avatarUrl,
-                                subtitle = "Connected · ${prof.showsCompleted} shows · ${prof.moviesCompleted} movies",
+                                statusText = "Connected · ${prof.showsCompleted} shows · ${prof.moviesCompleted} movies",
+                                isActive = true,
                                 isBusy = simklBusy || simklSyncing,
-                                onRefresh = simklViewModel::refreshProfileAndLists,
-                                onSignOut = { showSimklLogoutDialog = true },
+                                onSync = simklViewModel::refreshProfileAndLists,
+                                onRemoveOrSignOut = { showSimklLogoutDialog = true },
                             )
-                        } else {
-                            SettingsItem(
-                                title = "Sign in with Simkl",
-                                subtitle = if (simklViewModel.simklRepository.hasClientCredentials()) {
-                                    "Authorize Movies, TV Series & Anime tracking via Simkl"
-                                } else {
-                                    "Configure Simkl API Client ID first"
-                                },
-                                icon = Icons.Outlined.PersonAddAlt,
-                                onClick = ::launchSimklOAuth,
-                            )
-                        }
-                    }
+                        )
+                    } else emptyList()
+                    TrackingServiceAuthCard(
+                        provider = TrackerProvider.SIMKL,
+                        accounts = accountDisplays,
+                        isBusy = simklBusy || simklSyncing,
+                        showSignInSection = accountDisplays.isEmpty(),
+                        secondaryButtonText = if (accountDisplays.isEmpty() && !hasCreds) {
+                            "Configure Simkl API credentials"
+                        } else null,
+                        onSecondaryClick = { showSimklCredentialsDialog = true },
+                        onConfigure = { showSimklCredentialsDialog = true },
+                        onOAuthSignIn = ::launchSimklOAuth,
+                    )
                 }
                 else -> {
                     val prof = trackerProfiles[pTrk]
                     val loggedIn = simklViewModel.trackerHubRepository.isLoggedIn(pTrk)
                     val entriesCount = trackerLibraries[pTrk].orEmpty().size
                     val syncing = simklBusy || pTrk in syncingTrackers
-                    SettingsGroup(modifier = Modifier.fillMaxWidth()) {
-                        if (prof != null || loggedIn) {
-                            SimklAccountRow(
-                                name = prof?.name ?: pTrk.label,
+                    val accountDisplays = if (prof != null || loggedIn) {
+                        listOf(
+                            TrackerAccountDisplay(
+                                id = prof?.id?.ifBlank { pTrk.name } ?: pTrk.name,
+                                name = prof?.name?.ifBlank { pTrk.label } ?: pTrk.label,
                                 avatarUrl = prof?.avatarUrl,
-                                subtitle = prof?.subtitle?.ifBlank { "Connected · $entriesCount items cached" }
+                                statusText = prof?.subtitle?.ifBlank { "Connected · $entriesCount items cached" }
                                     ?: "Connected · $entriesCount items cached",
+                                isActive = true,
                                 isBusy = syncing,
-                                onRefresh = { simklViewModel.refreshTracker(pTrk) },
-                                onSignOut = { logoutTrackerTarget = pTrk },
+                                onSync = { simklViewModel.refreshTracker(pTrk) },
+                                onRemoveOrSignOut = { logoutTrackerTarget = pTrk },
                             )
-                        } else {
-                            val desc = when (pTrk) {
-                                TrackerProvider.KITSU -> "Sign in with Kitsu username/email & password"
-                                TrackerProvider.MAL -> "Authorize via MyAnimeList OAuth2 (Anime, Manga, Novel)"
-                                TrackerProvider.MANGABAKA -> "Authorize via MangaBaka OAuth2 (Manga & Light Novel)"
-                                TrackerProvider.SHIKIMORI -> "Authorize via Shikimori OAuth2 (Anime, Manga, Novel)"
-                                else -> ""
-                            }
-                            SettingsItem(
-                                title = "Sign in to ${pTrk.label}",
-                                subtitle = desc,
-                                icon = Icons.Outlined.PersonAddAlt,
-                                onClick = { launchProviderAuth(pTrk) },
-                            )
-                        }
-                    }
+                        )
+                    } else emptyList()
+                    TrackingServiceAuthCard(
+                        provider = pTrk,
+                        accounts = accountDisplays,
+                        isBusy = syncing,
+                        showSignInSection = accountDisplays.isEmpty(),
+                        onConfigure = if (pTrk != TrackerProvider.KITSU) {
+                            { customClientTarget = pTrk }
+                        } else null,
+                        onOAuthSignIn = if (pTrk != TrackerProvider.KITSU) {
+                            { launchProviderAuth(pTrk) }
+                        } else null,
+                        onCredentialSignIn = if (pTrk == TrackerProvider.KITSU) {
+                            simklViewModel::loginKitsu
+                        } else null,
+                    )
                 }
             }
         }
@@ -638,192 +612,6 @@ fun AniListSettingsScreen(
     }
 }
 
-/**
- * One signed-in account: tap to switch, overflow for switch / re-auth / remove. Active account shows
- * a check and can't be removed via the row (logout handles it).
- */
-@Composable
-private fun AccountRow(
-    account: Account,
-    isActive: Boolean,
-    onSwitch: () -> Unit,
-    onReauthenticate: () -> Unit,
-    onRemove: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    var menuExpanded by remember { mutableStateOf(false) }
-
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(enabled = !isActive, onClick = onSwitch)
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(12.dp).fillMaxWidth()
-        ) {
-            UserAvatar(
-                url = account.avatarUrl,
-                contentDescription = null,
-                size = 44.dp
-            )
-
-            Column(
-                modifier = Modifier.weight(1f).padding(horizontal = 12.dp)
-            ) {
-                Text(
-                    text = account.name.ifBlank { stringResource(R.string.settings_account_unknown) },
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-                val status = when {
-                    account.isExpired -> stringResource(R.string.account_expired)
-                    isActive -> stringResource(R.string.account_active)
-                    else -> stringResource(R.string.settings_account_anilist)
-                }
-                Text(
-                    text = status,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (account.isExpired) MaterialTheme.colorScheme.error
-                    else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            if (isActive) {
-                Icon(
-                    imageVector = Icons.Filled.Check,
-                    contentDescription = stringResource(R.string.account_active),
-                    tint = MaterialTheme.colorScheme.primary
-                )
-            } else {
-                Box {
-                    IconButton(onClick = { menuExpanded = true }) {
-                        Icon(
-                            imageVector = Icons.Filled.MoreVert,
-                            contentDescription = null
-                        )
-                    }
-                    Menu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                        if (account.isExpired) {
-                            item(
-                                text = stringResource(R.string.account_reauthenticate),
-                                onClick = {
-                                    menuExpanded = false
-                                    onReauthenticate()
-                                }
-                            )
-                        } else {
-                            item(
-                                text = stringResource(R.string.account_switch),
-                                onClick = {
-                                    menuExpanded = false
-                                    onSwitch()
-                                }
-                            )
-                        }
-                        gap()
-                        item(
-                            text = stringResource(R.string.account_remove),
-                            onClick = {
-                                menuExpanded = false
-                                onRemove()
-                            },
-                            destructive = true
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SimklAccountRow(
-    name: String,
-    avatarUrl: String?,
-    subtitle: String,
-    isBusy: Boolean,
-    onRefresh: () -> Unit,
-    onSignOut: () -> Unit,
-) {
-    var menuExpanded by remember { mutableStateOf(false) }
-
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .padding(12.dp)
-                .fillMaxWidth(),
-        ) {
-            UserAvatar(
-                url = avatarUrl,
-                contentDescription = null,
-                size = 44.dp,
-            )
-
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 12.dp),
-            ) {
-                Text(
-                    text = name.ifBlank { "Simkl User" },
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            if (isBusy) {
-                AppCircularProgressIndicator(modifier = Modifier.size(20.dp))
-            } else {
-                Icon(
-                    imageVector = Icons.Filled.Check,
-                    contentDescription = "Connected",
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-                Box {
-                    IconButton(onClick = { menuExpanded = true }) {
-                        Icon(
-                            imageVector = Icons.Filled.MoreVert,
-                            contentDescription = null,
-                        )
-                    }
-                    Menu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                        item(
-                            text = "Sync watchlists",
-                            onClick = {
-                                menuExpanded = false
-                                onRefresh()
-                            },
-                        )
-                        gap()
-                        item(
-                            text = stringResource(R.string.control_log_out),
-                            onClick = {
-                                menuExpanded = false
-                                onSignOut()
-                            },
-                            destructive = true,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
 @Composable
 private fun SimklOptionsContent(
     profile: com.anisync.android.simkl.SimklAccountProfile?,
@@ -837,11 +625,8 @@ private fun SimklOptionsContent(
     onClearCache: () -> Unit,
     onRequestSignIn: () -> Unit,
 ) {
-    Text(
-        text = "These settings control your Simkl metadata, watchlist sync, and episode history across Movies, TV Series, and Anime.",
-        style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+    SectionHeader(
+        "These settings control your Simkl metadata, watchlist sync, and episode history across Movies, TV Series, and Anime."
     )
 
     if (profile != null) {
@@ -865,33 +650,38 @@ private fun SimklOptionsContent(
         SwitchSettingsItem(
             title = "Auto-sync episode progress",
             subtitle = "Automatically log watched episodes to Simkl once playback reaches 85%",
+            icon = Icons.Outlined.Sync,
             checked = options.autoSyncProgress,
             onCheckedChange = { checked -> onUpdateOptions { it.copy(autoSyncProgress = checked) } },
         )
         SwitchSettingsItem(
             title = "Auto-complete movies",
             subtitle = "Mark movies completed on Simkl automatically after watching",
+            icon = Icons.Outlined.Movie,
             checked = options.autoCompleteMovies,
             onCheckedChange = { checked -> onUpdateOptions { it.copy(autoCompleteMovies = checked) } },
         )
         SwitchSettingsItem(
             title = "Prefer English titles",
             subtitle = "Display English Simkl titles when available",
+            icon = Icons.Outlined.Translate,
             checked = options.preferEnglishTitles,
             onCheckedChange = { checked -> onUpdateOptions { it.copy(preferEnglishTitles = checked) } },
         )
         SwitchSettingsItem(
             title = "Show adult content (18+)",
             subtitle = "Include mature Simkl results in Discover and search",
+            icon = Icons.Outlined.Explicit,
             checked = options.showAdultContent,
             onCheckedChange = { checked -> onUpdateOptions { it.copy(showAdultContent = checked) } },
         )
 
         var showStatusSheet by remember { mutableStateOf(false) }
-        val statusOptions = listOf("CURRENT", "PLANNING", "COMPLETED", "PAUSED", "DROPPED")
+        val statusOptions = listOf("CURRENT", "PLANNING", "PAUSED", "COMPLETED", "DROPPED")
         SelectionSettingsItem(
             title = "Default watchlist status",
-            currentValue = simklStatusLabel(options.defaultWatchlistStatus),
+            currentValue = trackerStatusDisplayLabel(options.defaultWatchlistStatus),
+            icon = Icons.Outlined.BookmarkBorder,
             onClick = { showStatusSheet = true },
         )
         if (showStatusSheet) {
@@ -899,7 +689,7 @@ private fun SimklOptionsContent(
                 title = "Default watchlist status",
                 items = statusOptions,
                 selected = options.defaultWatchlistStatus,
-                itemLabel = { simklStatusLabel(it) },
+                itemLabel = { trackerStatusDisplayLabel(it) },
                 onSelect = { chosen: String ->
                     onUpdateOptions { it.copy(defaultWatchlistStatus = chosen) }
                     showStatusSheet = false
@@ -940,16 +730,6 @@ private fun SimklOptionsContent(
             onClick = onClearCache,
         )
     }
-    Spacer(modifier = Modifier.height(8.dp))
-}
-
-private fun simklStatusLabel(alStatus: String): String = when (alStatus.uppercase()) {
-    "CURRENT" -> "Watching"
-    "PLANNING" -> "Plan to Watch"
-    "COMPLETED" -> "Completed"
-    "PAUSED" -> "On Hold"
-    "DROPPED" -> "Dropped"
-    else -> "Watching"
 }
 
 @Composable
@@ -965,11 +745,8 @@ private fun GenericTrackerOptionsContent(
     onOpenClientId: (() -> Unit)?,
     onRequestSignIn: () -> Unit,
 ) {
-    Text(
-        text = "Configure ${provider.label} metadata preferences, library sync ($entriesCount cached entries), and OAuth options.",
-        style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+    SectionHeader(
+        "Configure ${provider.label} metadata preferences, library sync ($entriesCount cached entries), and connection options."
     )
 
     SectionLabel("Content & sync")
@@ -977,27 +754,31 @@ private fun GenericTrackerOptionsContent(
         SwitchSettingsItem(
             title = "Auto-sync progress",
             subtitle = "Automatically update progress on ${provider.label} after watching or reading >= 82%",
+            icon = Icons.Outlined.Sync,
             checked = options.autoSyncProgress,
             onCheckedChange = { checked -> onUpdateOptions { it.copy(autoSyncProgress = checked) } },
         )
         SwitchSettingsItem(
             title = "Prefer English titles",
             subtitle = "Display English ${provider.label} titles when available",
+            icon = Icons.Outlined.Translate,
             checked = options.preferEnglishTitles,
             onCheckedChange = { checked -> onUpdateOptions { it.copy(preferEnglishTitles = checked) } },
         )
         SwitchSettingsItem(
             title = "Show mature results",
             subtitle = "Include mature catalog entries on ${provider.label}",
+            icon = Icons.Outlined.Explicit,
             checked = options.showAdultContent,
             onCheckedChange = { checked -> onUpdateOptions { it.copy(showAdultContent = checked) } },
         )
 
         var showStatusSheet by remember { mutableStateOf(false) }
-        val statusOptions = listOf("CURRENT", "PLANNING", "COMPLETED", "PAUSED", "DROPPED")
+        val statusOptions = listOf("CURRENT", "PLANNING", "PAUSED", "COMPLETED", "DROPPED")
         SelectionSettingsItem(
             title = "Default list status",
-            currentValue = simklStatusLabel(options.defaultStatus),
+            currentValue = trackerStatusDisplayLabel(options.defaultStatus),
+            icon = Icons.Outlined.BookmarkBorder,
             onClick = { showStatusSheet = true },
         )
         if (showStatusSheet) {
@@ -1005,7 +786,7 @@ private fun GenericTrackerOptionsContent(
                 title = "Default list status",
                 items = statusOptions,
                 selected = options.defaultStatus,
-                itemLabel = { simklStatusLabel(it) },
+                itemLabel = { trackerStatusDisplayLabel(it) },
                 onSelect = { chosen: String ->
                     onUpdateOptions { it.copy(defaultStatus = chosen) }
                     showStatusSheet = false
@@ -1030,7 +811,7 @@ private fun GenericTrackerOptionsContent(
         onOpenClientId?.let { openCid ->
             SettingsItem(
                 title = "Custom Client ID (Optional)",
-                subtitle = if (options.customClientId.isNotBlank()) "Custom ID set" else "Using built-in Yugen Client ID",
+                subtitle = if (options.customClientId.isNotBlank()) "Custom ID set" else "Using built-in Client ID",
                 icon = Icons.Outlined.Tune,
                 onClick = openCid,
             )
@@ -1042,6 +823,5 @@ private fun GenericTrackerOptionsContent(
             onClick = onClearCache,
         )
     }
-    Spacer(modifier = Modifier.height(8.dp))
 }
 

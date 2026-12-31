@@ -459,8 +459,6 @@
         <item quantity="other">+%1$d پاسخ</item>
     </plurals>
     <string name="forum_comments_count_short">%1$s دیدگاه</string>
-    <string name="support_card_body">برنامه AniSync رایگان، بدون تبلیغات و متن‌باز است که در اوقات فراغتم ساخته‌ام. اگر این به‌روزرسانی برایتان مفید واقع شده، یک قهوه می‌تواند انرژی‌بخش نسخه بعدی باشد.</string>
-    <string name="support_card_dismiss">اکنون نه</string>
     <string name="link_developer">توسعه‌دهنده</string>
     <string name="by_author">توسط %s</string>
     <string name="empty_list_title">فهرست %s شما خالی است</string>
@@ -1165,14 +1163,6 @@
     <string name="replied_to">پاسخ به: %s</string>
     <string name="thread_locked_desc">این موضوع قفل شده و ارسال پاسخ جدید در آن امکان‌پذیر نیست.</string>
     <string name="cd_developer_avatar">آواتار توسعه‌دهنده</string>
-    <string name="settings_sponsors">حمایت مالی</string>
-    <string name="settings_sponsors_desc">با خرید یک قهوه از AniSync حمایت کنید</string>
-    <string name="sponsors_title">حمایت مالی</string>
-    <string name="sponsors_hero_headline">یک فنجان قهوه مهمانم کنید</string>
-    <string name="sponsors_hero_body">AniSync رایگان، بدون تبلیغات و متن‌باز است که در اوقات فراغتم آن را ساخته‌ام. اگر برایتان مفید بوده، می‌توانید با پرداخت دلخواه از توسعه آن حمایت کنید. حمایت مالی کاملاً اختیاری است و هیچ قابلیت پولی یا امتیازی در ازای آن وجود ندارد. نام‌های زیر تشکری از تمامی عزیزانی است که کمک کرده‌اند.</string>
-    <string name="sponsors_become_button">خرید قهوه</string>
-    <string name="sponsors_github_button">GitHub</string>
-    <string name="support_card_title">از نسخه %1$s برنامه AniSync راضی هستید؟</string>
     <string name="link_repository">مخزن سورس‌کد</string>
     <string name="empty_upcoming_title">قسمت جدیدی در نوبت پخش نیست</string>
     <string name="empty_upcoming_action">انیمه‌های در حال پخش را به فهرست در حال تماشای خود اضافه کنید تا قسمت‌های آینده را ببینید</string>
@@ -1394,9 +1384,6 @@
     <string name="dev_tools_onboarding_section">راه‌اندازی اولیه</string>
     <string name="dev_tools_replay_onboarding">تکرار راه‌اندازی اولیه</string>
     <string name="dev_tools_replay_onboarding_subtitle">اجرای مجدد مراحل نخستین راه‌اندازی روی برنامه جاری. خروج از آن شما را به تب کتابخانه بازمی‌گرداند.</string>
-    <string name="dev_tools_support_section">کارت حمایت</string>
-    <string name="dev_tools_show_support_card">نمایش کارت حمایت</string>
-    <string name="dev_tools_show_support_card_subtitle">نمایش کارت حمایتی که برنامه یک بار پس از به‌روزرسانی نشان می‌دهد، بدون نیاز به انتظار برای آپدیت.</string>
     <string name="tags_expand">گسترش</string>
     <string name="tags_collapse">جمع کردن</string>
     <plurals name="tags_more">
