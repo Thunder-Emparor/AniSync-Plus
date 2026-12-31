@@ -1,5 +1,5 @@
 name: Bug Report
-description: Report something in AniSync that is broken, crashing, or behaving incorrectly.
+description: Report something in AniSync Plus that is broken, crashing, or behaving incorrectly.
 title: "[Bug]: "
 labels: ["bug", "triage"]
 body:
@@ -8,9 +8,9 @@ body:
       value: |
         Thanks for taking the time to report a bug. Filling this out fully makes the issue much faster to triage.
 
-        - Search [existing issues](https://github.com/Marco-9456/AniSync/issues?q=is%3Aissue) first; duplicates will be closed.
-        - Make sure you are on the [latest release](https://github.com/Marco-9456/AniSync/releases/latest) before filing.
-        - For questions or general discussion, use [Discussions](https://github.com/Marco-9456/AniSync/discussions) instead.
+        - Search [existing issues](https://github.com/Thunder-Emparor/AniSync-Plus/issues?q=is%3Aissue) first; duplicates will be closed.
+        - Make sure you are on the [latest release](https://github.com/Thunder-Emparor/AniSync-Plus/releases/latest) before filing.
+        - For questions or general discussion, use [Discussions](https://github.com/Thunder-Emparor/AniSync-Plus/discussions) instead.
 
   - type: checkboxes
     id: prerequisites
@@ -20,7 +20,7 @@ body:
       options:
         - label: I searched existing issues and did not find a duplicate.
           required: true
-        - label: I am on the latest release of AniSync.
+        - label: I am on the latest release of AniSync Plus.
           required: true
         - label: I have read the relevant docs (README, CHANGELOG) when applicable.
           required: false
@@ -68,7 +68,7 @@ body:
     attributes:
       label: App info
       description: |
-        In AniSync, go to **Settings → About** and tap **Copy app info**, then paste the result here. It produces output like:
+        In AniSync Plus, go to **Settings → About** and tap **Copy app info**, then paste the result here. It produces output like:
         ```
         App version: 1.6.0
         Device information: Android 12 (API 31)
@@ -81,11 +81,10 @@ body:
   - type: dropdown
     id: build-source
     attributes:
-      label: Where did you install AniSync from?
+      label: Where did you install AniSync Plus from?
       options:
-        - GitHub Release (stable)
-        - GitHub Release (preview)
-        - F-Droid
+        - GitHub Release (beta / stable)
+        - GitHub Actions Debug Build
         - Self-built from source
         - Other
     validations:

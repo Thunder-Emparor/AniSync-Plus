@@ -21,8 +21,8 @@ object AniListIdentity {
 
     /** Matches the shape already used for animethemes.moe and for catbox uploads. */
     val USER_AGENT: String =
-        "AniSync/${BuildConfig.VERSION_NAME} (Android ${Build.VERSION.SDK_INT}; " +
-            "+https://github.com/Marco-9456/AniSync)"
+        "AniSyncPlus/${BuildConfig.VERSION_NAME} (Android ${Build.VERSION.SDK_INT}; " +
+            "+https://github.com/Thunder-Emparor/AniSync-Plus)"
 
     const val REFERER = "https://anilist.co"
 

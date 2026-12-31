@@ -472,5 +472,5 @@ fun AboutScreen(
 
 private fun Context.copyAppInfo() {
     val clipboard = getSystemService<ClipboardManager>() ?: return
-    clipboard.setPrimaryClip(ClipData.newPlainText("AniSync app info", AppInfo.formatted()))
+    clipboard.setPrimaryClip(ClipData.newPlainText("AniSync Plus app info", AppInfo.formatted()))
 }

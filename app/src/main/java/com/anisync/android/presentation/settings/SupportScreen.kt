@@ -108,7 +108,7 @@ import java.time.YearMonth
 
 private const val KOFI_URL = "https://ko-fi.com/marco_9456"
 private const val GITHUB_SPONSORS_URL = "https://github.com/sponsors/Marco-9456"
-private const val REPOSITORY_URL = "https://github.com/Marco-9456/AniSync"
+private const val REPOSITORY_URL = "https://github.com/Thunder-Emparor/AniSync-Plus"
 private const val NEW_ISSUE_URL = "$REPOSITORY_URL/issues/new/choose"
 private const val FDROID_URL = "https://f-droid.org/packages/com.anisync.android/"
 

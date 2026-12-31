@@ -6,10 +6,10 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for suggesting an idea for AniSync.
+        Thanks for suggesting an idea for AniSync Plus.
 
-        - Search [existing issues](https://github.com/Marco-9456/AniSync/issues?q=is%3Aissue) and [Discussions](https://github.com/Marco-9456/AniSync/discussions) first.
-        - For half-formed ideas or "would it be cool if…" prompts, open a [Discussion](https://github.com/Marco-9456/AniSync/discussions) instead — issues are for concrete requests.
+        - Search [existing issues](https://github.com/Thunder-Emparor/AniSync-Plus/issues?q=is%3Aissue) and [Discussions](https://github.com/Thunder-Emparor/AniSync-Plus/discussions) first.
+        - For half-formed ideas or "would it be cool if…" prompts, open a [Discussion](https://github.com/Thunder-Emparor/AniSync-Plus/discussions) instead — issues are for concrete requests.
         - Features bound to AniList API capabilities will only land if AniList exposes the data.
 
   - type: checkboxes
@@ -35,7 +35,7 @@ body:
     id: proposal
     attributes:
       label: Proposed solution
-      description: What should AniSync do? Be specific about UI placement, behavior, and edge cases.
+      description: What should AniSync Plus do? Be specific about UI placement, behavior, and edge cases.
       placeholder: |
         Add a small "NEW" badge on library cards when AniList reports a new airing episode since the last sync. Cleared when the user opens the entry.
     validations:
@@ -79,7 +79,7 @@ body:
       label: Does this require new AniList API data?
       description: If yes, link the AniList GraphQL field or note that it is not yet exposed.
       options:
-        - "No — uses data AniSync already has"
+        - "No — uses data AniSync Plus already has"
         - "Yes — AniList exposes it, just not used yet"
         - "Yes — would require AniList to expose new data"
         - "Not sure"

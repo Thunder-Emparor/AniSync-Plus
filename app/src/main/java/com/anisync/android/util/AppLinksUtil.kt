@@ -32,11 +32,11 @@ object AppLinksUtil {
         val defaultBrowser = pm.resolveActivity(probe, PackageManager.MATCH_DEFAULT_ONLY)
             ?.activityInfo
             ?.packageName
-            ?.takeIf { it != "android" && !it.startsWith("com.anisync.android") }
+            ?.takeIf { it != "android" && !it.startsWith("com.anisync.") }
         val browserPackage = defaultBrowser
             ?: pm.queryIntentActivities(probe, PackageManager.MATCH_DEFAULT_ONLY)
                 .map { it.activityInfo.packageName }
-                .firstOrNull { !it.startsWith("com.anisync.android") }
+                .firstOrNull { !it.startsWith("com.anisync.") }
 
         val view = Intent(Intent.ACTION_VIEW, uri)
             .addCategory(Intent.CATEGORY_BROWSABLE)
@@ -61,7 +61,7 @@ object AppLinksUtil {
     private fun chooserExcludingAniSync(pm: PackageManager, view: Intent): Intent {
         val excluded = pm.queryIntentActivities(view, PackageManager.MATCH_ALL)
             .map { it.activityInfo }
-            .filter { it.packageName.startsWith("com.anisync.android") }
+            .filter { it.packageName.startsWith("com.anisync.") }
             .map { ComponentName(it.packageName, it.name) }
             .toTypedArray()
         return Intent.createChooser(view, null).apply {

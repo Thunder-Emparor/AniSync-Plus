@@ -3,7 +3,7 @@ name: Build Signed Release
 on:
   push:
     tags:
-      - 'v*' # Trigger on version tags (e.g., v1.0.0)
+      - 'v*' # Trigger on version tags (e.g., v0.1.0-beta)
   workflow_dispatch: # Allow manual trigger
 
 jobs:
@@ -27,16 +27,54 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-version: 8.13
+          gradle-version: '9.8.1'
+
+      - name: Set up Go for Gopeed Engine
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: false
+
+      - name: Cache libgopeed.aar
+        id: cache-gopeed
+        uses: actions/cache@v4
+        with:
+          path: app/libs/libgopeed.aar
+          key: libgopeed-v1-${{ runner.os }}
+
+      - name: Build libgopeed.aar (Gopeed Go Mobile Engine)
+        if: steps.cache-gopeed.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          GOTOOLCHAIN: auto
+        run: |
+          set -euo pipefail
+          mkdir -p app/libs
+          NDK_DIR="$(ls -d "${ANDROID_HOME}/ndk/"* 2>/dev/null | sort -V | tail -n1 || true)"
+          if [ -n "$NDK_DIR" ]; then
+            export ANDROID_NDK_HOME="$NDK_DIR"
+          fi
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          gomobile init
+          rm -rf /tmp/gopeed_src
+          git clone --depth 1 https://github.com/GopeedLab/gopeed.git /tmp/gopeed_src
+          pushd /tmp/gopeed_src
+          go get golang.org/x/mobile/bind
+          gomobile bind -tags nosqlite -ldflags="-w -s -checklinkname=0 -extldflags=-Wl,-z,max-page-size=16384" -o "${GITHUB_WORKSPACE}/app/libs/libgopeed.aar" -target=android -androidapi 26 -javapkg=com.gopeed github.com/GopeedLab/gopeed/bind/mobile
+          popd
+          ls -lh "${GITHUB_WORKSPACE}/app/libs/libgopeed.aar"
 
       - name: Decode Keystore
         env:
           SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
         run: |
-          echo $SIGNING_KEY | base64 -d > ./app/release.keystore
+          printf '%s' "$SIGNING_KEY" | base64 -d > ./app/release.keystore
 
       - name: Build Release APK
         env:
+          SIMKL_CLIENT_ID: ${{ secrets.SIMKL_CLIENT_ID }}
+          SIMKL_CLIENT_SECRET: ${{ secrets.SIMKL_CLIENT_SECRET }}
           KEYSTORE_FILE: release.keystore
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
@@ -45,16 +83,39 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleStableRelease
 
+      - name: Resolve APK file names
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk_dir="app/build/outputs/apk/stable/release"
+          universal_file="$(basename "$(ls "$apk_dir"/*-universal-release.apk)")"
+          {
+            echo "APK_DIR=$apk_dir"
+            echo "APK_UNIVERSAL_FILE=$universal_file"
+          } >> "$GITHUB_ENV"
+
       - name: Upload Release Artifact
         uses: actions/upload-artifact@v7
         with:
-          name: release-apk
-          path: app/build/outputs/apk/stable/release/*.apk
+          path: ${{ env.APK_DIR }}/${{ env.APK_UNIVERSAL_FILE }}
+          if-no-files-found: error
+          retention-days: 30
+          archive: false
+
+      - name: Upload all release APKs
+        uses: actions/upload-artifact@v7
+        with:
+          name: AniSync-Plus-release-apks
+          path: ${{ env.APK_DIR }}/*.apk
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         if: startsWith(github.ref, 'refs/tags/')
         with:
+          name: AniSync Plus ${{ github.ref_name }}
+          prerelease: ${{ contains(github.ref_name, 'beta') || contains(github.ref_name, 'alpha') || contains(github.ref_name, 'rc') }}
           generate_release_notes: true
           files: app/build/outputs/apk/stable/release/*.apk
-          token: ${{ secrets.MY_PAT_TOKEN }}
+          token: ${{ secrets.GITHUB_TOKEN }}

@@ -2,6 +2,7 @@ package com.anisync.android.presentation.settings
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.ForkRight
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -25,16 +26,23 @@ fun LinksScreen(
         SettingsGroup {
             SettingsItem(
                 title = stringResource(R.string.link_repository),
-                subtitle = "https://github.com/Marco-9456/AniSync",
+                subtitle = "https://github.com/Thunder-Emparor/AniSync-Plus",
                 icon = Icons.Outlined.Code,
-                onClick = { context.launchUrl("https://github.com/Marco-9456/AniSync") }
+                onClick = { context.launchUrl("https://github.com/Thunder-Emparor/AniSync-Plus") }
             )
             SettingsDivider()
             SettingsItem(
                 title = stringResource(R.string.link_developer),
-                subtitle = "https://github.com/Marco-9456",
+                subtitle = "https://github.com/Thunder-Emparor",
                 icon = Icons.Outlined.Person,
-                onClick = { context.launchUrl("https://github.com/Marco-9456") }
+                onClick = { context.launchUrl("https://github.com/Thunder-Emparor") }
+            )
+            SettingsDivider()
+            SettingsItem(
+                title = "Upstream AniSync (Marco-9456)",
+                subtitle = "https://github.com/Marco-9456/AniSync",
+                icon = Icons.Outlined.ForkRight,
+                onClick = { context.launchUrl("https://github.com/Marco-9456/AniSync") }
             )
         }
     }

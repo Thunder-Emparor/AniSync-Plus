@@ -151,7 +151,7 @@ class AnimeThemesApi @Inject constructor() {
         private const val READ_TIMEOUT_SECONDS = 20L
         private const val HTTP_TOO_MANY_REQUESTS = 429
         private val USER_AGENT =
-            "AniSync/${BuildConfig.VERSION_NAME} (+https://github.com/Marco-9456/AniSync)"
+            "AniSyncPlus/${BuildConfig.VERSION_NAME} (+https://github.com/Thunder-Emparor/AniSync-Plus)"
 
         private val THEMES_QUERY = """
             query(${'$'}id: [Int!]) {

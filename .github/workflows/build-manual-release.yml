@@ -24,16 +24,54 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-version: 8.13
+          gradle-version: '9.8.1'
+
+      - name: Set up Go for Gopeed Engine
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: false
+
+      - name: Cache libgopeed.aar
+        id: cache-gopeed
+        uses: actions/cache@v4
+        with:
+          path: app/libs/libgopeed.aar
+          key: libgopeed-v1-${{ runner.os }}
+
+      - name: Build libgopeed.aar (Gopeed Go Mobile Engine)
+        if: steps.cache-gopeed.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          GOTOOLCHAIN: auto
+        run: |
+          set -euo pipefail
+          mkdir -p app/libs
+          NDK_DIR="$(ls -d "${ANDROID_HOME}/ndk/"* 2>/dev/null | sort -V | tail -n1 || true)"
+          if [ -n "$NDK_DIR" ]; then
+            export ANDROID_NDK_HOME="$NDK_DIR"
+          fi
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          gomobile init
+          rm -rf /tmp/gopeed_src
+          git clone --depth 1 https://github.com/GopeedLab/gopeed.git /tmp/gopeed_src
+          pushd /tmp/gopeed_src
+          go get golang.org/x/mobile/bind
+          gomobile bind -tags nosqlite -ldflags="-w -s -checklinkname=0 -extldflags=-Wl,-z,max-page-size=16384" -o "${GITHUB_WORKSPACE}/app/libs/libgopeed.aar" -target=android -androidapi 26 -javapkg=com.gopeed github.com/GopeedLab/gopeed/bind/mobile
+          popd
+          ls -lh "${GITHUB_WORKSPACE}/app/libs/libgopeed.aar"
 
       - name: Decode Keystore
         env:
           SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
         run: |
-          echo $SIGNING_KEY | base64 -d > ./app/release.keystore
+          printf '%s' "$SIGNING_KEY" | base64 -d > ./app/release.keystore
 
       - name: Build Release APK
         env:
+          SIMKL_CLIENT_ID: ${{ secrets.SIMKL_CLIENT_ID }}
+          SIMKL_CLIENT_SECRET: ${{ secrets.SIMKL_CLIENT_SECRET }}
           KEYSTORE_FILE: release.keystore
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
@@ -47,52 +85,24 @@ jobs:
         run: |
           set -euo pipefail
           apk_dir="app/build/outputs/apk/stable/release"
-
-          arm64_file="$(basename "$(ls "$apk_dir"/*-arm64-v8a-release.apk)")"
-          armeabi_file="$(basename "$(ls "$apk_dir"/*-armeabi-v7a-release.apk)")"
           universal_file="$(basename "$(ls "$apk_dir"/*-universal-release.apk)")"
-          x86_64_file="$(basename "$(ls "$apk_dir"/*-x86_64-release.apk)")"
-          x86_file="$(basename "$(ls "$apk_dir"/*-x86-release.apk)")"
-
           {
-            echo "APK_ARM64_FILE=$arm64_file"
-            echo "APK_ARMEABI_FILE=$armeabi_file"
+            echo "APK_DIR=$apk_dir"
             echo "APK_UNIVERSAL_FILE=$universal_file"
-            echo "APK_X86_64_FILE=$x86_64_file"
-            echo "APK_X86_FILE=$x86_file"
           } >> "$GITHUB_ENV"
-
-      - name: Upload arm64-v8a Artifact
-        uses: actions/upload-artifact@v7
-        with:
-          path: app/build/outputs/apk/stable/release/${{ env.APK_ARM64_FILE }}
-          if-no-files-found: error
-          archive: false
-
-      - name: Upload armeabi-v7a Artifact
-        uses: actions/upload-artifact@v7
-        with:
-          path: app/build/outputs/apk/stable/release/${{ env.APK_ARMEABI_FILE }}
-          if-no-files-found: error
-          archive: false
 
       - name: Upload universal Artifact
         uses: actions/upload-artifact@v7
         with:
-          path: app/build/outputs/apk/stable/release/${{ env.APK_UNIVERSAL_FILE }}
+          path: ${{ env.APK_DIR }}/${{ env.APK_UNIVERSAL_FILE }}
           if-no-files-found: error
+          retention-days: 30
           archive: false
 
-      - name: Upload x86_64 Artifact
+      - name: Upload all release APKs
         uses: actions/upload-artifact@v7
         with:
-          path: app/build/outputs/apk/stable/release/${{ env.APK_X86_64_FILE }}
+          name: AniSync-Plus-release-apks
+          path: ${{ env.APK_DIR }}/*.apk
           if-no-files-found: error
-          archive: false
-
-      - name: Upload x86 Artifact
-        uses: actions/upload-artifact@v7
-        with:
-          path: app/build/outputs/apk/stable/release/${{ env.APK_X86_FILE }}
-          if-no-files-found: error
-          archive: false
+          retention-days: 30

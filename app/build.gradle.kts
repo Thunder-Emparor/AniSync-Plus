@@ -65,18 +65,18 @@ android {
     compileSdkMinor = 1
 
     defaultConfig {
-        applicationId = "com.anisync.android"
+        applicationId = "com.anisync.plus"
         minSdk = 26
         targetSdk = 37
-        versionCode = 24
-        versionName = "3.5.0"
+        versionCode = 1
+        versionName = "0.1.0-beta"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
         }
 
-        resValue("string", "app_name", "AniSync")
+        resValue("string", "app_name", "AniSync Plus")
 
         val simklClientId = (System.getenv("SIMKL_CLIENT_ID") ?: "").replace("\"", "\\\"")
         val simklClientSecret = (System.getenv("SIMKL_CLIENT_SECRET") ?: "").replace("\"", "\\\"")
@@ -127,7 +127,7 @@ android {
                 variant.name.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
 
             val renameApksTask = tasks.register<RenameApksTask>("rename${variantNameTitle}Apks") {
-                appName.set("AniSync")
+                appName.set("AniSync-Plus")
                 flavorSuffix.set(flavorSuffixValue)
                 buildTypeName.set(variant.buildType)
                 fallbackVersionName.set(versionNameFallback)
@@ -148,8 +148,24 @@ android {
     }
 
 
+    signingConfigs {
+        create("release") {
+            val keystoreFile = System.getenv("KEYSTORE_FILE")?.takeIf { it.isNotBlank() }?.let { file(it) }
+            if (keystoreFile != null && keystoreFile.exists()) {
+                storeFile = keystoreFile
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
+            val releaseSigning = signingConfigs.findByName("release")
+            if (releaseSigning?.storeFile?.exists() == true) {
+                signingConfig = releaseSigning
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -163,7 +179,7 @@ android {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
             isDebuggable = true
-            resValue("string", "app_name", "AniSync Debug")
+            resValue("string", "app_name", "AniSync Plus Debug")
             buildConfigField("Boolean", "IS_DEBUG_BUILD", "true")
         }
         // Measures like release while installing beside it: same R8 and shrinking, debug signed
@@ -174,7 +190,7 @@ android {
             matchingFallbacks += listOf("release")
             isDebuggable = false
             isProfileable = true
-            resValue("string", "app_name", "AniSync Benchmark")
+            resValue("string", "app_name", "AniSync Plus Benchmark")
         }
         // The benchmark build without R8, for recording the Baseline Profile. The profile has to
         // name classes and methods as the source does, and the release build maps them itself.
@@ -199,7 +215,7 @@ android {
             applicationIdSuffix = ".preview"
             versionNameSuffix = "-preview"
             // This renames the app on the phone's home screen so you can tell them apart!
-            resValue("string", "app_name", "AniSync Preview")
+            resValue("string", "app_name", "AniSync Plus Preview")
         }
     }
 

@@ -47,8 +47,8 @@ class UpdateManager @Inject constructor(
 ) {
     companion object {
         private const val TAG = "UpdateManager"
-        private const val REPO_OWNER = "Marco-9456"
-        private const val REPO_NAME = "AniSync"
+        private const val REPO_OWNER = "Thunder-Emparor"
+        private const val REPO_NAME = "AniSync-Plus"
         private const val CONNECT_TIMEOUT_MS = 15_000
         private const val READ_TIMEOUT_MS = 30_000
         private const val DOWNLOAD_READ_TIMEOUT_MS = 60_000

@@ -65,3 +65,26 @@
 -keep class org.schabi.newpipe.extractor.** { *; }
 -dontwarn org.schabi.newpipe.extractor.**
 -keep class com.fleeksoft.ksoup.** { *; }
+
+# ---- Gopeed Go Mobile AAR & JNI runtime ----
+-keep class com.gopeed.** { *; }
+-keep interface com.gopeed.** { *; }
+-keep class go.** { *; }
+-dontwarn go.**
+
+# ---- WebView JavascriptInterface bridges (LNReader / Cloudflare) ----
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+
+# ---- Kotlinx Serialization models for Trackers, Extensions & Navigation ----
+-keepattributes *Annotation*,InnerClasses,Signature,EnclosingMethod
+-keep class kotlinx.serialization.json.** { *; }
+-keep,includedescriptorclasses class com.anisync.android.extension.** { *; }
+-keep,includedescriptorclasses class com.anisync.android.simkl.** { *; }
+-keep,includedescriptorclasses class com.anisync.android.tracker.** { *; }
+-keep,includedescriptorclasses class com.anisync.android.presentation.navigation.** { *; }
+-keep,includedescriptorclasses class **$$serializer { *; }
+-keepclassmembers class * {
+    *** Companion;
+}
