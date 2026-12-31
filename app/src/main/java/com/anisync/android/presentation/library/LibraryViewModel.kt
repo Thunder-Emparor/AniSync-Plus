@@ -62,6 +62,7 @@ class LibraryViewModel @Inject constructor(
     private val detailsRepository: DetailsRepository,
     private val profileRepository: ProfileRepository,
     private val simklRepository: com.anisync.android.simkl.SimklRepository,
+    private val trackerHubRepository: com.anisync.android.tracker.TrackerHubRepository,
     private val appSettings: AppSettings,
     private val toastManager: ToastManager,
     private val recapEntries: RecapEntries,
@@ -494,15 +495,22 @@ class LibraryViewModel @Inject constructor(
                         LibrarySources(libraryEntries, profile?.favoriteAnime ?: emptyList(), listOrder, hiddenLists, tagsByMedia)
                     }
 
-                    combine(
-                        baseFlow,
+                    val simklCombinedFlow = combine(
                         simklRepository.movieList,
                         simklRepository.seriesList,
                         simklRepository.animeList,
-                    ) { base, simklMovies, simklSeries, simklAnime ->
+                    ) { m, s, a -> Triple(m, s, a) }
+
+                    combine(
+                        baseFlow,
+                        simklCombinedFlow,
+                        trackerHubRepository.librariesMap,
+                    ) { base, (simklMovies, simklSeries, simklAnime), trackerLibraries ->
                         val useSimkl = (contentMode == com.anisync.android.extension.AppContentMode.TV_MOVIE) ||
                             (activeTracker == com.anisync.android.extension.TrackerProvider.SIMKL &&
                                 type == com.anisync.android.type.MediaType.ANIME)
+                        val useExternalTracker = !useSimkl &&
+                            activeTracker != com.anisync.android.extension.TrackerProvider.ANILIST
                         if (useSimkl) {
                             val entries = if (contentMode == com.anisync.android.extension.AppContentMode.TV_MOVIE) {
                                 (simklMovies + simklSeries).map { it.toLibraryEntry() }
@@ -510,6 +518,21 @@ class LibraryViewModel @Inject constructor(
                                 simklAnime.map { it.toLibraryEntry() }
                             }
                             LibrarySources(entries, emptyList(), emptyList(), emptySet(), emptyMap())
+                        } else if (useExternalTracker) {
+                            val rawEntries = trackerLibraries[activeTracker].orEmpty()
+                            val filtered = rawEntries
+                                .filter { entry ->
+                                    when (contentMode) {
+                                        com.anisync.android.extension.AppContentMode.NOVEL ->
+                                            entry.mediaKind == com.anisync.android.extension.AppContentMode.NOVEL
+                                        com.anisync.android.extension.AppContentMode.MANGA ->
+                                            entry.mediaKind == com.anisync.android.extension.AppContentMode.MANGA
+                                        else ->
+                                            entry.mediaKind == com.anisync.android.extension.AppContentMode.ANIME
+                                    }
+                                }
+                                .map { it.toLibraryEntry() }
+                            LibrarySources(filtered, emptyList(), emptyList(), emptySet(), emptyMap())
                         } else {
                             val filteredEntries = when {
                                 contentMode == com.anisync.android.extension.AppContentMode.NOVEL ->
@@ -801,10 +824,11 @@ class LibraryViewModel @Inject constructor(
     private fun refresh() {
         viewModelScope.launch(requestSource("library.refresh")) {
             _uiState.update { it.copy(isRefreshing = true) }
-            if (com.anisync.android.extension.AppModeSync.isSimklActive) {
-                when (val simklRes = simklRepository.refreshAllLists()) {
+            val activeTrk = com.anisync.android.extension.AppModeSync.activeTracker.value
+            if (activeTrk != com.anisync.android.extension.TrackerProvider.ANILIST) {
+                when (val trkRes = trackerHubRepository.refreshLibrary(activeTrk)) {
                     is Result.Success -> Unit
-                    is Result.Error -> showResultError(simklRes)
+                    is Result.Error -> showResultError(trkRes)
                 }
                 _uiState.update { it.copy(isRefreshing = false) }
                 return@launch
@@ -847,6 +871,12 @@ class LibraryViewModel @Inject constructor(
     private val progressOwner = java.util.concurrent.ConcurrentHashMap<Int, Int>()
     private val progressCoalescer: com.anisync.android.presentation.util.MutationCoalescer<Int, Int> =
         com.anisync.android.presentation.util.MutationCoalescer(viewModelScope, debounceMs = com.anisync.android.presentation.util.PROGRESS_BURST_MS) { mediaId, progress ->
+            if (mediaId < 0) {
+                trackerHubRepository.syncProgressBySyntheticId(mediaId, progress)
+                progressBaseline[mediaId] = progress
+                statusBaseline.remove(mediaId)
+                return@MutationCoalescer true
+            }
             val startedFrom = progressBaseline[mediaId]
             val elsewhere = startedFrom?.let {
                 progressChangedElsewhere(detailsRepository, libraryRepository, mediaId, it)

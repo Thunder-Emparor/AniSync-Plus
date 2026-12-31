@@ -516,9 +516,13 @@ class ExtensionRepository @Inject constructor(
         extension: ExtensionItem,
         chapterUrl: String,
     ): Result<String> = when {
-        chapterUrl.startsWith("local_novel://") -> withContext(Dispatchers.IO) {
+        chapterUrl.startsWith("local_novel://") ||
+            chapterUrl.startsWith("file://") ||
+            chapterUrl.startsWith("/") -> withContext(Dispatchers.IO) {
             runCatching {
-                val path = chapterUrl.removePrefix("local_novel://")
+                val path = chapterUrl
+                    .removePrefix("local_novel://")
+                    .removePrefix("file://")
                 val file = File(path)
                 check(file.isFile && file.length() > 0L) { "Offline novel chapter missing: $path" }
                 file.readText()
@@ -609,8 +613,31 @@ class ExtensionRepository @Inject constructor(
     fun getChapterSequence(sourceName: String): List<ExtensionMediaItem> =
         recentChapterLists[sourceName].orEmpty()
 
-    fun findExtensionByName(sourceName: String): ExtensionItem? =
-        _extensions.value.find { it.name == sourceName }
+    fun findExtensionByName(sourceName: String): ExtensionItem? {
+        val clean = sourceName.trim()
+        val list = _extensions.value
+        return list.find { it.name == clean }
+            ?: list.find { it.name.equals(clean, ignoreCase = true) }
+            ?: list.find { it.pkgName.equals(clean, ignoreCase = true) || it.id.equals(clean, ignoreCase = true) }
+    }
+
+    fun getNovelBookmarks(bookKey: String): List<NovelTextBookmark> {
+        val raw = prefs.getString("novel_marks_$bookKey", null) ?: return emptyList()
+        return runCatching { json.decodeFromString<List<NovelTextBookmark>>(raw) }.getOrDefault(emptyList())
+    }
+
+    fun saveNovelBookmark(bookKey: String, bookmark: NovelTextBookmark): List<NovelTextBookmark> {
+        val current = getNovelBookmarks(bookKey).filterNot { it.id == bookmark.id }.toMutableList()
+        current.add(0, bookmark)
+        prefs.edit().putString("novel_marks_$bookKey", json.encodeToString(current)).apply()
+        return current
+    }
+
+    fun removeNovelBookmark(bookKey: String, bookmarkId: String): List<NovelTextBookmark> {
+        val next = getNovelBookmarks(bookKey).filterNot { it.id == bookmarkId }
+        prefs.edit().putString("novel_marks_$bookKey", json.encodeToString(next)).apply()
+        return next
+    }
 
     fun findAdjacentChapter(sourceName: String, currentChapterUrl: String, currentNumber: Int, delta: Int): ExtensionMediaItem? {
         val list = recentChapterLists[sourceName] ?: return null

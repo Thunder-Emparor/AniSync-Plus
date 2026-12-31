@@ -1255,6 +1255,11 @@ fun AniSyncNavHost(
                     onSimklClick = { simklId, isMovie ->
                         navController.navigate(SimklDetails(simklId, isMovie, "extension_browse"))
                     },
+                    onTrackerClick = { provider, extId, kind ->
+                        navController.navigate(
+                            TrackerDetails(provider.name, extId, kind.name, "extension_browse")
+                        )
+                    },
                     onOpenFallbackDetails = { extId, extName, isAnime, itemUrl, title, coverUrl ->
                         navController.navigate(
                             ExtensionFallbackDetails(extId, extName, isAnime, itemUrl, title, coverUrl)
@@ -1274,6 +1279,33 @@ fun AniSyncNavHost(
                     onPlayEpisode = { mediaId, title, ep, streamUrl, referer, origin, userAgent ->
                         navController.navigate(
                             VideoPlayer(mediaId, title, ep, streamUrl, referer, origin, userAgent)
+                        )
+                    }
+                )
+            }
+
+            // Unified AnymeX-style Details screen for MAL, Kitsu, MangaBaka, and Shikimori
+            page<TrackerDetails>(transitions) { backStackEntry ->
+                val route: TrackerDetails = backStackEntry.toRoute()
+                com.anisync.android.presentation.details.TrackerDetailsScreen(
+                    providerName = route.providerName,
+                    externalId = route.externalId,
+                    mediaKindName = route.mediaKindName,
+                    onBackClick = popBack,
+                    onOpenExtensionSettings = { navController.navigate(ExtensionSettings) },
+                    onPlayEpisode = { mediaId, title, ep, streamUrl, referer, origin, userAgent ->
+                        navController.navigate(
+                            VideoPlayer(mediaId, title, ep, streamUrl, referer, origin, userAgent)
+                        )
+                    },
+                    onReadChapter = { mediaId, title, chapter, sourceName, chapterUrl ->
+                        navController.navigate(
+                            MangaReader(mediaId, title, chapter, sourceName, chapterUrl)
+                        )
+                    },
+                    onReadNovel = { mediaId, title, chapter, sourceName, chapterUrl ->
+                        navController.navigate(
+                            NovelReader(mediaId, title, chapter, sourceName, chapterUrl)
                         )
                     }
                 )
@@ -1349,6 +1381,7 @@ fun AniSyncNavHost(
                     onBackClick = popBack,
                     onChapterAutoSync = { mId, ch ->
                         if (mId > 0) syncScope.launch { extVm.syncProgressLocal(mId, ch) }
+                        else if (mId < 0) syncScope.launch { extVm.syncTrackerProgressBySyntheticId(mId, ch) }
                     }
                 )
             }
@@ -1368,6 +1401,7 @@ fun AniSyncNavHost(
                     onBackClick = popBack,
                     onChapterAutoSync = { mId, ch ->
                         if (mId > 0) syncScope.launch { extVm.syncProgressLocal(mId, ch) }
+                        else if (mId < 0) syncScope.launch { extVm.syncTrackerProgressBySyntheticId(mId, ch) }
                     }
                 )
             }

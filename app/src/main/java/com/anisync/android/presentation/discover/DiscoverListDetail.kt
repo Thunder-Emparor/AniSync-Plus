@@ -57,9 +57,22 @@ sealed interface DiscoverTarget {
 }
 
 private fun DiscoverTarget.toPaneRoute(): Any = when (this) {
-    is DiscoverTarget.Media -> com.anisync.android.simkl.SimklRepository.resolveSyntheticMediaId(id)
-        ?.let { (simklId, isMovie) ->
-            com.anisync.android.presentation.navigation.SimklDetails(simklId, isMovie, LIST_DETAIL_PANE_SOURCE)
+    is DiscoverTarget.Media -> com.anisync.android.tracker.TrackerSyntheticRegistry.resolve(id)
+        ?.let { ref ->
+            if (ref.provider == com.anisync.android.extension.TrackerProvider.SIMKL) {
+                com.anisync.android.presentation.navigation.SimklDetails(
+                    ref.externalId,
+                    ref.mediaKind == com.anisync.android.extension.AppContentMode.TV_MOVIE,
+                    LIST_DETAIL_PANE_SOURCE,
+                )
+            } else {
+                com.anisync.android.presentation.navigation.TrackerDetails(
+                    ref.provider.name,
+                    ref.externalId,
+                    ref.mediaKind.name,
+                    LIST_DETAIL_PANE_SOURCE,
+                )
+            }
         }
         ?: MediaDetails(id, LIST_DETAIL_PANE_SOURCE)
     is DiscoverTarget.Review -> ReviewDetail(id, sourceScreen = LIST_DETAIL_PANE_SOURCE)

@@ -7,15 +7,20 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
@@ -97,15 +102,26 @@ fun AniListSettingsScreen(
     val simklSyncing by simklViewModel.isSyncingLists.collectAsStateWithLifecycle()
     val simklStatusMessage by simklViewModel.statusMessage.collectAsStateWithLifecycle()
 
+    val trackerProfiles by simklViewModel.trackerProfiles.collectAsStateWithLifecycle()
+    val trackerLibraries by simklViewModel.trackerLibraries.collectAsStateWithLifecycle()
+    val trackerOptions by simklViewModel.trackerOptions.collectAsStateWithLifecycle()
+    val syncingTrackers by simklViewModel.syncingTrackers.collectAsStateWithLifecycle()
+
+    val providers = TrackerProvider.entries
+    val initialIdx = providers.indexOf(AppModeSync.activeTracker.value).coerceAtLeast(0)
     val pagerState = rememberPagerState(
-        initialPage = if (AppModeSync.activeTracker.value == TrackerProvider.SIMKL) 1 else 0,
-        pageCount = { 2 },
+        initialPage = initialIdx,
+        pageCount = { providers.size },
     )
+    val currentProvider = providers[pagerState.currentPage]
 
     var showLogoutDialog by rememberSaveable { mutableStateOf(false) }
     var showSimklLogoutDialog by rememberSaveable { mutableStateOf(false) }
     var showSimklTokenDialog by rememberSaveable { mutableStateOf(false) }
     var showSimklCredentialsDialog by rememberSaveable { mutableStateOf(false) }
+    var showKitsuLoginDialog by rememberSaveable { mutableStateOf(false) }
+    var logoutTrackerTarget by remember { mutableStateOf<TrackerProvider?>(null) }
+    var customClientTarget by remember { mutableStateOf<TrackerProvider?>(null) }
     var accountToRemove by remember { mutableStateOf<Account?>(null) }
 
     LaunchedEffect(simklStatusMessage) {
@@ -124,6 +140,18 @@ fun AniListSettingsScreen(
             AppLinksUtil.openInBrowser(context, url)
         } else {
             showSimklCredentialsDialog = true
+        }
+    }
+
+    fun launchProviderAuth(provider: TrackerProvider) {
+        when (provider) {
+            TrackerProvider.ANILIST -> launchOAuth()
+            TrackerProvider.SIMKL -> launchSimklOAuth()
+            TrackerProvider.KITSU -> showKitsuLoginDialog = true
+            else -> {
+                val url = simklViewModel.trackerHubRepository.buildAuthorizeUrl(provider)
+                if (url != null) AppLinksUtil.openInBrowser(context, url)
+            }
         }
     }
 
@@ -290,177 +318,370 @@ fun AniListSettingsScreen(
         )
     }
 
+    if (showKitsuLoginDialog) {
+        var username by rememberSaveable { mutableStateOf("") }
+        var password by rememberSaveable { mutableStateOf("") }
+        AppAlertDialog(
+            onDismissRequest = { showKitsuLoginDialog = false },
+            title = { Text("Sign in to Kitsu") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Enter your Kitsu email/username and password.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = username,
+                        onValueChange = { username = it },
+                        label = { Text("Email or Username") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text("Password") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = username.isNotBlank() && password.isNotBlank(),
+                    onClick = {
+                        showKitsuLoginDialog = false
+                        simklViewModel.loginKitsu(username, password)
+                    }
+                ) { Text("Sign In") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showKitsuLoginDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+
+    logoutTrackerTarget?.let { trk ->
+        AppAlertDialog(
+            onDismissRequest = { logoutTrackerTarget = null },
+            title = { Text("Sign out of ${trk.label}?") },
+            text = { Text("Your local cached ${trk.label} library will be cleared from this device.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        logoutTrackerTarget = null
+                        simklViewModel.logoutTracker(trk)
+                    }
+                ) {
+                    Text(stringResource(R.string.logout_dialog_confirm), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { logoutTrackerTarget = null }) { Text(stringResource(R.string.cancel)) }
+            }
+        )
+    }
+
+    customClientTarget?.let { trk ->
+        val existing = trackerOptions[trk]?.customClientId.orEmpty()
+        var cid by rememberSaveable(trk.name) { mutableStateOf(existing) }
+        AppAlertDialog(
+            onDismissRequest = { customClientTarget = null },
+            title = { Text("${trk.label} Client ID") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Optional: override the default Yugen OAuth Client ID for ${trk.label}. Leave blank for built-in default.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = cid,
+                        onValueChange = { cid = it },
+                        label = { Text("Custom Client ID") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        simklViewModel.updateTrackerOptions(trk) { it.copy(customClientId = cid.trim()) }
+                        customClientTarget = null
+                    }
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { customClientTarget = null }) { Text(stringResource(R.string.cancel)) }
+            }
+        )
+    }
+
     SettingsScreenScaffold(
         title = stringResource(R.string.settings_anilist_account),
         onBackClick = onBackClick,
         modifier = modifier,
         actions = {
-            if (pagerState.currentPage == 0) {
-                val active = activeAccount
-                if (active != null && active.name.isNotBlank()) {
-                    IconTooltip(stringResource(R.string.settings_open_in_web)) {
-                        IconButton(
-                            onClick = {
-                                AppLinksUtil.openInBrowser(context, AniListUrls.userUrl(active.name))
+            when (currentProvider) {
+                TrackerProvider.ANILIST -> {
+                    val active = activeAccount
+                    if (active != null && active.name.isNotBlank()) {
+                        IconTooltip(stringResource(R.string.settings_open_in_web)) {
+                            IconButton(
+                                onClick = { AppLinksUtil.openInBrowser(context, AniListUrls.userUrl(active.name)) }
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.OpenInNew, stringResource(R.string.settings_open_in_web))
                             }
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                contentDescription = stringResource(R.string.settings_open_in_web)
-                            )
                         }
-                    }
-                    IconTooltip(stringResource(R.string.control_log_out)) {
-                        IconButton(onClick = { showLogoutDialog = true }) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.Logout,
-                                contentDescription = stringResource(R.string.control_log_out),
-                                tint = MaterialTheme.colorScheme.error
-                            )
+                        IconTooltip(stringResource(R.string.control_log_out)) {
+                            IconButton(onClick = { showLogoutDialog = true }) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.Logout,
+                                    stringResource(R.string.control_log_out),
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            }
                         }
                     }
                 }
-            } else {
-                IconTooltip("Open Simkl on web") {
-                    IconButton(
-                        onClick = {
-                            AppLinksUtil.openInBrowser(context, "https://simkl.com")
+                TrackerProvider.SIMKL -> {
+                    IconTooltip("Open Simkl on web") {
+                        IconButton(onClick = { AppLinksUtil.openInBrowser(context, "https://simkl.com") }) {
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, "Open Simkl on web")
                         }
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                            contentDescription = "Open Simkl on web"
-                        )
+                    }
+                    if (simklProfile != null || simklToken.isNotBlank()) {
+                        IconTooltip(stringResource(R.string.control_log_out)) {
+                            IconButton(onClick = { showSimklLogoutDialog = true }) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.Logout,
+                                    stringResource(R.string.control_log_out),
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
                     }
                 }
-                if (simklProfile != null || simklToken.isNotBlank()) {
-                    IconTooltip(stringResource(R.string.control_log_out)) {
-                        IconButton(onClick = { showSimklLogoutDialog = true }) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.Logout,
-                                contentDescription = stringResource(R.string.control_log_out),
-                                tint = MaterialTheme.colorScheme.error
-                            )
+                else -> {
+                    val webUrl = when (currentProvider) {
+                        TrackerProvider.KITSU -> "https://kitsu.app"
+                        TrackerProvider.MAL -> "https://myanimelist.net"
+                        TrackerProvider.MANGABAKA -> "https://mangabaka.org"
+                        TrackerProvider.SHIKIMORI -> "https://shikimori.one"
+                        else -> "https://anilist.co"
+                    }
+                    IconTooltip("Open ${currentProvider.label} on web") {
+                        IconButton(onClick = { AppLinksUtil.openInBrowser(context, webUrl) }) {
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, "Open ${currentProvider.label} on web")
+                        }
+                    }
+                    if (simklViewModel.trackerHubRepository.isLoggedIn(currentProvider)) {
+                        IconTooltip(stringResource(R.string.control_log_out)) {
+                            IconButton(onClick = { logoutTrackerTarget = currentProvider }) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.Logout,
+                                    stringResource(R.string.control_log_out),
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            }
                         }
                     }
                 }
             }
         }
     ) {
-        // ── Swipeable Account Switcher Header (AniList ⇄ Simkl) ───────────────────────────────────
-        Row(
+        // ── Swipeable 6-Provider Header Pills ────────────────────────────────────────────────────
+        SectionLabel(stringResource(R.string.settings_account))
+        LazyRow(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(bottom = 4.dp),
         ) {
-            SectionLabel(stringResource(R.string.settings_account))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            itemsIndexed(providers) { idx, trk ->
+                val iconRes = when (trk) {
+                    TrackerProvider.ANILIST -> R.drawable.ic_tracker_anilist
+                    TrackerProvider.KITSU -> R.drawable.ic_tracker_kitsu
+                    TrackerProvider.MAL -> R.drawable.ic_tracker_mal
+                    TrackerProvider.MANGABAKA -> R.drawable.ic_tracker_mangabaka
+                    TrackerProvider.SHIKIMORI -> R.drawable.ic_tracker_shikimori
+                    TrackerProvider.SIMKL -> R.drawable.ic_tracker_simkl
+                }
                 FilterChip(
-                    selected = pagerState.currentPage == 0,
-                    onClick = {
-                        coroutineScope.launch { pagerState.animateScrollToPage(0) }
+                    selected = pagerState.currentPage == idx,
+                    onClick = { coroutineScope.launch { pagerState.animateScrollToPage(idx) } },
+                    leadingIcon = {
+                        if (trk == TrackerProvider.MANGABAKA) {
+                            androidx.compose.foundation.Image(
+                                painter = painterResource(iconRes),
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        } else {
+                            Icon(
+                                painter = painterResource(iconRes),
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
                     },
-                    label = { Text("AniList") },
-                )
-                FilterChip(
-                    selected = pagerState.currentPage == 1,
-                    onClick = {
-                        coroutineScope.launch { pagerState.animateScrollToPage(1) }
-                    },
-                    label = { Text("Simkl") },
+                    label = { Text(trk.label) },
                 )
             }
         }
 
-        // ── Swipeable Account Cards (HorizontalPager) ────────────────────────────────────────────
+        // ── Swipeable Account Cards (6 Providers in HorizontalPager) ─────────────────────────────
         HorizontalPager(
             state = pagerState,
             pageSpacing = 12.dp,
             modifier = Modifier.fillMaxWidth(),
         ) { page ->
-            if (page == 0) {
-                SettingsGroup(modifier = Modifier.fillMaxWidth()) {
-                    accounts.forEach { account ->
-                        AccountRow(
-                            account = account,
-                            isActive = account.id == activeAccount?.id,
-                            onSwitch = {
-                                if (account.isExpired) launchOAuth()
-                                else accountViewModel.switch(account.id)
-                            },
-                            onReauthenticate = ::launchOAuth,
-                            onRemove = { accountToRemove = account }
-                        )
-                    }
-
-                    SettingsItem(
-                        title = stringResource(R.string.account_add),
-                        subtitle = stringResource(R.string.account_add_desc),
-                        icon = Icons.Outlined.PersonAddAlt,
-                        onClick = ::launchOAuth
-                    )
-                }
-            } else {
-                val prof = simklProfile
-                SettingsGroup(modifier = Modifier.fillMaxWidth()) {
-                    if (prof != null) {
-                        SimklAccountRow(
-                            name = prof.name,
-                            avatarUrl = prof.avatarUrl,
-                            subtitle = "Connected · ${prof.showsCompleted} shows · ${prof.moviesCompleted} movies",
-                            isBusy = simklBusy || simklSyncing,
-                            onRefresh = simklViewModel::refreshProfileAndLists,
-                            onSignOut = { showSimklLogoutDialog = true },
-                        )
-                    } else {
+            val pTrk = providers[page]
+            when (pTrk) {
+                TrackerProvider.ANILIST -> {
+                    SettingsGroup(modifier = Modifier.fillMaxWidth()) {
+                        accounts.forEach { account ->
+                            AccountRow(
+                                account = account,
+                                isActive = account.id == activeAccount?.id,
+                                onSwitch = {
+                                    if (account.isExpired) launchOAuth()
+                                    else accountViewModel.switch(account.id)
+                                },
+                                onReauthenticate = ::launchOAuth,
+                                onRemove = { accountToRemove = account }
+                            )
+                        }
                         SettingsItem(
-                            title = "Sign in with Simkl",
-                            subtitle = if (simklViewModel.simklRepository.hasClientCredentials()) {
-                                "Authorize Movies, TV Series & Anime tracking via Simkl"
-                            } else {
-                                "Configure Simkl API Client ID first or use an access token"
-                            },
+                            title = stringResource(R.string.account_add),
+                            subtitle = stringResource(R.string.account_add_desc),
                             icon = Icons.Outlined.PersonAddAlt,
-                            onClick = ::launchSimklOAuth,
+                            onClick = ::launchOAuth
                         )
                     }
-                    SettingsItem(
-                        title = if (prof != null) "Switch token / reconnect Simkl" else "Sign in with Access Token",
-                        subtitle = "Paste a Simkl OAuth token directly",
-                        icon = Icons.Outlined.VpnKey,
-                        onClick = { showSimklTokenDialog = true },
-                    )
+                }
+                TrackerProvider.SIMKL -> {
+                    val prof = simklProfile
+                    SettingsGroup(modifier = Modifier.fillMaxWidth()) {
+                        if (prof != null) {
+                            SimklAccountRow(
+                                name = prof.name,
+                                avatarUrl = prof.avatarUrl,
+                                subtitle = "Connected · ${prof.showsCompleted} shows · ${prof.moviesCompleted} movies",
+                                isBusy = simklBusy || simklSyncing,
+                                onRefresh = simklViewModel::refreshProfileAndLists,
+                                onSignOut = { showSimklLogoutDialog = true },
+                            )
+                        } else {
+                            SettingsItem(
+                                title = "Sign in with Simkl",
+                                subtitle = if (simklViewModel.simklRepository.hasClientCredentials()) {
+                                    "Authorize Movies, TV Series & Anime tracking via Simkl"
+                                } else {
+                                    "Configure Simkl API Client ID first or use an access token"
+                                },
+                                icon = Icons.Outlined.PersonAddAlt,
+                                onClick = ::launchSimklOAuth,
+                            )
+                        }
+                        SettingsItem(
+                            title = if (prof != null) "Switch token / reconnect Simkl" else "Sign in with Access Token",
+                            subtitle = "Paste a Simkl OAuth token directly",
+                            icon = Icons.Outlined.VpnKey,
+                            onClick = { showSimklTokenDialog = true },
+                        )
+                    }
+                }
+                else -> {
+                    val prof = trackerProfiles[pTrk]
+                    val loggedIn = simklViewModel.trackerHubRepository.isLoggedIn(pTrk)
+                    val entriesCount = trackerLibraries[pTrk].orEmpty().size
+                    val syncing = simklBusy || pTrk in syncingTrackers
+                    SettingsGroup(modifier = Modifier.fillMaxWidth()) {
+                        if (prof != null || loggedIn) {
+                            SimklAccountRow(
+                                name = prof?.name ?: pTrk.label,
+                                avatarUrl = prof?.avatarUrl,
+                                subtitle = prof?.subtitle?.ifBlank { "Connected · $entriesCount items cached" }
+                                    ?: "Connected · $entriesCount items cached",
+                                isBusy = syncing,
+                                onRefresh = { simklViewModel.refreshTracker(pTrk) },
+                                onSignOut = { logoutTrackerTarget = pTrk },
+                            )
+                        } else {
+                            val desc = when (pTrk) {
+                                TrackerProvider.KITSU -> "Sign in with Kitsu username/email & password"
+                                TrackerProvider.MAL -> "Authorize via MyAnimeList OAuth2 (Anime, Manga, Novel)"
+                                TrackerProvider.MANGABAKA -> "Authorize via MangaBaka OAuth2 (Manga & Light Novel)"
+                                TrackerProvider.SHIKIMORI -> "Authorize via Shikimori OAuth2 (Anime, Manga, Novel)"
+                                else -> ""
+                            }
+                            SettingsItem(
+                                title = "Sign in to ${pTrk.label}",
+                                subtitle = desc,
+                                icon = Icons.Outlined.PersonAddAlt,
+                                onClick = { launchProviderAuth(pTrk) },
+                            )
+                        }
+                    }
                 }
             }
         }
 
         // ── Options Below Card (Automatically Matched to Selected Tracker Card) ─────────────────
-        if (pagerState.currentPage == 0) {
-            if (activeAccount != null) {
-                if (optionsState.isLoading && optionsState.options == null) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(160.dp),
-                        contentAlignment = Alignment.Center,
-                    ) { AppCircularProgressIndicator() }
-                } else {
-                    AniListOptionsContent(optionsState, optionsViewModel::onAction, onOpenSentFollowRequests)
+        when (currentProvider) {
+            TrackerProvider.ANILIST -> {
+                if (activeAccount != null) {
+                    if (optionsState.isLoading && optionsState.options == null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(160.dp),
+                            contentAlignment = Alignment.Center,
+                        ) { AppCircularProgressIndicator() }
+                    } else {
+                        AniListOptionsContent(optionsState, optionsViewModel::onAction, onOpenSentFollowRequests)
+                    }
                 }
             }
-        } else {
-            SimklOptionsContent(
-                profile = simklProfile,
-                options = simklOptions,
-                hasCredentials = simklViewModel.simklRepository.hasClientCredentials(),
-                isLoggedIn = simklToken.isNotBlank(),
-                isBusy = simklBusy || simklSyncing,
-                onUpdateOptions = simklViewModel::updateOptions,
-                onOpenCredentials = { showSimklCredentialsDialog = true },
-                onSyncNow = simklViewModel::refreshProfileAndLists,
-                onClearCache = simklViewModel::clearLocalCache,
-                onRequestSignIn = ::launchSimklOAuth,
-            )
+            TrackerProvider.SIMKL -> {
+                SimklOptionsContent(
+                    profile = simklProfile,
+                    options = simklOptions,
+                    hasCredentials = simklViewModel.simklRepository.hasClientCredentials(),
+                    isLoggedIn = simklToken.isNotBlank(),
+                    isBusy = simklBusy || simklSyncing,
+                    onUpdateOptions = simklViewModel::updateOptions,
+                    onOpenCredentials = { showSimklCredentialsDialog = true },
+                    onSyncNow = simklViewModel::refreshProfileAndLists,
+                    onClearCache = simklViewModel::clearLocalCache,
+                    onRequestSignIn = ::launchSimklOAuth,
+                )
+            }
+            else -> {
+                val opts = trackerOptions[currentProvider] ?: com.anisync.android.tracker.TrackerServiceOptions()
+                val loggedIn = simklViewModel.trackerHubRepository.isLoggedIn(currentProvider)
+                val entries = trackerLibraries[currentProvider].orEmpty()
+                val busy = simklBusy || currentProvider in syncingTrackers
+                GenericTrackerOptionsContent(
+                    provider = currentProvider,
+                    entriesCount = entries.size,
+                    options = opts,
+                    isLoggedIn = loggedIn,
+                    isBusy = busy,
+                    onUpdateOptions = { tr -> simklViewModel.updateTrackerOptions(currentProvider, tr) },
+                    onSyncNow = { simklViewModel.refreshTracker(currentProvider) },
+                    onClearCache = { simklViewModel.clearTrackerCache(currentProvider) },
+                    onOpenClientId = if (currentProvider != TrackerProvider.KITSU) {
+                        { customClientTarget = currentProvider }
+                    } else null,
+                    onRequestSignIn = { launchProviderAuth(currentProvider) },
+                )
+            }
         }
     }
 }
@@ -777,5 +998,98 @@ private fun simklStatusLabel(alStatus: String): String = when (alStatus.uppercas
     "PAUSED" -> "On Hold"
     "DROPPED" -> "Dropped"
     else -> "Watching"
+}
+
+@Composable
+private fun GenericTrackerOptionsContent(
+    provider: TrackerProvider,
+    entriesCount: Int,
+    options: com.anisync.android.tracker.TrackerServiceOptions,
+    isLoggedIn: Boolean,
+    isBusy: Boolean,
+    onUpdateOptions: ((com.anisync.android.tracker.TrackerServiceOptions) -> com.anisync.android.tracker.TrackerServiceOptions) -> Unit,
+    onSyncNow: () -> Unit,
+    onClearCache: () -> Unit,
+    onOpenClientId: (() -> Unit)?,
+    onRequestSignIn: () -> Unit,
+) {
+    Text(
+        text = "Configure ${provider.label} metadata preferences, library sync ($entriesCount cached entries), and OAuth options.",
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+    )
+
+    SectionLabel("Content & sync")
+    SettingsGroup {
+        SwitchSettingsItem(
+            title = "Auto-sync progress",
+            subtitle = "Automatically update progress on ${provider.label} after watching or reading >= 82%",
+            checked = options.autoSyncProgress,
+            onCheckedChange = { checked -> onUpdateOptions { it.copy(autoSyncProgress = checked) } },
+        )
+        SwitchSettingsItem(
+            title = "Prefer English titles",
+            subtitle = "Display English ${provider.label} titles when available",
+            checked = options.preferEnglishTitles,
+            onCheckedChange = { checked -> onUpdateOptions { it.copy(preferEnglishTitles = checked) } },
+        )
+        SwitchSettingsItem(
+            title = "Show mature results",
+            subtitle = "Include mature catalog entries on ${provider.label}",
+            checked = options.showAdultContent,
+            onCheckedChange = { checked -> onUpdateOptions { it.copy(showAdultContent = checked) } },
+        )
+
+        var showStatusSheet by remember { mutableStateOf(false) }
+        val statusOptions = listOf("CURRENT", "PLANNING", "COMPLETED", "PAUSED", "DROPPED")
+        SelectionSettingsItem(
+            title = "Default list status",
+            currentValue = simklStatusLabel(options.defaultStatus),
+            onClick = { showStatusSheet = true },
+        )
+        if (showStatusSheet) {
+            SettingsPickerSheet(
+                title = "Default list status",
+                items = statusOptions,
+                selected = options.defaultStatus,
+                itemLabel = { simklStatusLabel(it) },
+                onSelect = { chosen: String ->
+                    onUpdateOptions { it.copy(defaultStatus = chosen) }
+                    showStatusSheet = false
+                },
+                onDismiss = { showStatusSheet = false },
+            )
+        }
+    }
+
+    SectionLabel("Connection & storage")
+    SettingsGroup {
+        SettingsItem(
+            title = "Sync ${provider.label} library",
+            subtitle = when {
+                !isLoggedIn -> "Sign in above to sync your ${provider.label} lists"
+                isBusy -> "Syncing your ${provider.label} lists..."
+                else -> "Fetch latest tracked titles from ${provider.label}"
+            },
+            icon = Icons.Outlined.Sync,
+            onClick = { if (isLoggedIn) onSyncNow() else onRequestSignIn() },
+        )
+        onOpenClientId?.let { openCid ->
+            SettingsItem(
+                title = "Custom Client ID (Optional)",
+                subtitle = if (options.customClientId.isNotBlank()) "Custom ID set" else "Using built-in Yugen Client ID",
+                icon = Icons.Outlined.Tune,
+                onClick = openCid,
+            )
+        }
+        SettingsItem(
+            title = "Clear cached ${provider.label} library",
+            subtitle = "Remove locally cached lists without signing out",
+            icon = Icons.Outlined.DeleteOutline,
+            onClick = onClearCache,
+        )
+    }
+    Spacer(modifier = Modifier.height(8.dp))
 }
 

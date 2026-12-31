@@ -118,6 +118,7 @@ import javax.inject.Inject
 class ExtensionSettingsViewModel @Inject constructor(
     val repository: ExtensionRepository,
     val simklRepository: com.anisync.android.simkl.SimklRepository,
+    val trackerHubRepository: com.anisync.android.tracker.TrackerHubRepository,
     private val libraryRepository: com.anisync.android.domain.LibraryRepository,
     private val searchRepository: com.anisync.android.domain.SearchRepository
 ) : ViewModel() {
@@ -126,8 +127,19 @@ class ExtensionSettingsViewModel @Inject constructor(
     }
 
     suspend fun syncSimklProgressBySyntheticId(mediaId: Int, progress: Int) {
-        simklRepository.syncEpisodeProgressBySyntheticId(mediaId, progress)
+        trackerHubRepository.syncProgressBySyntheticId(mediaId, progress)
     }
+
+    suspend fun syncTrackerProgressBySyntheticId(mediaId: Int, progress: Int) {
+        trackerHubRepository.syncProgressBySyntheticId(mediaId, progress)
+    }
+
+    suspend fun resolveTrackerMatch(
+        provider: com.anisync.android.extension.TrackerProvider,
+        title: String,
+        mode: com.anisync.android.extension.AppContentMode,
+    ): com.anisync.android.tracker.TrackerMediaItem? =
+        trackerHubRepository.findBestMatch(provider, title, mode)
 
     /**
      * Resolves an extension card title to AniList using progressive keyword/variant fallback

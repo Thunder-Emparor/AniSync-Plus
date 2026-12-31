@@ -490,19 +490,26 @@ private fun MainNavHost(
         navController = navController,
         startDestination = startDestination,
         onMediaClick = { mediaId, sourceScreen ->
-            val resolvedSimkl = if (mediaId < 0) {
-                com.anisync.android.simkl.SimklRepository.resolveSyntheticMediaId(mediaId)
+            val ref = if (mediaId < 0) {
+                com.anisync.android.tracker.TrackerSyntheticRegistry.resolve(mediaId)
             } else null
-            if (resolvedSimkl != null) {
-                navController.navigateSafely(
+            when {
+                ref == null -> navController.navigateSafely(MediaDetails(mediaId, sourceScreen))
+                ref.provider == TrackerProvider.SIMKL -> navController.navigateSafely(
                     com.anisync.android.presentation.navigation.SimklDetails(
-                        simklId = resolvedSimkl.first,
-                        isMovie = resolvedSimkl.second,
+                        simklId = ref.externalId,
+                        isMovie = ref.mediaKind == AppContentMode.TV_MOVIE,
                         sourceScreen = sourceScreen,
                     )
                 )
-            } else {
-                navController.navigateSafely(MediaDetails(mediaId, sourceScreen))
+                else -> navController.navigateSafely(
+                    com.anisync.android.presentation.navigation.TrackerDetails(
+                        providerName = ref.provider.name,
+                        externalId = ref.externalId,
+                        mediaKindName = ref.mediaKind.name,
+                        sourceScreen = sourceScreen,
+                    )
+                )
             }
         },
         modifier = modifier

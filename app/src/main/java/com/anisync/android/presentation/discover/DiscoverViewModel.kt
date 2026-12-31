@@ -42,6 +42,7 @@ class DiscoverViewModel @Inject constructor(
     private val calendarRepository: CalendarRepository,
     private val detailsRepository: DetailsRepository,
     private val simklRepository: SimklRepository,
+    private val trackerHubRepository: com.anisync.android.tracker.TrackerHubRepository,
     private val appSettings: com.anisync.android.data.AppSettings,
     private val tabReselectBus: com.anisync.android.domain.TabReselectBus
 ) : ViewModel() {
@@ -242,6 +243,17 @@ class DiscoverViewModel @Inject constructor(
             return
         }
 
+        if (tracker != TrackerProvider.ANILIST) {
+            val extRes: Result<List<LibraryEntry>> = trackerHubRepository.fetchCatalog(tracker, section, mode)
+            when (section) {
+                DiscoverSection.TRENDING -> settle(key, type, section, extRes, keepOnError, { it.trending }, { f, v -> f.copy(trending = v) })
+                DiscoverSection.POPULAR -> settle(key, type, section, extRes, keepOnError, { it.popular }, { f, v -> f.copy(popular = v) })
+                DiscoverSection.NEWLY_ADDED -> settle(key, type, section, extRes, keepOnError, { it.newlyAdded }, { f, v -> f.copy(newlyAdded = v) })
+                else -> Unit
+            }
+            return
+        }
+
         val format = if (mode == AppContentMode.NOVEL) MediaFormat.NOVEL else null
         when (section) {
             DiscoverSection.TRENDING -> settle(
@@ -412,7 +424,7 @@ class DiscoverViewModel @Inject constructor(
         mode: AppContentMode = AppContentMode.ANIME,
         tracker: TrackerProvider = TrackerProvider.ANILIST,
     ): List<DiscoverSection> {
-        if (mode == AppContentMode.TV_MOVIE || tracker == TrackerProvider.SIMKL) {
+        if (mode == AppContentMode.TV_MOVIE || tracker != TrackerProvider.ANILIST) {
             return listOf(
                 DiscoverSection.TRENDING,
                 DiscoverSection.POPULAR,

@@ -88,8 +88,16 @@ fun ExtensionFallbackDetailsScreen(
         allExtensions.find { it.id == extensionId } ?: ExtensionItem(
             id = extensionId,
             name = extensionName,
-            type = if (isAnime) ExtensionType.ANIME else ExtensionType.MANGA,
-            engine = if (isAnime) ExtensionEngine.CLOUDSTREAM else ExtensionEngine.MIHON,
+            type = when {
+                isAnime -> ExtensionType.ANIME
+                extensionId.startsWith("lnreader_") -> ExtensionType.NOVEL
+                else -> ExtensionType.MANGA
+            },
+            engine = when {
+                isAnime -> ExtensionEngine.CLOUDSTREAM
+                extensionId.startsWith("lnreader_") -> ExtensionEngine.LNREADER
+                else -> ExtensionEngine.MIHON
+            },
             language = "EN",
             version = "v1"
         )
@@ -188,9 +196,11 @@ fun ExtensionFallbackDetailsScreen(
                 }
             }
         } else if (fallbackExt.type == ExtensionType.NOVEL || fallbackExt.engine == ExtensionEngine.LNREADER) {
+            viewModel.repository.rememberChapterSequence(fallbackExt.name, detail.items)
             val targetUrl = completedDl?.let { "local_novel://${it.localPath}" } ?: item.url
             onReadNovel(0, detail.title, item.number, fallbackExt.name, targetUrl)
         } else {
+            viewModel.repository.rememberChapterSequence(fallbackExt.name, detail.items)
             val targetUrl = completedDl?.let { "local_chapter://${it.localPath}" } ?: item.url
             onReadChapter(0, detail.title, item.number, fallbackExt.name, targetUrl)
         }

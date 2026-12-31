@@ -142,6 +142,9 @@ class MainActivity : AppCompatActivity() {
     lateinit var simklRepository: Lazy<com.anisync.android.simkl.SimklRepository>
 
     @Inject
+    lateinit var trackerHubRepository: Lazy<com.anisync.android.tracker.TrackerHubRepository>
+
+    @Inject
     lateinit var userOptionsRepository: Lazy<com.anisync.android.domain.UserOptionsRepository>
 
     @Inject
@@ -644,6 +647,35 @@ class MainActivity : AppCompatActivity() {
                         Toast.makeText(
                             this@MainActivity,
                             result.message.ifBlank { "Simkl sign-in failed" },
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            }
+            return
+        }
+
+        val yugenProvider = when (uri.host) {
+            "mal-auth" -> com.anisync.android.extension.TrackerProvider.MAL
+            "mangabaka-auth" -> com.anisync.android.extension.TrackerProvider.MANGABAKA
+            "shikimori-auth" -> com.anisync.android.extension.TrackerProvider.SHIKIMORI
+            else -> null
+        }
+        if (yugenProvider != null) {
+            val code = uri.getQueryParameter("code") ?: return
+            lifecycleScope.launch {
+                when (val result = trackerHubRepository.get().exchangeAuthCode(yugenProvider, code)) {
+                    is com.anisync.android.domain.Result.Success -> {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Signed in to ${yugenProvider.label} as ${result.data.name}",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    is com.anisync.android.domain.Result.Error -> {
+                        Toast.makeText(
+                            this@MainActivity,
+                            result.message.ifBlank { "${yugenProvider.label} sign-in failed" },
                             Toast.LENGTH_LONG
                         ).show()
                     }

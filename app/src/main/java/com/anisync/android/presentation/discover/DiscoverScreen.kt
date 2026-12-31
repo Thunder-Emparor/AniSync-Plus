@@ -729,17 +729,26 @@ private fun LazyListScope.discoverSection(
                     else -> stringResource(section.titleRes())
                 }
             }
+            state.isExternalTrackerMode -> {
+                val baseTitle = when (section) {
+                    DiscoverSection.TRENDING -> "Trending ${state.contentMode.label}"
+                    DiscoverSection.POPULAR -> "Popular ${state.contentMode.label}"
+                    DiscoverSection.NEWLY_ADDED -> "Recent & Top ${state.contentMode.label}"
+                    else -> stringResource(section.titleRes())
+                }
+                "$baseTitle · ${state.activeTracker.label}"
+            }
             else -> stringResource(section.titleRes())
         }
         Spacer(Modifier.height(32.dp))
         DiscoverSectionHeader(
             title = title,
-            actionLabel = if (!state.isSimklMode && section == DiscoverSection.AIRING_TODAY) {
+            actionLabel = if (!state.isExternalTrackerMode && section == DiscoverSection.AIRING_TODAY) {
                 stringResource(R.string.discover_browse_schedule)
             } else {
                 null
             },
-            onActionClick = if (state.isSimklMode) {
+            onActionClick = if (state.isExternalTrackerMode) {
                 null
             } else {
                 {

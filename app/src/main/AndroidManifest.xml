@@ -81,6 +81,15 @@
                 <data
                     android:scheme="anisync"
                     android:host="simkl-auth" />
+                <data
+                    android:scheme="anisync"
+                    android:host="mal-auth" />
+                <data
+                    android:scheme="anisync"
+                    android:host="mangabaka-auth" />
+                <data
+                    android:scheme="anisync"
+                    android:host="shikimori-auth" />
             </intent-filter>
              <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

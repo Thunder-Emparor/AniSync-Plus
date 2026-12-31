@@ -233,7 +233,9 @@ class SimklRepository @Inject constructor(
         get() = _accessToken.value.isNotBlank()
 
     fun effectiveClientId(): String =
-        _customClientId.value.trim().ifBlank { BuildConfig.SIMKL_CLIENT_ID.trim() }
+        _customClientId.value.trim()
+            .ifBlank { BuildConfig.SIMKL_CLIENT_ID.trim() }
+            .ifBlank { DEFAULT_PUBLIC_SIMKL_CLIENT_ID }
 
     fun effectiveClientSecret(): String =
         _customClientSecret.value.trim().ifBlank { BuildConfig.SIMKL_CLIENT_SECRET.trim() }
@@ -966,6 +968,8 @@ class SimklRepository @Inject constructor(
 
         const val REDIRECT_URI_APP = "anisync://simkl-auth"
         const val REDIRECT_URI_WEB = "https://ryanyuuki.github.io/anymex-login/"
+        private const val DEFAULT_PUBLIC_SIMKL_CLIENT_ID =
+            "78084c0f09bc5cfefd51c0f54335dcfd69ddda17f9a3c020cef8e71c0ad2e1bd"
         private const val KEY_ACCESS_TOKEN = "simkl_access_token"
         private const val KEY_CLIENT_ID = "simkl_client_id"
         private const val KEY_CLIENT_SECRET = "simkl_client_secret"

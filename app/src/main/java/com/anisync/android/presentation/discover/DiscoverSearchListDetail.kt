@@ -29,9 +29,22 @@ sealed interface SearchTarget {
 }
 
 internal fun SearchTarget.toPaneRoute(): Any = when (this) {
-    is SearchTarget.Media -> com.anisync.android.simkl.SimklRepository.resolveSyntheticMediaId(id)
-        ?.let { (simklId, isMovie) ->
-            com.anisync.android.presentation.navigation.SimklDetails(simklId, isMovie, SEARCH_PANE_SOURCE)
+    is SearchTarget.Media -> com.anisync.android.tracker.TrackerSyntheticRegistry.resolve(id)
+        ?.let { ref ->
+            if (ref.provider == com.anisync.android.extension.TrackerProvider.SIMKL) {
+                com.anisync.android.presentation.navigation.SimklDetails(
+                    ref.externalId,
+                    ref.mediaKind == com.anisync.android.extension.AppContentMode.TV_MOVIE,
+                    SEARCH_PANE_SOURCE,
+                )
+            } else {
+                com.anisync.android.presentation.navigation.TrackerDetails(
+                    ref.provider.name,
+                    ref.externalId,
+                    ref.mediaKind.name,
+                    SEARCH_PANE_SOURCE,
+                )
+            }
         }
         ?: MediaDetails(id, SEARCH_PANE_SOURCE)
     is SearchTarget.Character -> CharacterDetails(id)

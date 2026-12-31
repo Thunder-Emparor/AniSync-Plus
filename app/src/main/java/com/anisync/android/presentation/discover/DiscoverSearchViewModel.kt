@@ -59,6 +59,7 @@ class DiscoverSearchViewModel @Inject constructor(
     private val searchRepository: SearchRepository,
     private val detailsRepository: DetailsRepository,
     private val simklRepository: SimklRepository,
+    private val trackerHubRepository: com.anisync.android.tracker.TrackerHubRepository,
     private val appSettings: AppSettings,
     private val toastManager: ToastManager
 ) : ViewModel() {
@@ -286,46 +287,69 @@ class DiscoverSearchViewModel @Inject constructor(
         buckets: SearchBuckets,
         page: Int = 1
     ): Result<SearchEverythingResult> {
-        if (AppModeSync.isSimklActive && query.trim().length >= 2) {
-            return coroutineScope {
-                if (AppModeSync.activeContentMode.value == AppContentMode.TV_MOVIE) {
-                    val mv = async { simklRepository.searchMedia("movies", query, page) }
-                    val tv = async { simklRepository.searchMedia("tv", query, page) }
-                    val rMv = mv.await()
-                    val rTv = tv.await()
-                    if (rMv is Result.Error && rTv is Result.Error) {
-                        return@coroutineScope Result.Error(rMv.message)
-                    }
-                    val entries = buildList {
-                        val a = (rMv as? Result.Success)?.data.orEmpty()
-                        val b = (rTv as? Result.Success)?.data.orEmpty()
-                        val maxLen = maxOf(a.size, b.size)
-                        for (i in 0 until maxLen) {
-                            if (i < b.size) add(b[i].toLibraryEntry())
-                            if (i < a.size) add(a[i].toLibraryEntry())
+        val curTracker = AppModeSync.activeTracker.value
+        val curMode = AppModeSync.activeContentMode.value
+        if (curTracker != com.anisync.android.extension.TrackerProvider.ANILIST && query.trim().length >= 2) {
+            if (curTracker == com.anisync.android.extension.TrackerProvider.SIMKL || curMode == AppContentMode.TV_MOVIE) {
+                return coroutineScope {
+                    if (curMode == AppContentMode.TV_MOVIE) {
+                        val mv = async { simklRepository.searchMedia("movies", query, page) }
+                        val tv = async { simklRepository.searchMedia("tv", query, page) }
+                        val rMv = mv.await()
+                        val rTv = tv.await()
+                        if (rMv is Result.Error && rTv is Result.Error) {
+                            return@coroutineScope Result.Error(rMv.message)
                         }
-                    }
-                    Result.Success(
-                        SearchEverythingResult(
-                            anime = entries,
-                            animeTotal = entries.size,
-                            animeHasNextPage = false,
-                        )
-                    )
-                } else {
-                    when (val res = simklRepository.searchMedia("anime", query, page)) {
-                        is Result.Success -> {
-                            val entries = res.data.map { it.toLibraryEntry() }
-                            Result.Success(
-                                SearchEverythingResult(
-                                    anime = entries,
-                                    animeTotal = entries.size,
-                                    animeHasNextPage = false,
-                                )
+                        val entries = buildList {
+                            val a = (rMv as? Result.Success)?.data.orEmpty()
+                            val b = (rTv as? Result.Success)?.data.orEmpty()
+                            val maxLen = maxOf(a.size, b.size)
+                            for (i in 0 until maxLen) {
+                                if (i < b.size) add(b[i].toLibraryEntry())
+                                if (i < a.size) add(a[i].toLibraryEntry())
+                            }
+                        }
+                        Result.Success(
+                            SearchEverythingResult(
+                                anime = entries,
+                                animeTotal = entries.size,
+                                animeHasNextPage = false,
                             )
+                        )
+                    } else {
+                        when (val res = simklRepository.searchMedia("anime", query, page)) {
+                            is Result.Success -> {
+                                val entries = res.data.map { it.toLibraryEntry() }
+                                Result.Success(
+                                    SearchEverythingResult(
+                                        anime = entries,
+                                        animeTotal = entries.size,
+                                        animeHasNextPage = false,
+                                    )
+                                )
+                            }
+                            is Result.Error -> Result.Error(res.message)
                         }
-                        is Result.Error -> Result.Error(res.message)
                     }
+                }
+            }
+            if (curTracker.supports(curMode)) {
+                return when (val res = trackerHubRepository.search(curTracker, query, curMode)) {
+                    is Result.Success -> {
+                        val entries = res.data.map { it.toLibraryEntry() }
+                        val isAnimeResult = curMode == AppContentMode.ANIME
+                        Result.Success(
+                            SearchEverythingResult(
+                                anime = if (isAnimeResult) entries else emptyList(),
+                                animeTotal = if (isAnimeResult) entries.size else 0,
+                                manga = if (!isAnimeResult) entries else emptyList(),
+                                mangaTotal = if (!isAnimeResult) entries.size else 0,
+                                animeHasNextPage = false,
+                                mangaHasNextPage = false,
+                            )
+                        )
+                    }
+                    is Result.Error -> Result.Error(res.message)
                 }
             }
         }

@@ -119,6 +119,7 @@ fun ExtensionBrowseScreen(
     onBackClick: () -> Unit,
     onMediaClick: (Int) -> Unit,
     onSimklClick: (simklId: String, isMovie: Boolean) -> Unit = { _, _ -> },
+    onTrackerClick: (provider: com.anisync.android.extension.TrackerProvider, externalId: String, mode: com.anisync.android.extension.AppContentMode) -> Unit = { _, _, _ -> },
     onOpenFallbackDetails: (
         extensionId: String,
         extensionName: String,
@@ -198,7 +199,17 @@ fun ExtensionBrowseScreen(
             } else {
                 val isTvMoviePlugin = ext.engine == ExtensionEngine.CLOUDSTREAM &&
                     ext.streamCategory == ExtensionStreamCategory.TV_MOVIE
-                val useSimkl = isTvMoviePlugin || (activeIsAnime && AppModeSync.isSimklActive)
+                val currentTracker = AppModeSync.activeTracker.value
+                val targetMode = when {
+                    isTvMoviePlugin -> com.anisync.android.extension.AppContentMode.TV_MOVIE
+                    ext.type == com.anisync.android.extension.ExtensionType.NOVEL -> com.anisync.android.extension.AppContentMode.NOVEL
+                    activeIsAnime -> com.anisync.android.extension.AppContentMode.ANIME
+                    else -> com.anisync.android.extension.AppContentMode.MANGA
+                }
+                val useSimkl = isTvMoviePlugin || (activeIsAnime && currentTracker == com.anisync.android.extension.TrackerProvider.SIMKL)
+                val useYugenTracker = !useSimkl &&
+                    currentTracker != com.anisync.android.extension.TrackerProvider.ANILIST &&
+                    currentTracker.supports(targetMode)
                 resolvingCard = card
                 scope.launch {
                     if (useSimkl && viewModel.simklRepository.hasClientCredentials()) {
@@ -222,6 +233,23 @@ fun ExtensionBrowseScreen(
                         resolvingCard = null
                         onOpenFallbackDetails(ext.id, ext.name, activeIsAnime, card.url, card.title, card.coverUrl.orEmpty())
                         return@launch
+                    } else if (useYugenTracker) {
+                        val trackerMatch = viewModel.resolveTrackerMatch(currentTracker, card.title, targetMode)
+                        if (trackerMatch != null) {
+                            val synId = com.anisync.android.tracker.TrackerSyntheticRegistry.register(
+                                currentTracker,
+                                trackerMatch.externalId,
+                                trackerMatch.mediaKind,
+                            )
+                            viewModel.repository.rememberShowUrl(ext.id, synId, card.url, card.title)
+                            resolvingCard = null
+                            onTrackerClick(currentTracker, trackerMatch.externalId, trackerMatch.mediaKind)
+                            return@launch
+                        } else {
+                            resolvingCard = null
+                            onOpenFallbackDetails(ext.id, ext.name, activeIsAnime, card.url, card.title, card.coverUrl.orEmpty())
+                            return@launch
+                        }
                     }
 
                     when (val res = viewModel.resolveAniListMatch(card.title, activeIsAnime)) {

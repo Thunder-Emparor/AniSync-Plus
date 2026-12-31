@@ -361,8 +361,9 @@ class LnReaderEngine(
                 for (i in 0 until arr.length()) arr.optJSONObject(i)?.let(rawChapters::add)
             }
             if (meta?.hasParsePage == true) {
-                val totalPages = novel.optInt("totalPages", 1).coerceIn(1, 50)
-                for (p in 2..totalPages) {
+                val startPage = if (rawChapters.isEmpty()) 1 else 2
+                val totalPages = novel.optInt("totalPages", if (rawChapters.isEmpty()) 1 else 1).coerceIn(1, 50)
+                for (p in startPage..totalPages) {
                     val pageObj = call(pluginId, "parsePage", listOf(novelPath, p.toString())) as? JSONObject
                         ?: break
                     val pageArr = pageObj.optJSONArray("chapters") ?: break
@@ -412,7 +413,20 @@ class LnReaderEngine(
                     return@runCatching cachedFile.readText()
                 }
                 ensureLoaded(pluginId)
-                val html = call(pluginId, "parseChapter", listOf(chapterPath)) as? String
+                val raw = call(pluginId, "parseChapter", listOf(chapterPath))
+                val html = when (raw) {
+                    is String -> raw
+                    is JSONObject -> raw.optString("html")
+                        .ifBlank { raw.optString("content") }
+                        .ifBlank { raw.optString("body") }
+                        .ifBlank { raw.optString("text") }
+                    is JSONArray -> buildString {
+                        for (i in 0 until raw.length()) {
+                            append(raw.optString(i)).append('\n')
+                        }
+                    }
+                    else -> raw?.toString()
+                }?.takeIf { it.isNotBlank() }
                     ?: error("${extension.name}: Empty chapter body")
                 runCatching {
                     pruneChapterCacheIfNeeded()
@@ -519,8 +533,12 @@ class LnReaderEngine(
                     null,
                 )
                 loaded.await()
-                view.evaluateJavascript(hostJs, null)
-                view.evaluateJavascript(libsJs, null)
+                val hostEval = CompletableDeferred<String>()
+                view.evaluateJavascript(hostJs) { hostEval.complete(it ?: "") }
+                hostEval.await()
+                val libsEval = CompletableDeferred<String>()
+                view.evaluateJavascript(libsJs) { libsEval.complete(it ?: "") }
+                libsEval.await()
                 webView = view
                 view
             }

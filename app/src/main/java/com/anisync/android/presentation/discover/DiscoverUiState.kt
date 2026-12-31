@@ -100,6 +100,10 @@ data class DiscoverUiState(
     val isSimklMode: Boolean
         get() = activeTracker == com.anisync.android.extension.TrackerProvider.SIMKL ||
             contentMode == com.anisync.android.extension.AppContentMode.TV_MOVIE
+
+    val isExternalTrackerMode: Boolean
+        get() = activeTracker != com.anisync.android.extension.TrackerProvider.ANILIST ||
+            contentMode == com.anisync.android.extension.AppContentMode.TV_MOVIE
     /**
      * No rail has finished and none has anything to draw yet, which is the only time the screen
      * shows a shimmer. A tab coming back after its lifetime refreshes behind the rails it still has.

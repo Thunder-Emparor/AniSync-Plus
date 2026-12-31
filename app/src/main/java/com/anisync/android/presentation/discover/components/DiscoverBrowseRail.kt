@@ -124,9 +124,9 @@ fun DiscoverBrowseRail(
             horizontalArrangement = Arrangement.spacedBy(ConnectedToggleDefaults.Spacing)
         ) {
             val activeLabel = when (contentMode) {
-                AppContentMode.ANIME -> if (activeTracker == TrackerProvider.SIMKL) "Anime · Simkl" else stringResource(R.string.media_type_anime)
-                AppContentMode.MANGA -> stringResource(R.string.media_type_manga)
-                AppContentMode.NOVEL -> stringResource(R.string.media_type_novel)
+                AppContentMode.ANIME -> if (activeTracker == TrackerProvider.ANILIST) stringResource(R.string.media_type_anime) else "Anime · ${activeTracker.label}"
+                AppContentMode.MANGA -> if (activeTracker == TrackerProvider.ANILIST) stringResource(R.string.media_type_manga) else "Manga · ${activeTracker.label}"
+                AppContentMode.NOVEL -> if (activeTracker == TrackerProvider.ANILIST) stringResource(R.string.media_type_novel) else "Novel · ${activeTracker.label}"
                 AppContentMode.TV_MOVIE -> "TV & Movie"
             }
             val activeIcon = when (contentMode) {

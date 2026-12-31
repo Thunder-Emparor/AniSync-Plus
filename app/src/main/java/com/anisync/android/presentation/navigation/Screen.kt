@@ -612,3 +612,15 @@ data class SimklDetails(
     val isMovie: Boolean,
     val sourceScreen: String = ""
 )
+
+/**
+ * Unified AnymeX-style Details screen powered by Kitsu, MyAnimeList, MangaBaka, or Shikimori
+ * metadata + library sync + CloudStream/Mihon/LNReader extension sources.
+ */
+@Serializable
+data class TrackerDetails(
+    val providerName: String,
+    val externalId: String,
+    val mediaKindName: String,
+    val sourceScreen: String = ""
+)

@@ -379,6 +379,7 @@ fun MediaDetailsScreen(
             val details = shownDetails
             val isNovel = !isAnime && (
                 details?.format.equals("NOVEL", ignoreCase = true) ||
+                    details?.format.equals("Light Novel", ignoreCase = true) ||
                     com.anisync.android.extension.AppModeSync.isNovelMode
                 )
             val installedSources = remember(allExtensions, isAnime, isNovel, showNsfwExtensions) {
@@ -476,6 +477,7 @@ fun MediaDetailsScreen(
                             }
                         }
                     } else if (isNovel || src.type == com.anisync.android.extension.ExtensionType.NOVEL) {
+                        extViewModel.repository.rememberChapterSequence(src.name, onlineItems)
                         val targetChapterUrl = completedDl?.let { "local_novel://${it.localPath}" } ?: item.url
                         onReadNovel(
                             targetId,
@@ -485,6 +487,7 @@ fun MediaDetailsScreen(
                             targetChapterUrl
                         )
                     } else {
+                        extViewModel.repository.rememberChapterSequence(src.name, onlineItems)
                         val targetChapterUrl = completedDl?.let { "local_chapter://${it.localPath}" } ?: item.url
                         onReadChapter(
                             targetId,

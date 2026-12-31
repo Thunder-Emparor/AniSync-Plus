@@ -670,9 +670,17 @@ class AppSettings @Inject constructor(
 
     private val _contentMode = MutableStateFlow(
         run {
-            val savedTracker = prefs.getString(KEY_PREFERRED_ANIME_TRACKER, null)
+            val savedAnimeTracker = prefs.getString(KEY_PREFERRED_ANIME_TRACKER, null)
             AppModeSync.preferredAnimeTracker.value =
-                TrackerProvider.entries.firstOrNull { it.name == savedTracker }
+                TrackerProvider.entries.firstOrNull { it.name == savedAnimeTracker }
+                    ?: TrackerProvider.ANILIST
+            val savedMangaTracker = prefs.getString(KEY_PREFERRED_MANGA_TRACKER, null)
+            AppModeSync.preferredMangaTracker.value =
+                TrackerProvider.entries.firstOrNull { it.name == savedMangaTracker }
+                    ?: TrackerProvider.ANILIST
+            val savedNovelTracker = prefs.getString(KEY_PREFERRED_NOVEL_TRACKER, null)
+            AppModeSync.preferredNovelTracker.value =
+                TrackerProvider.entries.firstOrNull { it.name == savedNovelTracker }
                     ?: TrackerProvider.ANILIST
             val saved = prefs.getString(KEY_APP_CONTENT_MODE, null)
             AppContentMode.entries.firstOrNull { it.name == saved }
@@ -1584,6 +1592,8 @@ class AppSettings @Inject constructor(
         }
         prefs.edit()
             .putString(KEY_PREFERRED_ANIME_TRACKER, AppModeSync.preferredAnimeTracker.value.name)
+            .putString(KEY_PREFERRED_MANGA_TRACKER, AppModeSync.preferredMangaTracker.value.name)
+            .putString(KEY_PREFERRED_NOVEL_TRACKER, AppModeSync.preferredNovelTracker.value.name)
             .apply()
         val mediaType = if (syncedMode == AppContentMode.ANIME || syncedMode == AppContentMode.TV_MOVIE) {
             MediaType.ANIME
@@ -1969,6 +1979,8 @@ companion object {
         private const val KEY_DISCOVER_MEDIA_TYPE_MANGA = "discover_media_type_manga"
         private const val KEY_APP_CONTENT_MODE = "app_content_mode"
         private const val KEY_PREFERRED_ANIME_TRACKER = "preferred_anime_tracker"
+        private const val KEY_PREFERRED_MANGA_TRACKER = "preferred_manga_tracker"
+        private const val KEY_PREFERRED_NOVEL_TRACKER = "preferred_novel_tracker"
         private const val KEY_FORUM_FEED = "forum_feed"
         private const val KEY_FORUM_SECTIONS = "forum_sections"
         private const val KEY_FORUM_HIDDEN_SECTIONS = "forum_hidden_sections"

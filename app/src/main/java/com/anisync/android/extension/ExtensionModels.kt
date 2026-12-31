@@ -24,7 +24,17 @@ enum class AppContentMode(val label: String) {
 
 enum class TrackerProvider(val label: String) {
     ANILIST("AniList"),
-    SIMKL("Simkl")
+    KITSU("Kitsu"),
+    MAL("MAL"),
+    MANGABAKA("MangaBaka"),
+    SHIKIMORI("Shikimori"),
+    SIMKL("Simkl");
+
+    fun supports(mode: AppContentMode): Boolean = when (this) {
+        ANILIST, KITSU, MAL, SHIKIMORI -> mode != AppContentMode.TV_MOVIE
+        MANGABAKA -> mode == AppContentMode.MANGA || mode == AppContentMode.NOVEL
+        SIMKL -> mode == AppContentMode.ANIME || mode == AppContentMode.TV_MOVIE
+    }
 }
 
 enum class ExtensionStreamCategory(val label: String) {
@@ -250,21 +260,53 @@ data class PlayerSettingsConfig(
 )
 
 @Serializable
+data class NovelReplacementRule(
+    val pattern: String,
+    val replacement: String,
+    val isRegex: Boolean = false,
+)
+
+@Serializable
+data class NovelTextBookmark(
+    val id: String,
+    val chapterUrl: String,
+    val chapterNumber: Int,
+    val chapterTitle: String,
+    val blockIndex: Int,
+    val snippet: String,
+    val note: String = "",
+    val highlightColorHex: String? = null, // null = bookmark only; non-null = highlighted passage
+    val createdAtMs: Long = 0L,
+)
+
+@Serializable
 data class NovelSettingsConfig(
     val fontSizeSp: Float = 18f,
     val lineHeightMultiplier: Float = 1.65f,
     val letterSpacingEm: Float = 0.0f,
     val paragraphSpacingDp: Float = 14f,
     val horizontalPaddingDp: Float = 20f,
+    val verticalPaddingDp: Float = 18f,
     val fontFamily: String = "Serif",
     val textAlign: String = "Left",
     val themePreset: String = "App Theme",
+    val backgroundOpacity: Float = 1.0f,
+    val paginatedMode: Boolean = false,
     val keepScreenOn: Boolean = true,
     val volumeKeysScroll: Boolean = true,
+    val tapToScroll: Boolean = true,
+    val swipeGestures: Boolean = false,
+    val overscrollToChapter: Boolean = true,
     val showFocusFooter: Boolean = true,
+    val showBatteryAndTime: Boolean = true,
+    val autoHideControls: Boolean = true,
     val autoScrollSpeed: Float = 2.5f,
+    val ttsEnabled: Boolean = false,
     val ttsSpeechRate: Float = 1.0f,
+    val ttsPitch: Float = 1.0f,
+    val ttsAutoAdvance: Boolean = true,
     val cleanText: Boolean = false,
+    val replacementRules: List<NovelReplacementRule> = emptyList(),
 )
 
 @Serializable
@@ -418,6 +460,8 @@ object AppModeSync {
     val extensionModeActive = MutableStateFlow(false)
     val activeTracker = MutableStateFlow(TrackerProvider.ANILIST)
     val preferredAnimeTracker = MutableStateFlow(TrackerProvider.ANILIST)
+    val preferredMangaTracker = MutableStateFlow(TrackerProvider.ANILIST)
+    val preferredNovelTracker = MutableStateFlow(TrackerProvider.ANILIST)
 
     val isNovelMode: Boolean
         get() = activeContentMode.value == AppContentMode.NOVEL
@@ -436,27 +480,38 @@ object AppModeSync {
         }
         activeTracker.value = when (mode) {
             AppContentMode.TV_MOVIE -> TrackerProvider.SIMKL
-            AppContentMode.MANGA, AppContentMode.NOVEL -> TrackerProvider.ANILIST
-            AppContentMode.ANIME -> preferredAnimeTracker.value
+            AppContentMode.ANIME -> preferredAnimeTracker.value.takeIf { it.supports(mode) } ?: TrackerProvider.ANILIST
+            AppContentMode.MANGA -> preferredMangaTracker.value.takeIf { it.supports(mode) } ?: TrackerProvider.ANILIST
+            AppContentMode.NOVEL -> preferredNovelTracker.value.takeIf { it.supports(mode) } ?: TrackerProvider.ANILIST
         }
     }
 
     fun onTrackerSelected(provider: TrackerProvider) {
         activeTracker.value = provider
-        when (provider) {
-            TrackerProvider.SIMKL -> {
-                if (activeContentMode.value == AppContentMode.ANIME) {
-                    preferredAnimeTracker.value = TrackerProvider.SIMKL
-                } else if (activeContentMode.value != AppContentMode.TV_MOVIE) {
-                    onContentModeChanged(AppContentMode.TV_MOVIE)
-                }
+        if (provider.supports(AppContentMode.ANIME)) {
+            if (activeContentMode.value == AppContentMode.ANIME || provider != TrackerProvider.SIMKL) {
+                preferredAnimeTracker.value = provider
             }
-            TrackerProvider.ANILIST -> {
-                if (activeContentMode.value == AppContentMode.ANIME) {
-                    preferredAnimeTracker.value = TrackerProvider.ANILIST
-                } else if (activeContentMode.value == AppContentMode.TV_MOVIE) {
-                    onContentModeChanged(AppContentMode.ANIME)
-                }
+        }
+        if (provider.supports(AppContentMode.MANGA)) {
+            preferredMangaTracker.value = provider
+        }
+        if (provider.supports(AppContentMode.NOVEL)) {
+            preferredNovelTracker.value = provider
+        }
+
+        val current = activeContentMode.value
+        if (!provider.supports(current)) {
+            val targetMode = when (provider) {
+                TrackerProvider.SIMKL -> AppContentMode.TV_MOVIE
+                TrackerProvider.MANGABAKA -> AppContentMode.MANGA
+                else -> AppContentMode.ANIME
+            }
+            activeContentMode.value = targetMode
+            activeLibraryType.value = if (targetMode == AppContentMode.ANIME || targetMode == AppContentMode.TV_MOVIE) {
+                com.anisync.android.type.MediaType.ANIME
+            } else {
+                com.anisync.android.type.MediaType.MANGA
             }
         }
     }
