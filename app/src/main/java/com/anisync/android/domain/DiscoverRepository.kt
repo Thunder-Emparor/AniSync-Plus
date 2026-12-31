@@ -13,28 +13,28 @@ interface DiscoverRepository {
      * @param type Media type (ANIME or MANGA)
      * @return List of trending entries or error
      */
-    suspend fun getTrending(type: MediaType): Result<List<LibraryEntry>>
+    suspend fun getTrending(type: MediaType, format: MediaFormat? = null): Result<List<LibraryEntry>>
 
     /**
      * Get popular (all-time) media by type.
      * @param type Media type (ANIME or MANGA)
      * @return List of popular entries or error
      */
-    suspend fun getPopular(type: MediaType): Result<List<LibraryEntry>>
+    suspend fun getPopular(type: MediaType, format: MediaFormat? = null): Result<List<LibraryEntry>>
 
     /**
      * Get upcoming/not-yet-released media by type.
      * @param type Media type (ANIME or MANGA)
      * @return List of upcoming entries or error
      */
-    suspend fun getUpcoming(type: MediaType): Result<List<LibraryEntry>>
+    suspend fun getUpcoming(type: MediaType, format: MediaFormat? = null): Result<List<LibraryEntry>>
 
     /**
      * Get TBA (To Be Announced) media by type.
      * @param type Media type (ANIME or MANGA)
      * @return List of TBA entries or error
      */
-    suspend fun getTBA(type: MediaType): Result<List<LibraryEntry>>
+    suspend fun getTBA(type: MediaType, format: MediaFormat? = null): Result<List<LibraryEntry>>
 
     /**
      * Every not-yet-released entry in one call, tagged UPCOMING when AniList gave it a season and
@@ -42,14 +42,14 @@ interface DiscoverRepository {
      * for the section grids, which page each half on its own.
      * @param type Media type (ANIME or MANGA)
      */
-    suspend fun getNotYetReleased(type: MediaType): Result<List<LibraryEntry>>
+    suspend fun getNotYetReleased(type: MediaType, format: MediaFormat? = null): Result<List<LibraryEntry>>
 
     /**
      * Media that is actively coming out (status RELEASING), most trending first. Discover uses it
      * on the Manga tab, where the airing timeline has no counterpart.
      * @param type Media type (ANIME or MANGA)
      */
-    suspend fun getReleasing(type: MediaType): Result<List<LibraryEntry>>
+    suspend fun getReleasing(type: MediaType, format: MediaFormat? = null): Result<List<LibraryEntry>>
 
     /**
      * Get newly added media by type — the entries most recently added to AniList
@@ -57,7 +57,7 @@ interface DiscoverRepository {
      * @param type Media type (ANIME or MANGA)
      * @return List of newly added entries or error
      */
-    suspend fun getNewlyAdded(type: MediaType): Result<List<LibraryEntry>>
+    suspend fun getNewlyAdded(type: MediaType, format: MediaFormat? = null): Result<List<LibraryEntry>>
 
     /**
      * Get recently published reviews across AniList.

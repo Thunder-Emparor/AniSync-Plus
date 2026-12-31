@@ -99,6 +99,7 @@ import com.anisync.android.data.AppSettings
 import com.anisync.android.data.NavBarStyle
 import com.anisync.android.data.WhatsNewItem
 import com.anisync.android.domain.MainTab
+import com.anisync.android.extension.AppContentMode
 import com.anisync.android.presentation.components.SupportPromptCard
 import com.anisync.android.presentation.components.rememberActiveWhatsNew
 import com.anisync.android.presentation.components.alert.LocalRateLimitMonitor
@@ -355,7 +356,7 @@ fun MainScreen(
     val navBarCornerRadius by viewModel.navBarCornerRadius.collectAsStateWithLifecycle()
     val navTabOrder by viewModel.navTabOrder.collectAsStateWithLifecycle()
     val hiddenNavTabs by viewModel.hiddenNavTabs.collectAsStateWithLifecycle()
-    val activeMediaType by viewModel.activeMediaType.collectAsStateWithLifecycle()
+    val activeContentMode by viewModel.activeContentMode.collectAsStateWithLifecycle()
     val navBarSuppressor = remember { MainNavBarSuppressor() }
 
     // Cold-launch restore: open on the tab pinned under Open on, or else the tab the user
@@ -442,8 +443,8 @@ fun MainScreen(
                     navBarCornerRadius = navBarCornerRadius,
                     navTabOrder = navTabOrder,
                     hiddenNavTabs = hiddenNavTabs,
-                    activeMediaType = activeMediaType,
-                    onSelectMediaType = viewModel::switchAppMediaMode,
+                    activeContentMode = activeContentMode,
+                    onSelectContentMode = viewModel::switchAppContentMode,
                     onHaloComingSoon = viewModel::showHaloComingSoon,
                     onTabSelected = viewModel::onMainTabSelected,
                     onTabTapped = viewModel::onTabTapped,
@@ -458,8 +459,8 @@ fun MainScreen(
                     unreadNotificationCount = unreadNotificationCount,
                     navTabOrder = navTabOrder,
                     hiddenNavTabs = hiddenNavTabs,
-                    activeMediaType = activeMediaType,
-                    onSelectMediaType = viewModel::switchAppMediaMode,
+                    activeContentMode = activeContentMode,
+                    onSelectContentMode = viewModel::switchAppContentMode,
                     onHaloComingSoon = viewModel::showHaloComingSoon,
                     onTabSelected = viewModel::onMainTabSelected,
                     onTabTapped = viewModel::onTabTapped,
@@ -505,8 +506,8 @@ private fun CompactNavLayout(
     navBarCornerRadius: Float,
     navTabOrder: List<String>,
     hiddenNavTabs: Set<String>,
-    activeMediaType: com.anisync.android.type.MediaType,
-    onSelectMediaType: (com.anisync.android.type.MediaType) -> Unit,
+    activeContentMode: AppContentMode,
+    onSelectContentMode: (AppContentMode) -> Unit,
     onHaloComingSoon: (String) -> Unit,
     onTabSelected: (String) -> Unit,
     onTabTapped: (MainTab, Boolean) -> Unit,
@@ -597,8 +598,8 @@ private fun CompactNavLayout(
 
             HaloOneThumbSwitcher(
                 visible = showHalo,
-                activeMediaType = activeMediaType,
-                onSelectMediaType = onSelectMediaType,
+                activeContentMode = activeContentMode,
+                onSelectContentMode = onSelectContentMode,
                 onComingSoon = onHaloComingSoon,
                 bottomClearance = barInset,
             )
@@ -623,8 +624,8 @@ private fun RailNavLayout(
     unreadNotificationCount: Int,
     navTabOrder: List<String>,
     hiddenNavTabs: Set<String>,
-    activeMediaType: com.anisync.android.type.MediaType,
-    onSelectMediaType: (com.anisync.android.type.MediaType) -> Unit,
+    activeContentMode: AppContentMode,
+    onSelectContentMode: (AppContentMode) -> Unit,
     onHaloComingSoon: (String) -> Unit,
     onTabSelected: (String) -> Unit,
     onTabTapped: (MainTab, Boolean) -> Unit,
@@ -672,8 +673,8 @@ private fun RailNavLayout(
         }
         HaloOneThumbSwitcher(
             visible = showHaloRail,
-            activeMediaType = activeMediaType,
-            onSelectMediaType = onSelectMediaType,
+            activeContentMode = activeContentMode,
+            onSelectContentMode = onSelectContentMode,
             onComingSoon = onHaloComingSoon,
             bottomClearance = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
         )

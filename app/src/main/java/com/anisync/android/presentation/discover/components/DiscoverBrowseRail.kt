@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Domain
@@ -39,6 +40,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.anisync.android.R
+import com.anisync.android.extension.AppContentMode
 import com.anisync.android.presentation.components.ConnectedToggleDefaults
 import com.anisync.android.presentation.components.ConnectedToggleSegment
 import com.anisync.android.presentation.components.MediaTypeToggle
@@ -64,16 +66,23 @@ enum class BrowseChip {
  * the axes a manga reader actually browses by, both of which the search filters already model
  * (`countryOfOrigin` and `format`).
  */
-fun browseChipsFor(type: MediaType): List<BrowseChip> = if (type == MediaType.ANIME) {
-    listOf(
+fun browseChipsFor(
+    type: MediaType,
+    contentMode: AppContentMode = if (type == MediaType.ANIME) AppContentMode.ANIME else AppContentMode.MANGA
+): List<BrowseChip> = when (contentMode) {
+    AppContentMode.ANIME -> listOf(
         BrowseChip.SEASONAL,
         BrowseChip.GENRES,
         BrowseChip.TOP_100,
         BrowseChip.SCHEDULE,
         BrowseChip.STUDIOS
     )
-} else {
-    listOf(
+    AppContentMode.NOVEL -> listOf(
+        BrowseChip.LIGHT_NOVELS,
+        BrowseChip.GENRES,
+        BrowseChip.TOP_100
+    )
+    AppContentMode.MANGA -> listOf(
         BrowseChip.GENRES,
         BrowseChip.MANHWA,
         BrowseChip.MANHUA,
@@ -83,11 +92,9 @@ fun browseChipsFor(type: MediaType): List<BrowseChip> = if (type == MediaType.AN
 }
 
 /**
- * The row under the search bar: a labelled Anime/Manga switch, then the browse chips.
+ * The row under the search bar: a labelled mode/extensions switch, then the browse chips.
  *
- * The old screen spent a whole row plus its padding on a two-way toggle and left every browse axis
- * buried in the search overlay's filter sheets. This carries both in one rail, matching the shape
- * the Library screen already uses for its own list rail.
+ * Keeps the active Halo mode (Anime, Manga or Novel) beside Extensions.
  */
 @Composable
 fun DiscoverBrowseRail(
@@ -95,6 +102,7 @@ fun DiscoverBrowseRail(
     onMediaTypeChange: (MediaType) -> Unit,
     onChipClick: (BrowseChip) -> Unit,
     modifier: Modifier = Modifier,
+    contentMode: AppContentMode = if (mediaType == MediaType.ANIME) AppContentMode.ANIME else AppContentMode.MANGA,
     extensionModeActive: Boolean = false,
     onExtensionModeChange: (Boolean) -> Unit = {}
 ) {
@@ -103,17 +111,23 @@ fun DiscoverBrowseRail(
         modifier = modifier.fillMaxWidth().height(MediaTypeToggleHeight),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Dynamic Discovery Toggle synced with Library Mode:
-        // Keeps the active Library type (Anime or Manga) and replaces the opposite tab with Extension Mode.
+        // Dynamic Discovery Toggle synced with active Halo mode (Anime, Manga or Novel):
         Row(
             modifier = Modifier.padding(start = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(ConnectedToggleDefaults.Spacing)
         ) {
-            val activeLabel = stringResource(
-                if (mediaType == MediaType.ANIME) R.string.media_type_anime else R.string.media_type_manga
-            )
+            val activeLabel = when (contentMode) {
+                AppContentMode.ANIME -> stringResource(R.string.media_type_anime)
+                AppContentMode.MANGA -> stringResource(R.string.media_type_manga)
+                AppContentMode.NOVEL -> stringResource(R.string.media_type_novel)
+            }
+            val activeIcon = when (contentMode) {
+                AppContentMode.ANIME -> Icons.Default.Tv
+                AppContentMode.MANGA -> Icons.AutoMirrored.Filled.MenuBook
+                AppContentMode.NOVEL -> Icons.Default.Bookmark
+            }
             ConnectedToggleSegment(
-                icon = if (mediaType == MediaType.ANIME) Icons.Default.Tv else Icons.AutoMirrored.Filled.MenuBook,
+                icon = activeIcon,
                 label = activeLabel,
                 selected = !extensionModeActive,
                 leading = true,
@@ -141,7 +155,7 @@ fun DiscoverBrowseRail(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Spacer(Modifier.width(8.dp))
-                browseChipsFor(mediaType).forEach { chip ->
+                browseChipsFor(mediaType, contentMode).forEach { chip ->
                     BrowseChipItem(chip = chip, onClick = { onChipClick(chip) })
                 }
             }

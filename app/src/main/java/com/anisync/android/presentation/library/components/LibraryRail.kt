@@ -1,5 +1,9 @@
 package com.anisync.android.presentation.library.components
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
@@ -13,8 +17,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import com.anisync.android.domain.LibraryStatus
-import com.anisync.android.presentation.components.MediaTypeToggle
-import com.anisync.android.presentation.components.PinnedRail
 import com.anisync.android.presentation.components.RailChip
 import com.anisync.android.presentation.library.LibraryTab
 import com.anisync.android.presentation.util.toListIcon
@@ -24,15 +26,10 @@ import com.anisync.android.ui.theme.ListIndicatorKind
 import com.anisync.android.ui.theme.listIndicatorColor
 
 /**
- * One pinned row carrying both "which library" and "which list".
+ * Horizontal scrollable row carrying the viewer's Library status tabs.
  *
- * The shipped screen spent two full rows on these — a full-width Anime/Manga group and a tab row —
- * for 114dp of chrome that never scrolled away. They answer the same question at different
- * granularities, so they share a row here: the type toggle is pinned at the start, the lists scroll
- * under it, and the overflow button pinned at the end opens the full list manager.
- *
- * The selected chip is tinted with its own list colour, the same palette the corner indicators and
- * the list-manager badges use, so a list is recognisable by hue anywhere in the app.
+ * The legacy Anime/Manga switcher toggle was removed so switching between Anime, Manga and
+ * Novel is handled seamlessly via the Halo switcher without consuming rail width.
  */
 @Composable
 fun LibraryRail(
@@ -41,7 +38,7 @@ fun LibraryRail(
     mediaType: MediaType,
     counts: Map<String, Int>,
     onTabClick: (Int) -> Unit,
-    onMediaTypeChange: (MediaType) -> Unit,
+    @Suppress("UNUSED_PARAMETER") onMediaTypeChange: (MediaType) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val listState = rememberLazyListState()
@@ -54,11 +51,11 @@ fun LibraryRail(
         }
     }
 
-    PinnedRail(
-        pinned = { MediaTypeToggle(selected = mediaType, onSelect = onMediaTypeChange) },
-        listState = listState,
-        pinnedInsetEstimate = 200.dp,
-        modifier = modifier
+    LazyRow(
+        state = listState,
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = modifier.fillMaxWidth()
     ) {
         itemsIndexed(tabs, key = { _, tab -> tab.toId() }) { index, tab ->
             LibraryRailChip(

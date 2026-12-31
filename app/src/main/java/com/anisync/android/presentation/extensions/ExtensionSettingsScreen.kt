@@ -30,14 +30,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Power
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SystemUpdateAlt
@@ -91,6 +95,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LifecycleEventEffect
 import coil3.compose.AsyncImage
 import com.anisync.android.domain.getOrNull
+import com.anisync.android.extension.AppContentMode
 import com.anisync.android.extension.AppModeSync
 import com.anisync.android.extension.ExtensionEngine
 import com.anisync.android.extension.ExtensionIconRequest
@@ -205,10 +210,16 @@ fun ExtensionSettingsScreen(
     val repos by repository.repos.collectAsState()
     val extensions by repository.extensions.collectAsState()
     val showNsfw by repository.showNsfwExtensions.collectAsState()
-    val activeMediaType by AppModeSync.activeLibraryType.collectAsState()
+    val activeContentMode by AppModeSync.activeContentMode.collectAsState()
 
-    var selectedType by remember(activeMediaType) {
-        mutableStateOf(if (activeMediaType == MediaType.MANGA) ExtensionType.MANGA else ExtensionType.ANIME)
+    var selectedType by remember(activeContentMode) {
+        mutableStateOf(
+            when (activeContentMode) {
+                AppContentMode.ANIME -> ExtensionType.ANIME
+                AppContentMode.MANGA -> ExtensionType.MANGA
+                AppContentMode.NOVEL -> ExtensionType.NOVEL
+            }
+        )
     }
     var selectedTab by remember { mutableIntStateOf(0) } // 0=Installed, 1=Available
     var categoryFilter by remember { mutableIntStateOf(0) } // 0=All, 1=General, 2=NSFW
@@ -327,7 +338,7 @@ fun ExtensionSettingsScreen(
                             }
                             isSyncingRepos = false
                             val feedback = when {
-                                typeRepos.isEmpty() -> "Tap + to add a CloudStream or Mihon repo first"
+                                typeRepos.isEmpty() -> "Tap the folder icon to add a repo first"
                                 errors.isNotEmpty() -> "Sync error: ${errors.first()}"
                                 else -> "Synced $total extensions across ${typeRepos.size} repo(s)"
                             }
@@ -361,51 +372,58 @@ fun ExtensionSettingsScreen(
                         .adaptiveReadingWidth(),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    // Engine Toggle (CloudStream / Mihon) in native M3 surface pill
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
+                    // AnymeX Image 5 Type Pill Bar: Anime (Movies), Manga (Book), Novel (Bookmark)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            listOf(
-                                ExtensionType.ANIME to "CloudStream (Anime/TV)",
-                                ExtensionType.MANGA to "Mihon (Manga)",
-                            ).forEach { (type, label) ->
-                                val selected = selectedType == type
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = if (selected) {
-                                        MaterialTheme.colorScheme.secondaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainer
+                        val typeOptions = listOf(
+                            Triple(ExtensionType.ANIME, "Anime", Icons.Default.Movie),
+                            Triple(ExtensionType.MANGA, "Manga", Icons.AutoMirrored.Filled.MenuBook),
+                            Triple(ExtensionType.NOVEL, "Novel", Icons.Default.Bookmark),
+                        )
+                        typeOptions.forEach { (type, label, icon) ->
+                            val selected = selectedType == type
+                            Surface(
+                                shape = CircleShape,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
+                                modifier = Modifier
+                                    .weight(if (selected) 1.7f else 0.85f)
+                                    .height(48.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        selectedType = type
+                                        selectedLanguage = "ALL"
+                                        categoryFilter = 0
                                     },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .clickable {
-                                            selectedType = type
-                                            selectedLanguage = "ALL"
-                                            categoryFilter = 0
-                                        },
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
                                 ) {
-                                    Box(
-                                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = label,
+                                        tint = if (selected) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                    if (selected) {
+                                        Spacer(Modifier.width(8.dp))
                                         Text(
                                             text = label,
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (selected) {
-                                                MaterialTheme.colorScheme.onSecondaryContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -415,20 +433,68 @@ fun ExtensionSettingsScreen(
                         }
                     }
 
-                    // Search Bar matching native M3 pill
+                    // AnymeX Image 5 Installed / Available Weighted Pill Row
+                    val installedCount = allTypeExts.count {
+                        it.status != ExtensionStatus.AVAILABLE && (showNsfw || !it.isNsfw)
+                    }
+                    val availableCount = allTypeExts.count {
+                        it.status == ExtensionStatus.AVAILABLE && (showNsfw || !it.isNsfw)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val statusOptions = listOf(
+                            0 to "Installed ($installedCount)",
+                            1 to "Available ($availableCount)",
+                        )
+                        statusOptions.forEach { (tabIdx, label) ->
+                            val selected = selectedTab == tabIdx
+                            Surface(
+                                shape = CircleShape,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
+                                modifier = Modifier
+                                    .weight(if (selected) 1.45f else 1f)
+                                    .height(48.dp)
+                                    .clip(CircleShape)
+                                    .clickable { selectedTab = tabIdx },
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.onSecondaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // AnymeX Image 5 Stadium Search Bar with inline Folder (Repo) + Translate (Language) buttons
                     Surface(
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp),
+                            .height(52.dp),
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(horizontal = 14.dp),
+                                .padding(start = 16.dp, end = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Search,
@@ -439,13 +505,11 @@ fun ExtensionSettingsScreen(
                             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                                 if (searchQuery.isEmpty()) {
                                     Text(
-                                        text = if (selectedType == ExtensionType.ANIME) {
-                                            "Search CloudStream extensions..."
-                                        } else {
-                                            "Search Mihon extensions..."
-                                        },
+                                        text = "Search extensions...",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                                 BasicTextField(
@@ -462,57 +526,144 @@ fun ExtensionSettingsScreen(
                             if (searchQuery.isNotEmpty()) {
                                 IconButton(
                                     onClick = { searchQuery = "" },
-                                    modifier = Modifier.size(28.dp),
+                                    modifier = Modifier.size(34.dp),
                                 ) {
                                     Icon(Icons.Default.Close, contentDescription = "Clear", modifier = Modifier.size(18.dp))
+                                }
+                            }
+                            IconButton(
+                                onClick = { showRepoDialog = true },
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CreateNewFolder,
+                                    contentDescription = "Manage Repositories",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            Box {
+                                IconButton(
+                                    onClick = { showLanguageMenu = true },
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Translate,
+                                        contentDescription = "Filter by language",
+                                        tint = if (selectedLanguage != "ALL") {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = showLanguageMenu,
+                                    onDismissRequest = { showLanguageMenu = false },
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("All Languages") },
+                                        trailingIcon = {
+                                            if (selectedLanguage == "ALL") Icon(Icons.Default.Check, null)
+                                        },
+                                        onClick = {
+                                            selectedLanguage = "ALL"
+                                            showLanguageMenu = false
+                                        },
+                                    )
+                                    if (availableLanguages.isNotEmpty()) HorizontalDivider()
+                                    availableLanguages.forEach { lang ->
+                                        DropdownMenuItem(
+                                            text = { Text(lang) },
+                                            trailingIcon = {
+                                                if (selectedLanguage == lang) Icon(Icons.Default.Check, null)
+                                            },
+                                            onClick = {
+                                                selectedLanguage = lang
+                                                showLanguageMenu = false
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
 
-                    // Installed / Available Tab Switcher
+                    // AnymeX Image 5 Single Horizontal Provider / Category Filter Row
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        val installedCount = allTypeExts.count {
-                            it.status != ExtensionStatus.AVAILABLE && (showNsfw || !it.isNsfw)
-                        }
-                        val availableCount = allTypeExts.count {
-                            it.status == ExtensionStatus.AVAILABLE && (showNsfw || !it.isNsfw)
-                        }
-                        FilterChip(
-                            selected = selectedTab == 0,
-                            onClick = { selectedTab = 0 },
-                            label = { Text("Installed ($installedCount)") },
-                            modifier = Modifier.weight(1f),
-                        )
-                        FilterChip(
-                            selected = selectedTab == 1,
-                            onClick = { selectedTab = 1 },
-                            label = { Text("Available ($availableCount)") },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-
-                    // Single horizontal row: General, NSFW category buttons + Language dropdown button
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Row(
+                        val engineChipLabel = when (selectedType) {
+                            ExtensionType.ANIME -> "CloudStream"
+                            ExtensionType.MANGA -> "Mihon"
+                            ExtensionType.NOVEL -> "LNReader"
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = if (categoryFilter == 0) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            },
                             modifier = Modifier
-                                .weight(1f)
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                                .clip(CircleShape)
+                                .clickable { categoryFilter = 0 },
                         ) {
-                            FilterChip(
-                                selected = categoryFilter == 0,
-                                onClick = { categoryFilter = 0 },
-                                label = { Text("All") },
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Power,
+                                    contentDescription = null,
+                                    tint = if (categoryFilter == 0) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = "All",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (categoryFilter == 0) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Extension,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = engineChipLabel,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                        if (showNsfw) {
                             FilterChip(
                                 selected = categoryFilter == 1,
                                 onClick = { categoryFilter = 1 },
@@ -523,59 +674,6 @@ fun ExtensionSettingsScreen(
                                 onClick = { categoryFilter = 2 },
                                 label = { Text("NSFW") },
                             )
-                        }
-
-                        // Vertical dropdown menu for Languages on the exact same row (does not push UI downward)
-                        Box {
-                            FilterChip(
-                                selected = selectedLanguage != "ALL",
-                                onClick = { showLanguageMenu = true },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.Translate,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                },
-                                trailingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.ArrowDropDown,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                },
-                                label = {
-                                    Text(if (selectedLanguage == "ALL") "Language" else selectedLanguage)
-                                },
-                            )
-                            DropdownMenu(
-                                expanded = showLanguageMenu,
-                                onDismissRequest = { showLanguageMenu = false },
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("All Languages") },
-                                    trailingIcon = {
-                                        if (selectedLanguage == "ALL") Icon(Icons.Default.Check, null)
-                                    },
-                                    onClick = {
-                                        selectedLanguage = "ALL"
-                                        showLanguageMenu = false
-                                    },
-                                )
-                                if (availableLanguages.isNotEmpty()) HorizontalDivider()
-                                availableLanguages.forEach { lang ->
-                                    DropdownMenuItem(
-                                        text = { Text(lang) },
-                                        trailingIcon = {
-                                            if (selectedLanguage == lang) Icon(Icons.Default.Check, null)
-                                        },
-                                        onClick = {
-                                            selectedLanguage = lang
-                                            showLanguageMenu = false
-                                        },
-                                    )
-                                }
-                            }
                         }
                     }
 
@@ -621,8 +719,13 @@ fun ExtensionSettingsScreen(
 
                     if (typeRepos.isNotEmpty()) {
                         SettingsSectionLabel(
-                            if (selectedTab == 0) "Installed ${if (selectedType == ExtensionType.ANIME) "CloudStream" else "Mihon"}"
-                            else "Catalog (${typeRepos.size} repo${if (typeRepos.size == 1) "" else "s"})"
+                            if (selectedTab == 0) {
+                                when (selectedType) {
+                                    ExtensionType.ANIME -> "Installed CloudStream"
+                                    ExtensionType.MANGA -> "Installed Mihon"
+                                    ExtensionType.NOVEL -> "Installed LNReader"
+                                }
+                            } else "Catalog (${typeRepos.size} repo${if (typeRepos.size == 1) "" else "s"})"
                         )
                     }
                 }
@@ -648,7 +751,11 @@ fun ExtensionSettingsScreen(
                                     categoryFilter == 2 && !showNsfw ->
                                         "NSFW (18+) is turned off"
                                     typeRepos.isEmpty() && selectedTab == 1 ->
-                                        "No ${if (selectedType == ExtensionType.ANIME) "CloudStream" else "Mihon"} repositories added"
+                                        when (selectedType) {
+                                            ExtensionType.ANIME -> "No CloudStream repositories added"
+                                            ExtensionType.MANGA -> "No Mihon repositories added"
+                                            ExtensionType.NOVEL -> "No LNReader repositories added"
+                                        }
                                     selectedTab == 0 ->
                                         "No installed extensions match current filters"
                                     else ->
@@ -1360,10 +1467,10 @@ private fun AddRepositoryDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                if (selectedType == ExtensionType.ANIME) {
-                    "CloudStream Repositories"
-                } else {
-                    "Mihon Repositories"
+                when (selectedType) {
+                    ExtensionType.ANIME -> "CloudStream Repositories"
+                    ExtensionType.MANGA -> "Mihon Repositories"
+                    ExtensionType.NOVEL -> "LNReader Repositories"
                 }
             )
         },
@@ -1374,10 +1481,10 @@ private fun AddRepositoryDialog(
                     onValueChange = { urlText = it },
                     placeholder = {
                         Text(
-                            if (selectedType == ExtensionType.ANIME) {
-                                "https://.../repo.json"
-                            } else {
-                                "https://.../index.pb or index.min.json"
+                            when (selectedType) {
+                                ExtensionType.ANIME -> "https://.../repo.json"
+                                ExtensionType.MANGA -> "https://.../index.pb or index.min.json"
+                                ExtensionType.NOVEL -> "https://.../plugins.min.json"
                             }
                         )
                     },

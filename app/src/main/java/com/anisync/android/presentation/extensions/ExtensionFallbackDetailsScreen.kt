@@ -77,6 +77,7 @@ fun ExtensionFallbackDetailsScreen(
     onOpenExtensionSettings: () -> Unit,
     onPlayEpisode: (mediaId: Int, title: String, episodeNumber: Int, streamUrl: String, referer: String, origin: String, userAgent: String) -> Unit,
     onReadChapter: (mediaId: Int, title: String, chapterNumber: Int, sourceName: String, chapterUrl: String) -> Unit,
+    onReadNovel: (mediaId: Int, title: String, chapterNumber: Int, sourceName: String, chapterUrl: String) -> Unit = { _, _, _, _, _ -> },
     viewModel: ExtensionSettingsViewModel = hiltViewModel()
 ) {
     val allExtensions by viewModel.repository.extensions.collectAsState()
@@ -143,7 +144,15 @@ fun ExtensionFallbackDetailsScreen(
         }
         if (isAnime) {
             if (completedDl != null) {
-                onPlayEpisode(0, detail.title, item.number, "file://${completedDl.localPath}", "", "", "")
+                onPlayEpisode(
+                    0,
+                    detail.title,
+                    item.number,
+                    android.net.Uri.fromFile(java.io.File(completedDl.localPath)).toString(),
+                    "",
+                    "",
+                    ""
+                )
             } else {
                 val handler = CoroutineExceptionHandler { _, t -> errorMessage = "Stream error: ${t.message}" }
                 scope.launch(handler) {
@@ -178,6 +187,9 @@ fun ExtensionFallbackDetailsScreen(
                         .onFailure { err -> errorMessage = "Stream error: ${err.message}" }
                 }
             }
+        } else if (fallbackExt.type == ExtensionType.NOVEL || fallbackExt.engine == ExtensionEngine.LNREADER) {
+            val targetUrl = completedDl?.let { "local_novel://${it.localPath}" } ?: item.url
+            onReadNovel(0, detail.title, item.number, fallbackExt.name, targetUrl)
         } else {
             val targetUrl = completedDl?.let { "local_chapter://${it.localPath}" } ?: item.url
             onReadChapter(0, detail.title, item.number, fallbackExt.name, targetUrl)
@@ -258,7 +270,17 @@ fun ExtensionFallbackDetailsScreen(
                     onOnlineItemLongClick = { item, _ -> launchItem(item, true) },
                     onDownloadedItemClick = { dl ->
                         if (isAnime) {
-                            onPlayEpisode(0, detail.title, dl.itemNumber, "file://${dl.localPath}", "", "", "")
+                            onPlayEpisode(
+                                0,
+                                detail.title,
+                                dl.itemNumber,
+                                android.net.Uri.fromFile(java.io.File(dl.localPath)).toString(),
+                                "",
+                                "",
+                                ""
+                            )
+                        } else if (dl.resolvedKind == "NOVEL" || fallbackExt.type == ExtensionType.NOVEL) {
+                            onReadNovel(0, detail.title, dl.itemNumber, fallbackExt.name, "local_novel://${dl.localPath}")
                         } else {
                             onReadChapter(0, detail.title, dl.itemNumber, fallbackExt.name, "local_chapter://${dl.localPath}")
                         }

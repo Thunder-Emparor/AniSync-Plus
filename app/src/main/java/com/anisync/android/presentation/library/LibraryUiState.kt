@@ -97,6 +97,7 @@ data class BulkOperation(
 @Stable
 data class LibraryUiState(
     val mediaType: MediaType = MediaType.ANIME,
+    val contentMode: com.anisync.android.extension.AppContentMode = com.anisync.android.extension.AppContentMode.ANIME,
     val sortOption: LibrarySort = LibrarySort.AIRING_SOON,
     val isAscending: Boolean = true,
     val isRefreshing: Boolean = false,

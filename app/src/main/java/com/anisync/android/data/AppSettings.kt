@@ -21,6 +21,8 @@ import com.anisync.android.domain.RefreshModes
 import com.anisync.android.domain.ScoreFormat
 import com.anisync.android.domain.media.MediaHost
 import com.anisync.android.domain.recap.DEFAULT_KEPT_MONTHS
+import com.anisync.android.extension.AppContentMode
+import com.anisync.android.extension.AppModeSync
 import com.anisync.android.type.MediaType
 import com.anisync.android.ui.theme.AppPaletteStyles
 import com.anisync.android.ui.theme.FontAxisOverrides
@@ -645,6 +647,19 @@ class AppSettings @Inject constructor(
     private val _groupFeedListUpdates =
         MutableStateFlow(prefs.getBoolean(KEY_FEED_GROUP_LIST_UPDATES, true))
     val groupFeedListUpdates: StateFlow<Boolean> = _groupFeedListUpdates.asStateFlow()
+
+    private val _contentMode = MutableStateFlow(
+        run {
+            val saved = prefs.getString(KEY_APP_CONTENT_MODE, null)
+            AppContentMode.entries.firstOrNull { it.name == saved }
+                ?: if (prefs.getBoolean(KEY_LIBRARY_MEDIA_TYPE_MANGA, false)) {
+                    AppContentMode.MANGA
+                } else {
+                    AppContentMode.ANIME
+                }
+        }.also { AppModeSync.onContentModeChanged(it) }
+    )
+    val contentMode: StateFlow<AppContentMode> = _contentMode.asStateFlow()
 
     // Last selected media type (Anime vs Manga), stored per surface so the Library
     // and Discover screens each keep their own preference. Encoded as a boolean
@@ -1508,11 +1523,38 @@ class AppSettings @Inject constructor(
     }
 
     /**
+     * Persist the active top-level content mode (Anime / Manga / Novel) switched via Halo
+     * and keep Library & Discover media types aligned seamlessly.
+     */
+    fun setContentMode(mode: AppContentMode) {
+        _contentMode.value = mode
+        prefs.edit().putString(KEY_APP_CONTENT_MODE, mode.name).apply()
+        AppModeSync.onContentModeChanged(mode)
+        val mediaType = if (mode == AppContentMode.ANIME) MediaType.ANIME else MediaType.MANGA
+        if (_libraryMediaType.value != mediaType) {
+            _libraryMediaType.value = mediaType
+            prefs.edit().putBoolean(KEY_LIBRARY_MEDIA_TYPE_MANGA, mediaType == MediaType.MANGA).apply()
+        }
+        if (_discoverMediaType.value != mediaType) {
+            _discoverMediaType.value = mediaType
+            prefs.edit().putBoolean(KEY_DISCOVER_MEDIA_TYPE_MANGA, mediaType == MediaType.MANGA).apply()
+        }
+    }
+
+    /**
      * Persist the last selected Library media type (Anime vs Manga).
      */
     fun setLibraryMediaType(type: MediaType) {
         _libraryMediaType.value = type
         prefs.edit().putBoolean(KEY_LIBRARY_MEDIA_TYPE_MANGA, type == MediaType.MANGA).apply()
+        if (type == MediaType.ANIME && _contentMode.value != AppContentMode.ANIME) {
+            _contentMode.value = AppContentMode.ANIME
+            prefs.edit().putString(KEY_APP_CONTENT_MODE, AppContentMode.ANIME.name).apply()
+        } else if (type == MediaType.MANGA && _contentMode.value == AppContentMode.ANIME) {
+            _contentMode.value = AppContentMode.MANGA
+            prefs.edit().putString(KEY_APP_CONTENT_MODE, AppContentMode.MANGA.name).apply()
+        }
+        AppModeSync.onContentModeChanged(_contentMode.value)
     }
 
     /**
@@ -1521,6 +1563,14 @@ class AppSettings @Inject constructor(
     fun setDiscoverMediaType(type: MediaType) {
         _discoverMediaType.value = type
         prefs.edit().putBoolean(KEY_DISCOVER_MEDIA_TYPE_MANGA, type == MediaType.MANGA).apply()
+        if (type == MediaType.ANIME && _contentMode.value != AppContentMode.ANIME) {
+            _contentMode.value = AppContentMode.ANIME
+            prefs.edit().putString(KEY_APP_CONTENT_MODE, AppContentMode.ANIME.name).apply()
+        } else if (type == MediaType.MANGA && _contentMode.value == AppContentMode.ANIME) {
+            _contentMode.value = AppContentMode.MANGA
+            prefs.edit().putString(KEY_APP_CONTENT_MODE, AppContentMode.MANGA.name).apply()
+        }
+        AppModeSync.onContentModeChanged(_contentMode.value)
     }
 
     /**
@@ -1845,6 +1895,7 @@ companion object {
         private const val DEFAULT_LIBRARY_SORT = "AIRING_SOON"
         private const val KEY_LIBRARY_MEDIA_TYPE_MANGA = "library_media_type_manga"
         private const val KEY_DISCOVER_MEDIA_TYPE_MANGA = "discover_media_type_manga"
+        private const val KEY_APP_CONTENT_MODE = "app_content_mode"
         private const val KEY_FORUM_FEED = "forum_feed"
         private const val KEY_FORUM_SECTIONS = "forum_sections"
         private const val KEY_FORUM_HIDDEN_SECTIONS = "forum_hidden_sections"

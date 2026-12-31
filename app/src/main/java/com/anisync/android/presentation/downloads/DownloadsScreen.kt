@@ -34,6 +34,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -110,6 +111,7 @@ private data class DownloadedSeriesGroup(
     val extensionId: String,
     val extensionName: String,
     val isAnime: Boolean,
+    val mediaKind: String,
     val posterUrl: String?,
     val entries: List<ExtensionDownloadEntry>,
 )
@@ -129,6 +131,7 @@ private data class SearchCatalogHit(
 fun DownloadsScreen(
     onPlayOfflineEpisode: (mediaId: Int, title: String, epNumber: Int, fileUrl: String) -> Unit,
     onReadOfflineChapter: (mediaId: Int, title: String, chapterNumber: Int, sourceName: String, localDir: String) -> Unit,
+    onReadOfflineNovel: (mediaId: Int, title: String, chapterNumber: Int, sourceName: String, localUrl: String) -> Unit = { _, _, _, _, _ -> },
     modifier: Modifier = Modifier,
     viewModel: ExtensionSettingsViewModel = hiltViewModel(),
 ) {
@@ -213,10 +216,14 @@ fun DownloadsScreen(
     }
 
     val groupedMedia = remember(completedEntries, mediaTab, extensions) {
-        val wantAnime = mediaTab == 0
+        val wantKind = when (mediaTab) {
+            0 -> "ANIME"
+            1 -> "MANGA"
+            else -> "NOVEL"
+        }
         completedEntries
-            .filter { it.isAnime == wantAnime }
-            .groupBy { "${it.extensionId}|${it.mediaKey}|${it.isAnime}" }
+            .filter { it.resolvedKind == wantKind }
+            .groupBy { "${it.extensionId}|${it.mediaKey}|${it.resolvedKind}" }
             .map { (_, items) ->
                 val first = items.first()
                 val extName = first.extensionName.ifBlank {
@@ -228,6 +235,7 @@ fun DownloadsScreen(
                     extensionId = first.extensionId,
                     extensionName = extName,
                     isAnime = first.isAnime,
+                    mediaKind = first.resolvedKind,
                     posterUrl = items.firstNotNullOfOrNull { it.thumbnailUrl },
                     entries = items.sortedBy { it.itemNumber },
                 )
@@ -439,12 +447,12 @@ fun DownloadsScreen(
                 Spacer(Modifier.height(10.dp))
 
                 if (topTab == 0) {
-                    // Anime / Manga Segmented Switch (Screenshot 2)
+                    // Anime / Manga / Novel Segmented Switch
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         MediaTypePill(
                             selected = mediaTab == 0,
@@ -460,10 +468,17 @@ fun DownloadsScreen(
                             onClick = { mediaTab = 1 },
                             modifier = Modifier.weight(1f),
                         )
+                        MediaTypePill(
+                            selected = mediaTab == 2,
+                            label = "Novel",
+                            icon = Icons.Default.Bookmark,
+                            onClick = { mediaTab = 2 },
+                            modifier = Modifier.weight(1f),
+                        )
                     }
 
                     Text(
-                        text = "Folder: $downloadRoot/${if (mediaTab == 0) "Anime" else "Manga"}",
+                        text = "Folder: $downloadRoot/${when (mediaTab) { 0 -> "Anime"; 1 -> "Manga"; else -> "Novel" }}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -483,13 +498,21 @@ fun DownloadsScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Icon(
-                                    imageVector = if (mediaTab == 0) Icons.Default.Movie else Icons.AutoMirrored.Filled.MenuBook,
+                                    imageVector = when (mediaTab) {
+                                        0 -> Icons.Default.Movie
+                                        1 -> Icons.AutoMirrored.Filled.MenuBook
+                                        else -> Icons.Default.Bookmark
+                                    },
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
                                     modifier = Modifier.size(56.dp),
                                 )
                                 Text(
-                                    text = if (mediaTab == 0) "No downloaded anime yet" else "No downloaded manga yet",
+                                    text = when (mediaTab) {
+                                        0 -> "No downloaded anime yet"
+                                        1 -> "No downloaded manga yet"
+                                        else -> "No downloaded novels yet"
+                                    },
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.SemiBold,
                                 )
@@ -609,19 +632,26 @@ fun DownloadsScreen(
                             .padding(horizontal = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             MediaTypePill(
                                 selected = searchType == 0,
-                                label = "CloudStream",
+                                label = "Anime",
                                 icon = Icons.Default.Movie,
                                 onClick = { searchType = 0; searchResults = emptyList() },
                                 modifier = Modifier.weight(1f),
                             )
                             MediaTypePill(
                                 selected = searchType == 1,
-                                label = "Mihon",
+                                label = "Manga",
                                 icon = Icons.AutoMirrored.Filled.MenuBook,
                                 onClick = { searchType = 1; searchResults = emptyList() },
+                                modifier = Modifier.weight(1f),
+                            )
+                            MediaTypePill(
+                                selected = searchType == 2,
+                                label = "Novel",
+                                icon = Icons.Default.Bookmark,
+                                onClick = { searchType = 2; searchResults = emptyList() },
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -631,7 +661,11 @@ fun DownloadsScreen(
                             if (q.isNotBlank()) {
                                 scope.launch {
                                     isSearching = true
-                                    val targetType = if (searchType == 0) ExtensionType.ANIME else ExtensionType.MANGA
+                                    val targetType = when (searchType) {
+                                        0 -> ExtensionType.ANIME
+                                        1 -> ExtensionType.MANGA
+                                        else -> ExtensionType.NOVEL
+                                    }
                                     val sources = extensions.filter {
                                         it.type == targetType &&
                                             it.status != ExtensionStatus.AVAILABLE &&
@@ -896,15 +930,21 @@ fun DownloadsScreen(
                                 .clickable {
                                     selectedGroup = null
                                     val mId = entry.mediaKey.toIntOrNull() ?: 0
-                                    if (entry.isAnime) {
-                                        onPlayOfflineEpisode(
+                                    when (entry.resolvedKind) {
+                                        "ANIME" -> onPlayOfflineEpisode(
                                             mId,
                                             entry.mediaTitle,
                                             entry.itemNumber,
-                                            "file://${entry.localPath}",
+                                            Uri.fromFile(File(entry.localPath)).toString(),
                                         )
-                                    } else {
-                                        onReadOfflineChapter(
+                                        "NOVEL" -> onReadOfflineNovel(
+                                            mId,
+                                            entry.mediaTitle,
+                                            entry.itemNumber,
+                                            grp.extensionName,
+                                            "local_novel://${entry.localPath}",
+                                        )
+                                        else -> onReadOfflineChapter(
                                             mId,
                                             entry.mediaTitle,
                                             entry.itemNumber,
@@ -1017,7 +1057,7 @@ fun DownloadsScreen(
                                         ) {
                                             return@clickable
                                         }
-                                        if (hit.extension.type == ExtensionType.MANGA) {
+                                        if (hit.extension.type != ExtensionType.ANIME) {
                                             repository.enqueueDownload(
                                                 extension = hit.extension,
                                                 mediaKey = mediaKey,

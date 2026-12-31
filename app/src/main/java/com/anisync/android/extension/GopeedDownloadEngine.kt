@@ -103,14 +103,14 @@ class GopeedDownloadEngine(
                 "downloadConfig",
                 buildJsonObject {
                     put("downloadDir", downloadRoot.absolutePath)
-                    put("maxRunning", 5)
+                    put("maxRunning", 8)
                     put(
                         "protocolConfig",
                         buildJsonObject {
                             put(
                                 "http",
                                 buildJsonObject {
-                                    put("connections", 8)
+                                    put("connections", 16)
                                 }
                             )
                         }
@@ -132,7 +132,7 @@ class GopeedDownloadEngine(
         fileName: String,
         headers: Map<String, String> = emptyMap(),
         downloadRoot: File,
-        connections: Int = 8,
+        connections: Int = 16,
     ): String = withContext(Dispatchers.IO) {
         ensureStarted(downloadRoot)
         targetDir.mkdirs()
@@ -326,8 +326,10 @@ class GopeedDownloadEngine(
             rootDir.mkdirs()
             val animeDir = File(rootDir, "Anime").apply { mkdirs() }
             val mangaDir = File(rootDir, "Manga").apply { mkdirs() }
+            val novelDir = File(rootDir, "Novel").apply { mkdirs() }
             runCatching { File(animeDir, ".nomedia").apply { if (!exists()) createNewFile() } }
             runCatching { File(mangaDir, ".nomedia").apply { if (!exists()) createNewFile() } }
+            runCatching { File(novelDir, ".nomedia").apply { if (!exists()) createNewFile() } }
         }
 
         fun sanitizePathSegment(input: String, maxLen: Int = 72): String {

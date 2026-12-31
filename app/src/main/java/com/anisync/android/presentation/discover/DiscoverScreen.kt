@@ -178,18 +178,19 @@ fun DiscoverScreen(
     val scrollBehavior = SearchBarDefaults.enterAlwaysSearchBarScrollBehavior()
 
     val currentMediaType = uiState.mediaType
-    val syncedLibraryMode by com.anisync.android.extension.AppModeSync.activeLibraryType.collectAsStateWithLifecycle()
+    val activeContentMode = uiState.contentMode
+    val syncedContentMode by com.anisync.android.extension.AppModeSync.activeContentMode.collectAsStateWithLifecycle()
     val extensionModeActive by com.anisync.android.extension.AppModeSync.extensionModeActive.collectAsStateWithLifecycle()
 
-    LaunchedEffect(syncedLibraryMode) {
-        if (currentMediaType != syncedLibraryMode) {
-            viewModel.onAction(DiscoverAction.OnMediaTypeChange(syncedLibraryMode))
+    LaunchedEffect(syncedContentMode) {
+        if (activeContentMode != syncedContentMode) {
+            viewModel.onAction(DiscoverAction.OnContentModeChange(syncedContentMode))
         }
     }
 
-    // Separate scroll state memory for Anime vs Manga tabs
+    // Separate scroll state memory for Anime, Manga and Novel tabs
     val mainListState =
-        rememberSaveable(currentMediaType, saver = LazyListState.Saver) { LazyListState() }
+        rememberSaveable(activeContentMode, saver = LazyListState.Saver) { LazyListState() }
 
 
     ScrollToTopOnRequest(uiState.scrollToTopRequest, mainListState)
@@ -217,6 +218,7 @@ fun DiscoverScreen(
                     searchAnchor = searchAnchor,
                     textFieldState = textFieldState,
                     mediaType = currentMediaType,
+                    contentMode = activeContentMode,
                     coroutineScope = coroutineScope,
                     overflowExpanded = showOverflow,
                     onSearch = { onSearchAction(DiscoverSearchAction.OnSearch(textFieldState.text.toString())) },
@@ -240,6 +242,7 @@ fun DiscoverScreen(
         if (extensionModeActive) {
             com.anisync.android.presentation.extensions.ExtensionModeGrid(
                 mediaType = currentMediaType,
+                contentMode = activeContentMode,
                 onExtensionClick = { ext ->
                     onOpenExtensionBrowse(
                         ext.id,
@@ -385,6 +388,7 @@ private fun DiscoverTopBar(
     searchAnchor: SearchBarAnchor,
     textFieldState: TextFieldState,
     mediaType: MediaType,
+    contentMode: com.anisync.android.extension.AppContentMode,
     coroutineScope: CoroutineScope,
     overflowExpanded: Boolean,
     onSearch: () -> Unit,
@@ -459,6 +463,7 @@ private fun DiscoverTopBar(
         // the full-width segmented control that used to own a row on its own.
         DiscoverBrowseRail(
             mediaType = mediaType,
+            contentMode = contentMode,
             onMediaTypeChange = onMediaTypeChange,
             extensionModeActive = extensionModeActive,
             onExtensionModeChange = onExtensionModeChange,

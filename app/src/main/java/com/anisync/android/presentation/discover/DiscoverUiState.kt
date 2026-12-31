@@ -82,6 +82,7 @@ private fun <T> SectionFeed<T>.retrying(): SectionFeed<T> = copy(isLoading = tru
 data class DiscoverUiState(
     val feeds: DiscoverFeeds = DiscoverFeeds(),
     val mediaType: MediaType = MediaType.ANIME,
+    val contentMode: com.anisync.android.extension.AppContentMode = com.anisync.android.extension.AppContentMode.ANIME,
     /**
      * The rails to draw, in the viewer's order and already stripped of hidden ones and of
      * anything the current tab cannot show. Only these are ever asked for.
@@ -117,6 +118,7 @@ data class DiscoverUiState(
 
 sealed interface DiscoverAction {
     data class OnMediaTypeChange(val type: MediaType) : DiscoverAction
+    data class OnContentModeChange(val mode: com.anisync.android.extension.AppContentMode) : DiscoverAction
     data object Refresh : DiscoverAction
 
     /** Reorder sheet: the full visible-plus-hidden order for the current tab. */

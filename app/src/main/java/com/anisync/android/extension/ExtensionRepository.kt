@@ -11,13 +11,20 @@ import com.anisync.android.data.AppSettings
 import dagger.hilt.android.qualifiers.ApplicationContext
 import eu.kanade.tachiyomi.source.model.FilterList
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayInputStream
@@ -25,6 +32,11 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -44,6 +56,13 @@ class ExtensionRepository @Inject constructor(
     private val prefs = context.getSharedPreferences("extensions_store_v2", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .dispatcher(
+            Dispatcher().apply {
+                maxRequests = 64
+                maxRequestsPerHost = 16
+            }
+        )
+        .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
         .cookieJar(AniSyncInjektBridge.sharedCookieJar)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
@@ -52,6 +71,7 @@ class ExtensionRepository @Inject constructor(
 
     val mihonEngine = MihonExtensionEngine(context, httpClient, json)
     val cloudStreamEngine = CloudStreamExtensionEngine(context, httpClient, json)
+    val lnReaderEngine = LnReaderEngine(context, httpClient, json)
     val gopeedEngine = GopeedDownloadEngine(context, json)
 
     private val pageCacheDir = File(context.cacheDir, "manga_page_cache").apply { mkdirs() }
@@ -163,6 +183,9 @@ class ExtensionRepository @Inject constructor(
     private val _readerSettings = MutableStateFlow(loadReaderSettings())
     val readerSettings: StateFlow<ReaderSettingsConfig> = _readerSettings.asStateFlow()
 
+    private val _novelSettings = MutableStateFlow(loadNovelSettings())
+    val novelSettings: StateFlow<NovelSettingsConfig> = _novelSettings.asStateFlow()
+
     private val _episodeSession = MutableStateFlow(PlayerEpisodeSession())
     val episodeSession: StateFlow<PlayerEpisodeSession> = _episodeSession.asStateFlow()
 
@@ -176,6 +199,12 @@ class ExtensionRepository @Inject constructor(
         val updated = transform(_readerSettings.value)
         _readerSettings.value = updated
         prefs.edit().putString(KEY_READER_SETTINGS, json.encodeToString(updated)).apply()
+    }
+
+    fun updateNovelSettings(transform: (NovelSettingsConfig) -> NovelSettingsConfig) {
+        val updated = transform(_novelSettings.value)
+        _novelSettings.value = updated
+        prefs.edit().putString(KEY_NOVEL_SETTINGS, json.encodeToString(updated)).apply()
     }
 
     fun setAutoSelectSource(enabled: Boolean) {
@@ -207,6 +236,7 @@ class ExtensionRepository @Inject constructor(
     fun getSourceBaseUrl(extension: ExtensionItem): String? = when (extension.engine) {
         ExtensionEngine.MIHON -> mihonEngine.getBaseUrl(extension)
         ExtensionEngine.CLOUDSTREAM -> cloudStreamEngine.getBaseUrl(extension)
+        ExtensionEngine.LNREADER -> lnReaderEngine.getBaseUrl(extension)
     }
 
     fun getCachedAniListMatch(title: String, isAnime: Boolean): ExtensionMatchResolution? =
@@ -230,6 +260,8 @@ class ExtensionRepository @Inject constructor(
             .also { res -> res.getOrNull()?.items?.let { rememberChapterSequence(extension.name, it) } }
         ExtensionEngine.CLOUDSTREAM -> cloudStreamEngine.getDetailsAndEpisodes(extension, itemUrl, fallbackTitle, fallbackCover)
             .also { res -> res.getOrNull()?.items?.let { rememberEpisodeSequence(extension, fallbackTitle, it) } }
+        ExtensionEngine.LNREADER -> lnReaderEngine.getDetailsAndChapters(extension, itemUrl, fallbackTitle, fallbackCover)
+            .also { res -> res.getOrNull()?.items?.let { rememberChapterSequence(extension.name, it) } }
     }
 
     /**
@@ -297,7 +329,11 @@ class ExtensionRepository @Inject constructor(
 
     suspend fun addAndSyncRepository(url: String, type: ExtensionType): Result<Int> {
         val cleanUrl = url.trim()
-        val engine = if (type == ExtensionType.ANIME) ExtensionEngine.CLOUDSTREAM else ExtensionEngine.MIHON
+        val engine = when (type) {
+            ExtensionType.ANIME -> ExtensionEngine.CLOUDSTREAM
+            ExtensionType.MANGA -> ExtensionEngine.MIHON
+            ExtensionType.NOVEL -> ExtensionEngine.LNREADER
+        }
         val placeholderRepo = ExtensionRepo(
             url = cleanUrl,
             name = cleanUrl.removePrefix("https://").removePrefix("http://").substringBefore("/"),
@@ -314,6 +350,13 @@ class ExtensionRepository @Inject constructor(
             }
             ExtensionEngine.MIHON -> {
                 mihonEngine.fetchRepository(cleanUrl).map { items ->
+                    saveRepoList((_repos.value.filterNot { it.url == cleanUrl } + placeholderRepo))
+                    mergeDiscovered(items)
+                    items.size
+                }
+            }
+            ExtensionEngine.LNREADER -> {
+                lnReaderEngine.fetchRepository(cleanUrl).map { items ->
                     saveRepoList((_repos.value.filterNot { it.url == cleanUrl } + placeholderRepo))
                     mergeDiscovered(items)
                     items.size
@@ -366,6 +409,16 @@ class ExtensionRepository @Inject constructor(
                     "Installed ${item.name} (${item.latestVersion})"
                 }
             }
+            ExtensionEngine.LNREADER -> {
+                lnReaderEngine.installPlugin(item).map { installedItem ->
+                    val updated = _extensions.value.map { ext ->
+                        if (ext.id == item.id) installedItem.copy(repoUrl = item.repoUrl) else ext
+                    }
+                    _extensions.value = updated
+                    saveExtensions(updated)
+                    "Installed ${installedItem.name} (${installedItem.version})"
+                }
+            }
         }
     }
 
@@ -401,11 +454,28 @@ class ExtensionRepository @Inject constructor(
                 _extensions.value = updated
                 saveExtensions(updated)
             }
+            ExtensionEngine.LNREADER -> {
+                lnReaderEngine.uninstallPlugin(item)
+                val updated = _extensions.value.map { ext ->
+                    if (ext.id == item.id) {
+                        ext.copy(
+                            status = ExtensionStatus.AVAILABLE,
+                            installMode = ExtensionInstallMode.NONE,
+                            localPath = ""
+                        )
+                    } else ext
+                }
+                _extensions.value = updated
+                saveExtensions(updated)
+            }
         }
     }
 
-    fun getMihonFilterList(extension: ExtensionItem): FilterList =
-        if (extension.engine == ExtensionEngine.MIHON) mihonEngine.getFilterList(extension) else FilterList()
+    fun getMihonFilterList(extension: ExtensionItem): FilterList = when (extension.engine) {
+        ExtensionEngine.MIHON -> mihonEngine.getFilterList(extension)
+        ExtensionEngine.LNREADER -> lnReaderEngine.getFilterList(extension)
+        ExtensionEngine.CLOUDSTREAM -> FilterList()
+    }
 
     fun getCloudStreamSections(extension: ExtensionItem): List<String> =
         if (extension.engine == ExtensionEngine.CLOUDSTREAM) cloudStreamEngine.getSectionNames(extension) else emptyList()
@@ -421,16 +491,40 @@ class ExtensionRepository @Inject constructor(
         return when (extension.engine) {
             ExtensionEngine.MIHON -> mihonEngine.getCatalog(extension, filter, query, mihonFilters, page)
             ExtensionEngine.CLOUDSTREAM -> cloudStreamEngine.getCatalog(extension, filter, query, cloudStreamSectionIndex, page)
+            ExtensionEngine.LNREADER -> lnReaderEngine.getCatalog(extension, filter, query, mihonFilters, page)
         }
     }
 
     suspend fun getChaptersForManga(
         extension: ExtensionItem,
         mangaUrl: String
-    ): Result<List<ExtensionMediaItem>> = mihonEngine.getChapterList(extension, mangaUrl).also { res ->
+    ): Result<List<ExtensionMediaItem>> = when (extension.engine) {
+        ExtensionEngine.LNREADER -> lnReaderEngine.getDetailsAndChapters(
+            extension = extension,
+            novelPath = mangaUrl,
+            fallbackTitle = extension.name,
+            fallbackCover = null,
+        ).map { it.items }
+        else -> mihonEngine.getChapterList(extension, mangaUrl)
+    }.also { res ->
         res.getOrNull()?.let { list ->
             rememberChapterSequence(extension.name, list)
         }
+    }
+
+    suspend fun getNovelChapterHtml(
+        extension: ExtensionItem,
+        chapterUrl: String,
+    ): Result<String> = when {
+        chapterUrl.startsWith("local_novel://") -> withContext(Dispatchers.IO) {
+            runCatching {
+                val path = chapterUrl.removePrefix("local_novel://")
+                val file = File(path)
+                check(file.isFile && file.length() > 0L) { "Offline novel chapter missing: $path" }
+                file.readText()
+            }
+        }
+        else -> lnReaderEngine.getChapterHtml(extension, chapterUrl)
     }
 
     suspend fun getEpisodesForShow(
@@ -593,6 +687,7 @@ class ExtensionRepository @Inject constructor(
 
     suspend fun getExtensionPreferences(item: ExtensionItem): List<ExtensionPreferenceItem> = when (item.engine) {
         ExtensionEngine.MIHON -> mihonEngine.readPreferences(item)
+        ExtensionEngine.LNREADER -> lnReaderEngine.getPreferences(item)
         ExtensionEngine.CLOUDSTREAM -> listOf(
             ExtensionPreferenceItem.Category("cs_source", "CloudStream Source"),
             ExtensionPreferenceItem.TextValue(
@@ -608,6 +703,7 @@ class ExtensionRepository @Inject constructor(
     suspend fun updateExtensionPreference(item: ExtensionItem, prefKey: String, newValue: Any) {
         when (item.engine) {
             ExtensionEngine.MIHON -> mihonEngine.updatePreference(item, prefKey, newValue)
+            ExtensionEngine.LNREADER -> lnReaderEngine.updatePreference(item, prefKey, newValue)
             ExtensionEngine.CLOUDSTREAM -> {
                 if (prefKey == "main_url") {
                     cloudStreamEngine.setCustomBaseUrl(item, newValue.toString())
@@ -619,18 +715,19 @@ class ExtensionRepository @Inject constructor(
     fun openExtensionNativeSettings(item: ExtensionItem, activityContext: Context? = null): Boolean =
         when (item.engine) {
             ExtensionEngine.CLOUDSTREAM -> cloudStreamEngine.openPluginSettings(item, activityContext)
-            ExtensionEngine.MIHON -> false
+            ExtensionEngine.MIHON, ExtensionEngine.LNREADER -> false
         }
 
     fun hasExtensionNativeSettings(item: ExtensionItem): Boolean =
         when (item.engine) {
             ExtensionEngine.CLOUDSTREAM -> cloudStreamEngine.hasPluginNativeSettings(item)
-            ExtensionEngine.MIHON -> false
+            ExtensionEngine.MIHON, ExtensionEngine.LNREADER -> false
         }
 
     fun clearExtensionData(item: ExtensionItem, clearPrefs: Boolean = false) {
         when (item.engine) {
             ExtensionEngine.MIHON -> mihonEngine.clearSourceCookiesAndPrefs(item, clearPrefs)
+            ExtensionEngine.LNREADER -> lnReaderEngine.clearPluginStorage(item, clearPrefs)
             ExtensionEngine.CLOUDSTREAM -> {
                 if (clearPrefs) cloudStreamEngine.setCustomBaseUrl(item, null)
             }
@@ -852,6 +949,11 @@ class ExtensionRepository @Inject constructor(
         ) {
             return
         }
+        val resolvedKind = when {
+            extension.type == ExtensionType.NOVEL || extension.engine == ExtensionEngine.LNREADER -> "NOVEL"
+            isAnime -> "ANIME"
+            else -> "MANGA"
+        }
         updateDownload(
             ExtensionDownloadEntry(
                 key = key,
@@ -863,6 +965,7 @@ class ExtensionRepository @Inject constructor(
                 itemNumber = item.number,
                 itemUrl = item.url,
                 isAnime = isAnime,
+                mediaKind = resolvedKind,
                 thumbnailUrl = posterUrl ?: item.thumbnailUrl,
                 progress = 0f,
                 status = ExtensionDownloadStatus.QUEUED
@@ -870,8 +973,8 @@ class ExtensionRepository @Inject constructor(
         )
         GopeedDownloadService.start(context)
         downloadScope.launch {
-            if (isAnime) {
-                downloadAnimeEpisode(
+            when (resolvedKind) {
+                "ANIME" -> downloadAnimeEpisode(
                     key = key,
                     extension = extension,
                     item = item,
@@ -879,8 +982,51 @@ class ExtensionRepository @Inject constructor(
                     preferredLink = preferredLink,
                     preferredServerName = preferredServerName,
                 )
-            } else {
-                downloadMangaChapter(key, extension, item, mediaTitle)
+                "NOVEL" -> downloadNovelChapter(key, extension, item, mediaTitle)
+                else -> downloadMangaChapter(key, extension, item, mediaTitle)
+            }
+        }
+    }
+
+    private suspend fun downloadNovelChapter(
+        key: String,
+        extension: ExtensionItem,
+        item: ExtensionMediaItem,
+        mediaTitle: String,
+    ) {
+        val entry = _downloads.value[key] ?: return
+        updateDownload(entry.copy(status = ExtensionDownloadStatus.DOWNLOADING, error = null))
+        val rootDir = effectiveDownloadRoot()
+        val seriesSlug = GopeedDownloadEngine.sanitizePathSegment(mediaTitle)
+        val chFileName = "Ch_${item.number}_${GopeedDownloadEngine.sanitizePathSegment(item.title, 40)}.html"
+        val targetDir = File(rootDir, "Novel/$seriesSlug").apply { mkdirs() }
+        val targetFile = File(targetDir, chFileName)
+        runCatching {
+            val html = lnReaderEngine.getChapterHtml(extension, item.url).getOrThrow()
+            check(html.isNotBlank()) { "Chapter returned empty content" }
+            targetFile.writeText(html)
+            val bytes = targetFile.length()
+            updateDownload(
+                (_downloads.value[key] ?: entry).copy(
+                    localPath = targetFile.absolutePath,
+                    progress = 1f,
+                    downloadedBytes = bytes,
+                    totalBytes = bytes,
+                    speedBytesPerSec = 0L,
+                    status = ExtensionDownloadStatus.COMPLETED,
+                    error = null,
+                )
+            )
+        }.onFailure { err ->
+            targetFile.delete()
+            if (_downloads.value.containsKey(key)) {
+                updateDownload(
+                    (_downloads.value[key] ?: entry).copy(
+                        status = ExtensionDownloadStatus.FAILED,
+                        speedBytesPerSec = 0L,
+                        error = err.message ?: "Download failed",
+                    )
+                )
             }
         }
     }
@@ -906,85 +1052,76 @@ class ExtensionRepository @Inject constructor(
         runCatching {
             val pages = getPagesForChapter(extension, item.url).getOrThrow()
             check(pages.isNotEmpty()) { "Chapter returned 0 pages" }
-            val localPages = mutableListOf<ExtensionPage>()
-            pages.forEachIndexed { idx, page ->
-                val cur = _downloads.value[key] ?: error("Download removed")
-                while (_downloads.value[key]?.status == ExtensionDownloadStatus.PAUSED) {
-                    kotlinx.coroutines.delay(500L)
-                }
-                if (_downloads.value[key] == null) error("Download cancelled")
 
-                val fileName = "page_${"%03d".format(idx + 1)}.img"
-                val file = File(targetDir, fileName)
-                val headers = buildMap {
-                    put("User-Agent", page.userAgent)
-                    if (page.referer.isNotBlank()) put("Referer", page.referer)
-                }
+            // Bounded parallel page worker pool (~8x faster than sequential single-page fetches)
+            val semaphore = Semaphore(8)
+            val completedCount = AtomicInteger(0)
+            val downloadedBytes = AtomicLong(0L)
+            val startNs = System.nanoTime()
 
-                // Prefer direct Gopeed task for standard HTTP page URLs; fallback to HttpSource.getImage
-                // for Mihon extensions that decrypt/descramble images via custom interceptors.
-                val usedGopeed = if (page.imageUrl.startsWith("http", ignoreCase = true)) {
-                    runCatching {
-                        val taskId = gopeedEngine.createHttpTask(
-                            url = page.imageUrl,
-                            targetDir = targetDir,
-                            fileName = fileName,
-                            headers = headers,
-                            downloadRoot = rootDir,
-                            connections = 4,
-                        )
-                        updateDownload((_downloads.value[key] ?: cur).copy(gopeedTaskId = taskId))
-                        gopeedEngine.awaitTaskCompletion(taskId) { snap ->
-                            val baseFrac = idx.toFloat() / pages.size.toFloat()
-                            val stepFrac = if (snap.totalBytes > 0L) {
-                                (snap.downloadedBytes.toFloat() / snap.totalBytes.toFloat()).coerceIn(0f, 1f) / pages.size.toFloat()
-                            } else 0f
-                            updateDownload(
-                                (_downloads.value[key] ?: cur).copy(
-                                    status = if (snap.status == "pause") ExtensionDownloadStatus.PAUSED else ExtensionDownloadStatus.DOWNLOADING,
-                                    progress = (baseFrac + stepFrac).coerceIn(0f, 0.99f),
-                                    downloadedBytes = snap.downloadedBytes,
-                                    totalBytes = snap.totalBytes,
-                                    speedBytesPerSec = snap.speedBytesPerSec,
+            val orderedFiles = coroutineScope {
+                pages.mapIndexed { idx, page ->
+                    async(Dispatchers.IO) {
+                        semaphore.withPermit {
+                            while (_downloads.value[key]?.status == ExtensionDownloadStatus.PAUSED) {
+                                kotlinx.coroutines.delay(400L)
+                            }
+                            if (_downloads.value[key] == null) error("Download cancelled")
+
+                            val fileName = "page_${"%03d".format(idx + 1)}.img"
+                            val file = File(targetDir, fileName)
+
+                            val mihonBytes = if (extension.engine == ExtensionEngine.MIHON) {
+                                mihonEngine.loadPageBytes(extension, page, item.url)
+                            } else null
+                            if (mihonBytes != null && mihonBytes.isNotEmpty()) {
+                                file.writeBytes(mihonBytes)
+                                downloadedBytes.addAndGet(mihonBytes.size.toLong())
+                            } else {
+                                val req = Request.Builder()
+                                    .url(page.imageUrl)
+                                    .header("User-Agent", page.userAgent)
+                                    .apply {
+                                        if (page.referer.isNotBlank()) header("Referer", page.referer)
+                                    }
+                                    .build()
+                                httpClient.newCall(req).execute().use { resp ->
+                                    check(resp.isSuccessful) { "HTTP ${resp.code} on page ${idx + 1}" }
+                                    val bytes = resp.body.bytes()
+                                    file.writeBytes(bytes)
+                                    downloadedBytes.addAndGet(bytes.size.toLong())
+                                }
+                            }
+
+                            val doneNow = completedCount.incrementAndGet()
+                            val bytesNow = downloadedBytes.get()
+                            val elapsedSec = ((System.nanoTime() - startNs) / 1_000_000_000.0).coerceAtLeast(0.1)
+                            val curEntry = _downloads.value[key]
+                            if (curEntry != null) {
+                                updateDownload(
+                                    curEntry.copy(
+                                        status = ExtensionDownloadStatus.DOWNLOADING,
+                                        progress = (doneNow.toFloat() / pages.size.toFloat()).coerceIn(0f, 0.99f),
+                                        downloadedBytes = bytesNow,
+                                        speedBytesPerSec = (bytesNow / elapsedSec).toLong(),
+                                    )
                                 )
-                            )
-                        }
-                        file.isFile && file.length() > 0L
-                    }.getOrDefault(false)
-                } else false
-
-                if (!usedGopeed) {
-                    val bytes = if (extension.engine == ExtensionEngine.MIHON) {
-                        mihonEngine.loadPageBytes(extension, page, item.url)
-                    } else null
-                    if (bytes != null && bytes.isNotEmpty()) {
-                        file.writeBytes(bytes)
-                    } else {
-                        val req = Request.Builder()
-                            .url(page.imageUrl)
-                            .header("User-Agent", page.userAgent)
-                            .apply { if (page.referer.isNotBlank()) header("Referer", page.referer) }
-                            .build()
-                        httpClient.newCall(req).execute().use { resp ->
-                            check(resp.isSuccessful) { "HTTP ${resp.code} on page ${idx + 1}" }
-                            file.outputStream().use { out -> resp.body.byteStream().copyTo(out) }
+                            }
+                            page.copy(imageUrl = file.absolutePath)
                         }
                     }
-                }
-                localPages += page.copy(imageUrl = file.absolutePath)
-                updateDownload(
-                    (_downloads.value[key] ?: cur).copy(
-                        status = ExtensionDownloadStatus.DOWNLOADING,
-                        progress = (idx + 1).toFloat() / pages.size.toFloat(),
-                    )
-                )
+                }.awaitAll()
             }
-            val pageUrls = localPages.map { it.imageUrl }
+
+            val totalBytes = downloadedBytes.get()
+            val pageUrls = orderedFiles.map { it.imageUrl }
             File(targetDir, "pages.json").writeText(json.encodeToString(pageUrls))
             updateDownload(
                 (_downloads.value[key] ?: entry).copy(
                     localPath = targetDir.absolutePath,
                     progress = 1f,
+                    downloadedBytes = totalBytes,
+                    totalBytes = totalBytes,
                     speedBytesPerSec = 0L,
                     status = ExtensionDownloadStatus.COMPLETED,
                     error = null
@@ -1053,13 +1190,13 @@ class ExtensionRepository @Inject constructor(
 
             if (probe.kind == StreamKind.HLS || chosen.isHls || chosen.url.contains(".m3u8", ignoreCase = true)) {
                 targetFile = File(targetDir, "$baseFileName.ts")
-                val downloadedTotal = downloadHlsSegmentsToFile(
+                val hlsOut = downloadHlsSegmentsToFile(
                     playlistUrl = chosen.url,
                     headers = headers,
                     outFile = targetFile,
                     isCancelledOrPaused = {
                         while (_downloads.value[key]?.status == ExtensionDownloadStatus.PAUSED) {
-                            kotlinx.coroutines.delay(500L)
+                            kotlinx.coroutines.delay(400L)
                         }
                         !_downloads.value.containsKey(key)
                     },
@@ -1075,6 +1212,8 @@ class ExtensionRepository @Inject constructor(
                         )
                     },
                 )
+                targetFile = hlsOut.first
+                val downloadedTotal = hlsOut.second
                 updateDownload(
                     (_downloads.value[key] ?: entry).copy(
                         localPath = targetFile.absolutePath,
@@ -1093,7 +1232,7 @@ class ExtensionRepository @Inject constructor(
                     fileName = "$baseFileName.mp4",
                     headers = headers,
                     downloadRoot = rootDir,
-                    connections = 8,
+                    connections = 16,
                 )
                 updateDownload((_downloads.value[key] ?: entry).copy(gopeedTaskId = taskId))
 
@@ -1146,7 +1285,7 @@ class ExtensionRepository @Inject constructor(
         outFile: File,
         isCancelledOrPaused: suspend () -> Boolean,
         onProgress: (Float, Long, Long) -> Unit,
-    ): Long {
+    ): Pair<File, Long> {
         fun fetchText(url: String): String {
             val req = Request.Builder().url(url).apply {
                 headers.forEach { (k, v) -> if (v.isNotBlank()) header(k, v) }
@@ -1154,6 +1293,16 @@ class ExtensionRepository @Inject constructor(
             return httpClient.newCall(req).execute().use { resp ->
                 check(resp.isSuccessful) { "HTTP ${resp.code} reading HLS playlist" }
                 resp.body.string()
+            }
+        }
+
+        fun fetchBytes(url: String): ByteArray {
+            val req = Request.Builder().url(url).apply {
+                headers.forEach { (k, v) -> if (v.isNotBlank()) header(k, v) }
+            }.build()
+            return httpClient.newCall(req).execute().use { resp ->
+                check(resp.isSuccessful) { "HTTP ${resp.code} fetching HLS data" }
+                resp.body.bytes()
             }
         }
 
@@ -1191,33 +1340,114 @@ class ExtensionRepository @Inject constructor(
             }
         }
 
-        val segmentUrls = manifest.lines()
-            .map { it.trim() }
-            .filter { it.isNotBlank() && !it.startsWith("#") }
-            .map { resolveRelative(mediaUrl, it) }
-        check(segmentUrls.isNotEmpty()) { "HLS playlist has no downloadable segments" }
+        data class HlsSeg(
+            val index: Int,
+            val url: String,
+            val keyUri: String?,
+            val ivHex: String?,
+        )
 
-        outFile.parentFile?.mkdirs()
-        var written = 0L
-        outFile.outputStream().buffered().use { output ->
-            segmentUrls.forEachIndexed { idx, segUrl ->
-                if (isCancelledOrPaused()) error("Download cancelled")
-                val startNs = System.nanoTime()
-                val req = Request.Builder().url(segUrl).apply {
-                    headers.forEach { (k, v) -> if (v.isNotBlank()) header(k, v) }
-                }.build()
-                httpClient.newCall(req).execute().use { resp ->
-                    check(resp.isSuccessful) { "HTTP ${resp.code} on HLS segment ${idx + 1}" }
-                    val bytes = resp.body.bytes()
-                    output.write(bytes)
-                    written += bytes.size
-                    val elapsedSec = ((System.nanoTime() - startNs) / 1_000_000_000.0).coerceAtLeast(0.05)
-                    val speed = (bytes.size / elapsedSec).toLong()
-                    onProgress(((idx + 1).toFloat() / segmentUrls.size.toFloat()).coerceIn(0f, 0.99f), written, speed)
+        var currentSeq = 0L
+        var currentKeyUri: String? = null
+        var currentIvHex: String? = null
+        var initMapUrl: String? = null
+        val segments = mutableListOf<HlsSeg>()
+
+        manifest.lines().forEach { rawLine ->
+            val line = rawLine.trim()
+            when {
+                line.startsWith("#EXT-X-MEDIA-SEQUENCE:") -> {
+                    currentSeq = line.substringAfter(":").trim().toLongOrNull() ?: 0L
+                }
+                line.startsWith("#EXT-X-MAP:") -> {
+                    val uri = Regex("""URI="([^"]+)"""").find(line)?.groupValues?.get(1)
+                    if (!uri.isNullOrBlank()) initMapUrl = resolveRelative(mediaUrl, uri)
+                }
+                line.startsWith("#EXT-X-KEY:") -> {
+                    val method = Regex("""METHOD=([^,\s]+)""").find(line)?.groupValues?.get(1).orEmpty()
+                    if (method.equals("AES-128", ignoreCase = true)) {
+                        val uri = Regex("""URI="([^"]+)"""").find(line)?.groupValues?.get(1)
+                        currentKeyUri = uri?.let { resolveRelative(mediaUrl, it) }
+                        currentIvHex = Regex("""IV=0[xX]([0-9a-fA-F]+)""").find(line)?.groupValues?.get(1)
+                    } else if (method.equals("NONE", ignoreCase = true)) {
+                        currentKeyUri = null
+                        currentIvHex = null
+                    }
+                }
+                line.isNotBlank() && !line.startsWith("#") -> {
+                    val segIdx = segments.size
+                    val explicitIv = currentIvHex ?: "%032x".format(currentSeq + segIdx)
+                    segments += HlsSeg(
+                        index = segIdx,
+                        url = resolveRelative(mediaUrl, line),
+                        keyUri = currentKeyUri,
+                        ivHex = explicitIv,
+                    )
                 }
             }
         }
-        return written
+        check(segments.isNotEmpty()) { "HLS playlist has no downloadable segments" }
+
+        // If #EXT-X-MAP init segment exists, output container is fMP4 (.mp4); otherwise MPEG-TS (.ts)
+        val actualOutFile = if (initMapUrl != null && outFile.name.endsWith(".ts", ignoreCase = true)) {
+            File(outFile.parentFile, outFile.name.removeSuffix(".ts") + ".mp4")
+        } else outFile
+        actualOutFile.parentFile?.mkdirs()
+
+        val keyCache = ConcurrentHashMap<String, ByteArray>()
+        fun decodeAes128(raw: ByteArray, keyUrl: String?, ivHex: String?): ByteArray {
+            if (keyUrl.isNullOrBlank()) return raw
+            val keyBytes = keyCache.getOrPut(keyUrl) { fetchBytes(keyUrl) }
+            val ivBytes = ByteArray(16).apply {
+                val hex = ivHex.orEmpty().padStart(32, '0').takeLast(32)
+                for (i in 0 until 16) {
+                    this[i] = hex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+                }
+            }
+            val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), IvParameterSpec(ivBytes))
+            return cipher.doFinal(raw)
+        }
+
+        val written = AtomicLong(0L)
+        val startNs = System.nanoTime()
+        val semaphore = Semaphore(10)
+
+        actualOutFile.outputStream().buffered(256 * 1024).use { output ->
+            if (!initMapUrl.isNullOrBlank()) {
+                val initBytes = fetchBytes(initMapUrl!!)
+                output.write(initBytes)
+                written.addAndGet(initBytes.size.toLong())
+            }
+
+            // Download in batches of 10 concurrently, then append in strict segment sequence
+            segments.chunked(10).forEach { batch ->
+                if (isCancelledOrPaused()) error("Download cancelled")
+                val downloadedBatch = coroutineScope {
+                    batch.map { seg ->
+                        async(Dispatchers.IO) {
+                            semaphore.withPermit {
+                                val raw = fetchBytes(seg.url)
+                                decodeAes128(raw, seg.keyUri, seg.ivHex)
+                            }
+                        }
+                    }.awaitAll()
+                }
+                downloadedBatch.forEachIndexed { offset, segBytes ->
+                    output.write(segBytes)
+                    val totalNow = written.addAndGet(segBytes.size.toLong())
+                    val doneCount = batch[offset].index + 1
+                    val elapsedSec = ((System.nanoTime() - startNs) / 1_000_000_000.0).coerceAtLeast(0.1)
+                    onProgress(
+                        (doneCount.toFloat() / segments.size.toFloat()).coerceIn(0f, 0.99f),
+                        totalNow,
+                        (totalNow / elapsedSec).toLong(),
+                    )
+                }
+            }
+            output.flush()
+        }
+        return actualOutFile to written.get()
     }
 
     fun pauseDownload(key: String) {
@@ -1350,19 +1580,24 @@ class ExtensionRepository @Inject constructor(
 
     private fun mergeDiscovered(discovered: List<ExtensionItem>) {
         val installedPkgs = mihonEngine.getInstalledExtensions().associateBy { it.pkgName }
+        val installedLn = lnReaderEngine.getInstalledExtensions().associateBy { it.id }
         val byId = _extensions.value.associateBy { it.id }.toMutableMap()
         val overrides = loadCategoryOverrides()
         discovered.forEach { rawItem ->
             val item = applyCategoryOverride(rawItem, overrides)
             val current = byId[item.id]
-            val systemOrSandbox = if (item.engine == ExtensionEngine.MIHON) installedPkgs[item.pkgName] else null
+            val systemOrSandbox = when (item.engine) {
+                ExtensionEngine.MIHON -> installedPkgs[item.pkgName]
+                ExtensionEngine.LNREADER -> installedLn[item.id]
+                ExtensionEngine.CLOUDSTREAM -> null
+            }
             when {
                 systemOrSandbox != null -> {
                     val hasUpdate = item.versionCode > systemOrSandbox.versionCode
                     byId[item.id] = systemOrSandbox.copy(
                         latestVersion = item.latestVersion,
                         downloadUrl = item.downloadUrl,
-                        iconUrl = item.iconUrl,
+                        iconUrl = item.iconUrl ?: systemOrSandbox.iconUrl,
                         repoUrl = item.repoUrl,
                         language = item.language,
                         status = if (hasUpdate) ExtensionStatus.UPDATE_AVAILABLE else ExtensionStatus.INSTALLED
@@ -1393,11 +1628,15 @@ class ExtensionRepository @Inject constructor(
     private fun mergeWithSystemInstalled(saved: List<ExtensionItem>): List<ExtensionItem> {
         val byId = saved.associateBy { it.id }.toMutableMap()
         val systemMihon = mihonEngine.getInstalledExtensions().associateBy { it.id }
+        val installedLn = lnReaderEngine.getInstalledExtensions().associateBy { it.id }
         byId.keys.toList().forEach { id ->
             val existing = byId[id] ?: return@forEach
-            if (existing.engine == ExtensionEngine.MIHON &&
-                existing.status != ExtensionStatus.AVAILABLE &&
-                !systemMihon.containsKey(id)
+            if ((existing.engine == ExtensionEngine.MIHON &&
+                    existing.status != ExtensionStatus.AVAILABLE &&
+                    !systemMihon.containsKey(id)) ||
+                (existing.engine == ExtensionEngine.LNREADER &&
+                    existing.status != ExtensionStatus.AVAILABLE &&
+                    !installedLn.containsKey(id))
             ) {
                 byId[id] = existing.copy(
                     status = ExtensionStatus.AVAILABLE,
@@ -1417,6 +1656,26 @@ class ExtensionRepository @Inject constructor(
                     localPath = pkgItem.localPath,
                     sourceClass = pkgItem.sourceClass,
                     status = if (existing.versionCode > pkgItem.versionCode && existing.downloadUrl.isNotBlank()) {
+                        ExtensionStatus.UPDATE_AVAILABLE
+                    } else {
+                        ExtensionStatus.INSTALLED
+                    }
+                )
+            }
+        }
+        installedLn.forEach { (id, lnItem) ->
+            val existing = byId[id]
+            byId[id] = if (existing == null) {
+                lnItem
+            } else {
+                existing.copy(
+                    version = lnItem.version,
+                    versionCode = lnItem.versionCode,
+                    installMode = ExtensionInstallMode.SANDBOXED,
+                    localPath = lnItem.localPath,
+                    sourceClass = lnItem.sourceClass,
+                    iconUrl = lnItem.iconUrl ?: existing.iconUrl,
+                    status = if (existing.versionCode > lnItem.versionCode && existing.downloadUrl.isNotBlank()) {
                         ExtensionStatus.UPDATE_AVAILABLE
                     } else {
                         ExtensionStatus.INSTALLED
@@ -1466,6 +1725,12 @@ class ExtensionRepository @Inject constructor(
             .getOrDefault(ReaderSettingsConfig())
     }
 
+    private fun loadNovelSettings(): NovelSettingsConfig {
+        val saved = prefs.getString(KEY_NOVEL_SETTINGS, null) ?: return NovelSettingsConfig()
+        return runCatching { json.decodeFromString<NovelSettingsConfig>(saved) }
+            .getOrDefault(NovelSettingsConfig())
+    }
+
     private companion object {
         const val KEY_REPOS = "repos_json"
         const val KEY_EXTS = "exts_json"
@@ -1473,6 +1738,7 @@ class ExtensionRepository @Inject constructor(
         const val KEY_SANDBOX_MODE = "mihon_sandbox_mode"
         const val KEY_PLAYER_SETTINGS = "player_settings_json"
         const val KEY_READER_SETTINGS = "reader_settings_json"
+        const val KEY_NOVEL_SETTINGS = "novel_settings_json"
         const val KEY_DOWNLOAD_ROOT = "download_root_path"
         const val KEY_DOWNLOAD_FOLDER_CONFIGURED = "download_folder_configured"
         const val KEY_CS_CATEGORY_OVERRIDES = "cs_category_overrides_json"

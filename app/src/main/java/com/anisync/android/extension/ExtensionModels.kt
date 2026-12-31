@@ -5,12 +5,20 @@ import kotlinx.serialization.Serializable
 
 enum class ExtensionType {
     ANIME,
-    MANGA
+    MANGA,
+    NOVEL
 }
 
 enum class ExtensionEngine(val displayName: String) {
     CLOUDSTREAM("CloudStream"),
-    MIHON("Mihon")
+    MIHON("Mihon"),
+    LNREADER("LNReader")
+}
+
+enum class AppContentMode(val label: String) {
+    ANIME("Anime"),
+    MANGA("Manga"),
+    NOVEL("Novel")
 }
 
 enum class ExtensionStreamCategory(val label: String) {
@@ -118,6 +126,7 @@ data class ExtensionDownloadEntry(
     val itemNumber: Int,
     val itemUrl: String,
     val isAnime: Boolean,
+    val mediaKind: String = "",
     val thumbnailUrl: String? = null,
     val localPath: String = "",
     val progress: Float = 0f,
@@ -128,7 +137,10 @@ data class ExtensionDownloadEntry(
     val downloadedBytes: Long = 0L,
     val totalBytes: Long = 0L,
     val speedBytesPerSec: Long = 0L,
-)
+) {
+    val resolvedKind: String
+        get() = mediaKind.ifBlank { if (isAnime) "ANIME" else "MANGA" }
+}
 
 enum class StreamMediaKind {
     AUTO,
@@ -229,6 +241,24 @@ data class PlayerSettingsConfig(
     val subtitleBgOpacity: Float = 0.5f,
     val subtitleDelayMs: Long = 0L,
     val visualPreset: String = "Off"
+)
+
+@Serializable
+data class NovelSettingsConfig(
+    val fontSizeSp: Float = 18f,
+    val lineHeightMultiplier: Float = 1.65f,
+    val letterSpacingEm: Float = 0.0f,
+    val paragraphSpacingDp: Float = 14f,
+    val horizontalPaddingDp: Float = 20f,
+    val fontFamily: String = "Serif",
+    val textAlign: String = "Left",
+    val themePreset: String = "App Theme",
+    val keepScreenOn: Boolean = true,
+    val volumeKeysScroll: Boolean = true,
+    val showFocusFooter: Boolean = true,
+    val autoScrollSpeed: Float = 2.5f,
+    val ttsSpeechRate: Float = 1.0f,
+    val cleanText: Boolean = false,
 )
 
 @Serializable
@@ -373,15 +403,32 @@ data class ExtensionFallbackDetail(
 )
 
 /**
- * Shared reactive holder so Library's active MediaType stays synced with Discovery's
- * dynamic toggle (Anime | Extension Mode or Manga | Extension Mode).
+ * Shared reactive holder so Library, Discover, Extensions & Details stay synced across
+ * Anime, Manga, and Novel modes + Extensions toggle.
  */
 object AppModeSync {
+    val activeContentMode = MutableStateFlow(AppContentMode.ANIME)
     val activeLibraryType = MutableStateFlow(com.anisync.android.type.MediaType.ANIME)
     val extensionModeActive = MutableStateFlow(false)
 
+    val isNovelMode: Boolean
+        get() = activeContentMode.value == AppContentMode.NOVEL
+
+    fun onContentModeChanged(mode: AppContentMode) {
+        activeContentMode.value = mode
+        activeLibraryType.value = when (mode) {
+            AppContentMode.ANIME -> com.anisync.android.type.MediaType.ANIME
+            AppContentMode.MANGA, AppContentMode.NOVEL -> com.anisync.android.type.MediaType.MANGA
+        }
+    }
+
     fun onLibraryModeChanged(mediaType: com.anisync.android.type.MediaType) {
         activeLibraryType.value = mediaType
+        if (mediaType == com.anisync.android.type.MediaType.ANIME) {
+            activeContentMode.value = AppContentMode.ANIME
+        } else if (activeContentMode.value == AppContentMode.ANIME) {
+            activeContentMode.value = AppContentMode.MANGA
+        }
     }
 
     fun setExtensionMode(active: Boolean) {

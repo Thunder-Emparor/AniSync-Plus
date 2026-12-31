@@ -253,6 +253,7 @@ fun MediaDetailsScreen(
     onTrailLabel: (TrailLabel) -> Unit = {},
     onPlayEpisode: (mediaId: Int, title: String, episodeNumber: Int, streamUrl: String, referer: String, origin: String, userAgent: String) -> Unit = { _, _, _, _, _, _, _ -> },
     onReadChapter: (mediaId: Int, title: String, chapterNumber: Int, sourceName: String, chapterUrl: String) -> Unit = { _, _, _, _, _ -> },
+    onReadNovel: (mediaId: Int, title: String, chapterNumber: Int, sourceName: String, chapterUrl: String) -> Unit = { _, _, _, _, _ -> },
     onOpenExtensionSettings: () -> Unit = {},
     navigationIcon: ImageVector = Icons.AutoMirrored.Filled.ArrowBack,
     viewModel: MediaDetailsViewModel = hiltViewModel(),
@@ -376,11 +377,15 @@ fun MediaDetailsScreen(
     MediaArtworkThemeOverride(coverColor = shownDetails?.coverColor) {
         with(sharedTransitionScope) {
             val details = shownDetails
-            val installedSources = remember(allExtensions, isAnime, showNsfwExtensions) {
-                val extType = if (isAnime) {
-                    com.anisync.android.extension.ExtensionType.ANIME
-                } else {
-                    com.anisync.android.extension.ExtensionType.MANGA
+            val isNovel = !isAnime && (
+                details?.format == com.anisync.android.type.MediaFormat.NOVEL ||
+                    com.anisync.android.extension.AppModeSync.isNovelMode
+                )
+            val installedSources = remember(allExtensions, isAnime, isNovel, showNsfwExtensions) {
+                val extType = when {
+                    isAnime -> com.anisync.android.extension.ExtensionType.ANIME
+                    isNovel -> com.anisync.android.extension.ExtensionType.NOVEL
+                    else -> com.anisync.android.extension.ExtensionType.MANGA
                 }
                 allExtensions
                     .filter {
@@ -425,7 +430,7 @@ fun MediaDetailsScreen(
                                 targetId,
                                 mediaTitle,
                                 item.number,
-                                "file://${completedDl.localPath}",
+                                android.net.Uri.fromFile(java.io.File(completedDl.localPath)).toString(),
                                 "",
                                 "",
                                 ""
@@ -470,6 +475,15 @@ fun MediaDetailsScreen(
                                     }
                             }
                         }
+                    } else if (isNovel || src.type == com.anisync.android.extension.ExtensionType.NOVEL) {
+                        val targetChapterUrl = completedDl?.let { "local_novel://${it.localPath}" } ?: item.url
+                        onReadNovel(
+                            targetId,
+                            mediaTitle,
+                            item.number,
+                            src.name,
+                            targetChapterUrl
+                        )
                     } else {
                         val targetChapterUrl = completedDl?.let { "local_chapter://${it.localPath}" } ?: item.url
                         onReadChapter(
@@ -932,10 +946,18 @@ fun MediaDetailsScreen(
                                                         shownDetails.id,
                                                         mediaTitle,
                                                         dl.itemNumber,
-                                                        "file://${dl.localPath}",
+                                                        android.net.Uri.fromFile(java.io.File(dl.localPath)).toString(),
                                                         "",
                                                         "",
                                                         ""
+                                                    )
+                                                } else if (dl.resolvedKind == "NOVEL" || isNovel) {
+                                                    onReadNovel(
+                                                        shownDetails.id,
+                                                        mediaTitle,
+                                                        dl.itemNumber,
+                                                        activeSource?.name ?: "Offline",
+                                                        "local_novel://${dl.localPath}"
                                                     )
                                                 } else {
                                                     onReadChapter(

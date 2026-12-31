@@ -29,16 +29,16 @@ class DiscoverRepositoryImpl @Inject constructor(
     private val reviewLists: ReviewListMemory
 ) : DiscoverRepository {
 
-    override suspend fun getTrending(type: MediaType): Result<List<LibraryEntry>> {
-        return fetchMedia(listOf(MediaSort.TRENDING_DESC), type)
+    override suspend fun getTrending(type: MediaType, format: MediaFormat?): Result<List<LibraryEntry>> {
+        return fetchMedia(listOf(MediaSort.TRENDING_DESC), type, format)
     }
 
-    override suspend fun getPopular(type: MediaType): Result<List<LibraryEntry>> {
-        return fetchMedia(listOf(MediaSort.POPULARITY_DESC), type)
+    override suspend fun getPopular(type: MediaType, format: MediaFormat?): Result<List<LibraryEntry>> {
+        return fetchMedia(listOf(MediaSort.POPULARITY_DESC), type, format)
     }
 
-    override suspend fun getNewlyAdded(type: MediaType): Result<List<LibraryEntry>> {
-        return fetchMedia(listOf(MediaSort.ID_DESC), type)
+    override suspend fun getNewlyAdded(type: MediaType, format: MediaFormat?): Result<List<LibraryEntry>> {
+        return fetchMedia(listOf(MediaSort.ID_DESC), type, format)
     }
 
     override suspend fun getRecentReviews(
@@ -111,13 +111,14 @@ class DiscoverRepositoryImpl @Inject constructor(
         }
     }
 
-    override suspend fun getUpcoming(type: MediaType): Result<List<LibraryEntry>> {
+    override suspend fun getUpcoming(type: MediaType, format: MediaFormat?): Result<List<LibraryEntry>> {
         return safeApiCall {
             val response = apolloClient.query(
                 GetUpcomingMediaQuery(
                     perPage = Optional.present(10),
                     type = Optional.present(type),
-                    status = Optional.present(MediaStatus.NOT_YET_RELEASED)
+                    status = Optional.present(MediaStatus.NOT_YET_RELEASED),
+                    format = format?.let { Optional.present(it) } ?: Optional.absent()
                 )
             )
             .fetchPolicy(FetchPolicy.NetworkOnly)
@@ -131,13 +132,14 @@ class DiscoverRepositoryImpl @Inject constructor(
         }
     }
 
-    override suspend fun getTBA(type: MediaType): Result<List<LibraryEntry>> {
+    override suspend fun getTBA(type: MediaType, format: MediaFormat?): Result<List<LibraryEntry>> {
         return safeApiCall {
             val response = apolloClient.query(
                 GetUpcomingMediaQuery(
                     perPage = Optional.present(20),
                     type = Optional.present(type),
-                    status = Optional.present(MediaStatus.NOT_YET_RELEASED)
+                    status = Optional.present(MediaStatus.NOT_YET_RELEASED),
+                    format = format?.let { Optional.present(it) } ?: Optional.absent()
                 )
             )
             .fetchPolicy(FetchPolicy.NetworkOnly)
@@ -159,13 +161,14 @@ class DiscoverRepositoryImpl @Inject constructor(
      * artefact of the data, not something a reader is browsing by. On Manga the split collapses
      * entirely, since manga entries almost never carry a season.
      */
-    override suspend fun getNotYetReleased(type: MediaType): Result<List<LibraryEntry>> {
+    override suspend fun getNotYetReleased(type: MediaType, format: MediaFormat?): Result<List<LibraryEntry>> {
         return safeApiCall {
             val response = apolloClient.query(
                 GetUpcomingMediaQuery(
                     perPage = Optional.present(20),
                     type = Optional.present(type),
-                    status = Optional.present(MediaStatus.NOT_YET_RELEASED)
+                    status = Optional.present(MediaStatus.NOT_YET_RELEASED),
+                    format = format?.let { Optional.present(it) } ?: Optional.absent()
                 )
             )
                 .fetchPolicy(FetchPolicy.NetworkOnly)
@@ -183,8 +186,8 @@ class DiscoverRepositoryImpl @Inject constructor(
      * Media that is actively coming out. Discover shows this on the Manga tab in the slot the
      * airing timeline holds for anime, because `airingSchedules` has no manga counterpart.
      */
-    override suspend fun getReleasing(type: MediaType): Result<List<LibraryEntry>> {
-        return getPaginatedSection("releasing", type, page = 1, format = null)
+    override suspend fun getReleasing(type: MediaType, format: MediaFormat?): Result<List<LibraryEntry>> {
+        return getPaginatedSection("releasing", type, page = 1, format = format)
             .map { it.items }
     }
 
@@ -270,12 +273,17 @@ class DiscoverRepositoryImpl @Inject constructor(
         }
     }
 
-    private suspend fun fetchMedia(sort: List<MediaSort>, type: MediaType): Result<List<LibraryEntry>> {
+    private suspend fun fetchMedia(
+        sort: List<MediaSort>,
+        type: MediaType,
+        format: MediaFormat? = null
+    ): Result<List<LibraryEntry>> {
         return safeApiCall {
             val response = apolloClient.query(
                 GetMediaBySortQuery(
                     sort = Optional.present(sort),
                     type = Optional.present(type),
+                    format = format?.let { Optional.present(it) } ?: Optional.absent(),
                     perPage = Optional.present(10)
                 )
             )

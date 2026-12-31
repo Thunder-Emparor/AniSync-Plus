@@ -97,6 +97,7 @@ class LibraryViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(
         LibraryUiState(
             mediaType = appSettings.libraryMediaType.value,
+            contentMode = appSettings.contentMode.value,
             isGridView = appSettings.libraryGridView.value,
             sortOption = runCatching { LibrarySort.valueOf(appSettings.librarySortOption.value) }
                 .getOrDefault(LibrarySort.AIRING_SOON),
@@ -213,6 +214,17 @@ class LibraryViewModel @Inject constructor(
         }.launchIn(viewModelScope)
 
         observeLibraryData()
+        appSettings.contentMode
+            .drop(1)
+            .onEach { mode ->
+                _uiState.update { it.copy(contentMode = mode) }
+                val targetMediaType =
+                    if (mode == com.anisync.android.extension.AppContentMode.ANIME) MediaType.ANIME else MediaType.MANGA
+                if (_uiState.value.mediaType != targetMediaType) {
+                    onAction(LibraryAction.OnMediaTypeChange(targetMediaType))
+                }
+            }
+            .launchIn(viewModelScope)
         appSettings.libraryMediaType
             .drop(1)
             .onEach { type ->
@@ -459,10 +471,12 @@ class LibraryViewModel @Inject constructor(
 
     private fun observeLibraryData() {
         viewModelScope.launch {
-            _uiState
-                .map { it.mediaType }
+            combine(
+                _uiState.map { it.mediaType }.distinctUntilChanged(),
+                appSettings.contentMode.distinctUntilChanged()
+            ) { type, mode -> type to mode }
                 .distinctUntilChanged()
-                .flatMapLatest { type ->
+                .flatMapLatest { (type, contentMode) ->
                     val listOrderFlow = if (type == com.anisync.android.type.MediaType.ANIME) appSettings.animeListOrder else appSettings.mangaListOrder
                     val hiddenListsFlow = if (type == com.anisync.android.type.MediaType.ANIME) appSettings.hiddenAnimeLists else appSettings.hiddenMangaLists
                     
@@ -473,9 +487,23 @@ class LibraryViewModel @Inject constructor(
                         hiddenListsFlow,
                         libraryRepository.observeLibraryTags()
                     ) { libraryEntries, profile, listOrder, hiddenLists, tagsByMedia ->
-                        val favorites =
-                            profile?.favoriteAnime?.filter { it.type == type } ?: emptyList()
-                        LibrarySources(libraryEntries, favorites, listOrder, hiddenLists, tagsByMedia)
+                        val filteredEntries = when {
+                            contentMode == com.anisync.android.extension.AppContentMode.NOVEL ->
+                                libraryEntries.filter { it.format == com.anisync.android.type.MediaFormat.NOVEL }
+                            type == com.anisync.android.type.MediaType.MANGA ->
+                                libraryEntries.filter { it.format != com.anisync.android.type.MediaFormat.NOVEL }
+                            else -> libraryEntries
+                        }
+                        val favorites = (profile?.favoriteAnime ?: emptyList()).filter { fav ->
+                            fav.type == type && when {
+                                contentMode == com.anisync.android.extension.AppContentMode.NOVEL ->
+                                    fav.format == com.anisync.android.type.MediaFormat.NOVEL
+                                type == com.anisync.android.type.MediaType.MANGA ->
+                                    fav.format != com.anisync.android.type.MediaFormat.NOVEL
+                                else -> true
+                            }
+                        }
+                        LibrarySources(filteredEntries, favorites, listOrder, hiddenLists, tagsByMedia)
                     }
                 }
                 .combine(

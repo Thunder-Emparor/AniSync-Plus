@@ -188,6 +188,7 @@
     <!-- Media Types -->
     <string name="media_type_anime">Anime</string>
     <string name="media_type_manga">Manga</string>
+    <string name="media_type_novel">Novel</string>
     <string name="format_tv_series">TV Series</string>
     <!-- Status Labels -->
     <string name="status_watching">Watching</string>

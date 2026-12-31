@@ -44,6 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import coil3.compose.AsyncImage
+import com.anisync.android.extension.AppContentMode
 import com.anisync.android.extension.ExtensionEngine
 import com.anisync.android.extension.ExtensionIconRequest
 import com.anisync.android.extension.ExtensionItem
@@ -64,13 +65,18 @@ fun ExtensionModeGrid(
     onExtensionClick: (ExtensionItem) -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    contentMode: AppContentMode = if (mediaType == MediaType.MANGA) AppContentMode.MANGA else AppContentMode.ANIME,
     viewModel: ExtensionSettingsViewModel = hiltViewModel()
 ) {
     val allExtensions by viewModel.repository.extensions.collectAsState()
     val showNsfw by viewModel.repository.showNsfwExtensions.collectAsState()
-    var categoryFilter by remember(mediaType, showNsfw) { mutableIntStateOf(0) } // 0 = All, 1 = General, 2 = NSFW
+    var categoryFilter by remember(contentMode, showNsfw) { mutableIntStateOf(0) } // 0 = All, 1 = General, 2 = NSFW
 
-    val targetType = if (mediaType == MediaType.MANGA) ExtensionType.MANGA else ExtensionType.ANIME
+    val targetType = when (contentMode) {
+        AppContentMode.ANIME -> ExtensionType.ANIME
+        AppContentMode.MANGA -> ExtensionType.MANGA
+        AppContentMode.NOVEL -> ExtensionType.NOVEL
+    }
     val allInstalledForType = remember(allExtensions, targetType) {
         allExtensions
             .filter {
@@ -118,7 +124,11 @@ fun ExtensionModeGrid(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (targetType == ExtensionType.ANIME) "CloudStream · Anime" else "Mihon · Manga",
+                    text = when (targetType) {
+                        ExtensionType.ANIME -> "CloudStream · Anime"
+                        ExtensionType.MANGA -> "Mihon · Manga"
+                        ExtensionType.NOVEL -> "LNReader · Novel"
+                    },
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
@@ -180,8 +190,11 @@ fun ExtensionModeGrid(
                                 "Installed CloudStream plugins are tagged TV / Movie"
                             categoryFilter == 2 ->
                                 "No installed NSFW (18+) extensions"
-                            else ->
-                                "No ${if (targetType == ExtensionType.ANIME) "Anime CloudStream" else "Mihon"} extensions installed"
+                            else -> when (targetType) {
+                                ExtensionType.ANIME -> "No Anime CloudStream extensions installed"
+                                ExtensionType.MANGA -> "No Mihon extensions installed"
+                                ExtensionType.NOVEL -> "No LNReader Novel extensions installed"
+                            }
                         },
                         style = MaterialTheme.typography.titleSmall
                     )
@@ -283,7 +296,11 @@ private fun ExtensionModeCard(
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Text(
-                                text = if (targetType == ExtensionType.ANIME) "C" else "M",
+                                text = when (targetType) {
+                                    ExtensionType.ANIME -> "C"
+                                    ExtensionType.MANGA -> "M"
+                                    ExtensionType.NOVEL -> "L"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSecondaryContainer

@@ -445,6 +445,11 @@ fun AniSyncNavHost(
                             MangaReader(mediaId, title, chapter, sourceName, localDir)
                         )
                     },
+                    onReadOfflineNovel = { mediaId, title, chapter, sourceName, localUrl ->
+                        navController.navigate(
+                            NovelReader(mediaId, title, chapter, sourceName, localUrl)
+                        )
+                    },
                 )
             }
 
@@ -478,6 +483,11 @@ fun AniSyncNavHost(
                     onReadChapter = { mediaId, title, chapter, sourceName, chapterUrl ->
                         navController.navigate(
                             MangaReader(mediaId, title, chapter, sourceName, chapterUrl)
+                        )
+                    },
+                    onReadNovel = { mediaId, title, chapter, sourceName, chapterUrl ->
+                        navController.navigate(
+                            NovelReader(mediaId, title, chapter, sourceName, chapterUrl)
                         )
                     },
                     onOpenExtensionSettings = { navController.navigate(ExtensionSettings) },
@@ -1271,6 +1281,11 @@ fun AniSyncNavHost(
                         navController.navigate(
                             MangaReader(mediaId, title, chapter, sourceName, chapterUrl)
                         )
+                    },
+                    onReadNovel = { mediaId, title, chapter, sourceName, chapterUrl ->
+                        navController.navigate(
+                            NovelReader(mediaId, title, chapter, sourceName, chapterUrl)
+                        )
                     }
                 )
             }
@@ -1303,6 +1318,25 @@ fun AniSyncNavHost(
                     androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel()
                 val syncScope = androidx.compose.runtime.rememberCoroutineScope()
                 com.anisync.android.presentation.reader.MangaReaderScreen(
+                    mediaId = route.mediaId,
+                    title = route.title,
+                    chapterNumber = route.chapterNumber,
+                    sourceName = route.sourceName,
+                    chapterUrl = route.chapterUrl,
+                    onBackClick = popBack,
+                    onChapterAutoSync = { mId, ch ->
+                        if (mId > 0) syncScope.launch { extVm.syncProgressLocal(mId, ch) }
+                    }
+                )
+            }
+
+            // Built-in AnymeX-style Novel Reader backed by Yugen's LNReader JS engine
+            page<NovelReader>(transitions) { backStackEntry ->
+                val route: NovelReader = backStackEntry.toRoute()
+                val extVm: com.anisync.android.presentation.extensions.ExtensionSettingsViewModel =
+                    androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel()
+                val syncScope = androidx.compose.runtime.rememberCoroutineScope()
+                com.anisync.android.presentation.reader.NovelReaderScreen(
                     mediaId = route.mediaId,
                     title = route.title,
                     chapterNumber = route.chapterNumber,

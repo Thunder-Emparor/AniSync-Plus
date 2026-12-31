@@ -1,6 +1,6 @@
-query GetMediaBySort($sort: [MediaSort], $type: MediaType, $perPage: Int) {
+query GetMediaBySort($sort: [MediaSort], $type: MediaType, $format: MediaFormat, $perPage: Int) {
   Page(perPage: $perPage) {
-    media(sort: $sort, type: $type) {
+    media(sort: $sort, type: $type, format: $format) {
       id
       title {
         userPreferred
@@ -27,9 +27,9 @@ query GetMediaBySort($sort: [MediaSort], $type: MediaType, $perPage: Int) {
   }
 }
 
-query GetUpcomingMedia($perPage: Int, $type: MediaType, $status: MediaStatus) {
+query GetUpcomingMedia($perPage: Int, $type: MediaType, $status: MediaStatus, $format: MediaFormat) {
   Page(perPage: $perPage) {
-    media(status: $status, type: $type, sort: [POPULARITY_DESC]) {
+    media(status: $status, type: $type, format: $format, sort: [POPULARITY_DESC]) {
       id
         title {
         userPreferred

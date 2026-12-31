@@ -13,6 +13,7 @@ import com.anisync.android.data.network.RequestLedger
 import com.anisync.android.domain.ListSaves
 import com.anisync.android.domain.MainTab
 import com.anisync.android.domain.TabReselectBus
+import com.anisync.android.extension.AppContentMode
 import com.anisync.android.extension.AppModeSync
 import com.anisync.android.presentation.components.alert.ToastManager
 import com.anisync.android.presentation.components.alert.ToastType
@@ -59,12 +60,17 @@ class MainScreenViewModel @Inject constructor(
     val navBarCornerRadius: StateFlow<Float> = appSettings.navBarCornerRadius
     val navTabOrder: StateFlow<List<String>> = appSettings.navTabOrder
     val hiddenNavTabs: StateFlow<Set<String>> = appSettings.hiddenNavTabs
+    val activeContentMode: StateFlow<AppContentMode> = appSettings.contentMode
     val activeMediaType: StateFlow<MediaType> = AppModeSync.activeLibraryType
 
+    fun switchAppContentMode(mode: AppContentMode) {
+        appSettings.setContentMode(mode)
+    }
+
     fun switchAppMediaMode(type: MediaType) {
-        AppModeSync.onLibraryModeChanged(type)
-        appSettings.setLibraryMediaType(type)
-        appSettings.setDiscoverMediaType(type)
+        switchAppContentMode(
+            if (type == MediaType.ANIME) AppContentMode.ANIME else AppContentMode.MANGA
+        )
     }
 
     fun showHaloComingSoon(featureLabel: String) {

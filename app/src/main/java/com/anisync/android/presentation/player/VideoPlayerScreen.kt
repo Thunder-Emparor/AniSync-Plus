@@ -131,6 +131,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -270,9 +271,14 @@ fun VideoPlayerScreen(
 
     val openInExternalPlayer: () -> Unit = {
         runCatching {
+            val uri = if (activeStreamUrl.startsWith("/")) {
+                Uri.fromFile(java.io.File(activeStreamUrl))
+            } else {
+                Uri.parse(activeStreamUrl)
+            }
             val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(Uri.parse(activeStreamUrl), "video/*")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                setDataAndType(uri, "video/*")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             context.startActivity(Intent.createChooser(intent, "Play with external player"))
         }.onFailure {
@@ -458,25 +464,47 @@ fun VideoPlayerScreen(
         activeStreamKind = inferredKind
         triedKinds += inferredKind
 
-        val isLocal = activeStreamUrl.startsWith("file://") || activeStreamUrl.startsWith("/")
+        val isLocal = activeStreamUrl.startsWith("file://", ignoreCase = true) ||
+            activeStreamUrl.startsWith("content://", ignoreCase = true) ||
+            activeStreamUrl.startsWith("/")
+
+        val localFile = when {
+            activeStreamUrl.startsWith("/") -> java.io.File(activeStreamUrl)
+            activeStreamUrl.startsWith("file://", ignoreCase = true) -> {
+                val parsed = Uri.parse(activeStreamUrl).path ?: activeStreamUrl.removePrefix("file://")
+                java.io.File(parsed)
+            }
+            else -> null
+        }
+
+        if (isLocal && localFile != null && (!localFile.isFile || localFile.length() <= 0L)) {
+            isBuffering = false
+            playerErrorText = "Downloaded file not found or empty:\n${localFile.absolutePath}"
+            return@LaunchedEffect
+        }
+
         fun routeUrl(rawUrl: String): String =
             if (useProxy && !isLocal) AnimeStreamProxy.proxyUrl(sharedHttpClient, rawUrl, mergedHeaders) else rawUrl
 
-        val dataSourceFactory: DataSource.Factory = if (useProxy && !isLocal) {
-            DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
-        } else {
-            val ua = mergedHeaders.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value
-                ?: ExtensionMediaItem.DEFAULT_USER_AGENT
-            val reqProps = mergedHeaders.filterKeys { !it.equals("User-Agent", true) }
-            OkHttpDataSource.Factory(sharedHttpClient)
-                .setUserAgent(ua)
-                .apply { if (reqProps.isNotEmpty()) setDefaultRequestProperties(reqProps) }
+        val dataSourceFactory: DataSource.Factory = when {
+            isLocal -> DefaultDataSource.Factory(context)
+            useProxy -> DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
+            else -> {
+                val ua = mergedHeaders.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value
+                    ?: ExtensionMediaItem.DEFAULT_USER_AGENT
+                val reqProps = mergedHeaders.filterKeys { !it.equals("User-Agent", true) }
+                OkHttpDataSource.Factory(sharedHttpClient)
+                    .setUserAgent(ua)
+                    .apply { if (reqProps.isNotEmpty()) setDefaultRequestProperties(reqProps) }
+            }
         }
 
-        val extractors = DefaultExtractorsFactory().setTsExtractorFlags(
-            DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
-                DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS,
-        )
+        val extractors = DefaultExtractorsFactory()
+            .setConstantBitrateSeekingEnabled(true)
+            .setTsExtractorFlags(
+                DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
+                    DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS,
+            )
         val sourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractors)
             .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(6))
 
@@ -489,15 +517,33 @@ fun VideoPlayerScreen(
                 .build()
         }
 
+        val mainUri = if (localFile != null) {
+            Uri.fromFile(localFile)
+        } else {
+            Uri.parse(routeUrl(activeStreamUrl))
+        }
         val mainItem = MediaItem.Builder()
-            .setUri(routeUrl(activeStreamUrl))
+            .setUri(mainUri)
             .setMediaMetadata(MediaMetadata.Builder().setTitle("$activeSeriesTitle · $activeEpisodeTitle").build())
             .setSubtitleConfigurations(subtitleConfigs)
             .apply {
-                when (inferredKind) {
-                    StreamKind.HLS -> setMimeType(MimeTypes.APPLICATION_M3U8)
-                    StreamKind.DASH -> setMimeType(MimeTypes.APPLICATION_MPD)
-                    else -> Unit
+                if (isLocal) {
+                    when {
+                        cleanPath.endsWith(".ts") || cleanPath.endsWith(".m2ts") ->
+                            setMimeType(MimeTypes.VIDEO_MP2T)
+                        cleanPath.endsWith(".mp4") || cleanPath.endsWith(".m4v") ->
+                            setMimeType(MimeTypes.VIDEO_MP4)
+                        cleanPath.endsWith(".mkv") ->
+                            setMimeType(MimeTypes.VIDEO_MATROSKA)
+                        cleanPath.endsWith(".webm") ->
+                            setMimeType(MimeTypes.VIDEO_WEBM)
+                    }
+                } else {
+                    when (inferredKind) {
+                        StreamKind.HLS -> setMimeType(MimeTypes.APPLICATION_M3U8)
+                        StreamKind.DASH -> setMimeType(MimeTypes.APPLICATION_MPD)
+                        else -> Unit
+                    }
                 }
             }
             .build()
@@ -602,6 +648,18 @@ fun VideoPlayerScreen(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                val localSource = activeStreamUrl.startsWith("file://", ignoreCase = true) ||
+                    activeStreamUrl.startsWith("content://", ignoreCase = true) ||
+                    activeStreamUrl.startsWith("/")
+                if (localSource) {
+                    isBuffering = false
+                    val causeMsg = generateSequence<Throwable>(error) { it.cause }
+                        .lastOrNull()?.message
+                        ?: error.errorCodeName
+                    playerErrorText = "Offline playback failed (${error.errorCodeName})\n$causeMsg"
+                    return
+                }
+
                 val parseError =
                     error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
                         error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
@@ -620,7 +678,7 @@ fun VideoPlayerScreen(
                         return
                     }
                 }
-                if (!useProxy && !activeStreamUrl.startsWith("file://")) {
+                if (!useProxy) {
                     pendingSeekMs = exoPlayer.currentPosition.coerceAtLeast(0L)
                     useProxy = true
                     gestureHint = "Routing via CloudStream header proxy…"
@@ -1386,15 +1444,21 @@ fun VideoPlayerScreen(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(12.dp))
                                 .clickable {
+                                    val isLocalFile = activeStreamUrl.startsWith("file://", ignoreCase = true) ||
+                                        activeStreamUrl.startsWith("content://", ignoreCase = true) ||
+                                        activeStreamUrl.startsWith("/")
                                     playerErrorText = null
                                     triedKinds.clear()
                                     forcedKind = null
-                                    useProxy = !activeStreamUrl.startsWith("file://")
+                                    useProxy = !isLocalFile
                                     loadNonce++
                                 },
                         ) {
                             Text(
-                                text = "Retry Proxy",
+                                text = if (activeStreamUrl.startsWith("file://", ignoreCase = true) ||
+                                    activeStreamUrl.startsWith("content://", ignoreCase = true) ||
+                                    activeStreamUrl.startsWith("/")
+                                ) "Retry" else "Retry Proxy",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onPrimary,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),

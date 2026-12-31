@@ -19,7 +19,6 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
@@ -29,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
+import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.outlined.Book
@@ -69,7 +69,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.anisync.android.type.MediaType
+import com.anisync.android.extension.AppContentMode
 import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.cos
@@ -83,7 +83,7 @@ private data class HaloNode(
     val icon: ImageVector,
     val activeIcon: ImageVector,
     val angleDeg: Float,
-    val mediaType: MediaType? = null,
+    val contentMode: AppContentMode? = null,
     val comingSoon: Boolean = false,
 )
 
@@ -93,46 +93,46 @@ private val HALO_NODES = listOf(
         label = "Anime",
         icon = Icons.Outlined.Tv,
         activeIcon = Icons.Default.Tv,
-        angleDeg = 232f,
-        mediaType = MediaType.ANIME,
+        angleDeg = 228f,
+        contentMode = AppContentMode.ANIME,
     ),
     HaloNode(
         id = "manga",
         label = "Manga",
         icon = Icons.AutoMirrored.Outlined.MenuBook,
         activeIcon = Icons.Default.MenuBook,
-        angleDeg = 197f,
-        mediaType = MediaType.MANGA,
+        angleDeg = 196f,
+        contentMode = AppContentMode.MANGA,
     ),
     HaloNode(
         id = "novel",
         label = "Novel",
         icon = Icons.Outlined.Book,
-        activeIcon = Icons.Outlined.Book,
-        angleDeg = 163f,
-        comingSoon = true,
+        activeIcon = Icons.Default.Book,
+        angleDeg = 164f,
+        contentMode = AppContentMode.NOVEL,
     ),
     HaloNode(
         id = "tv_movie",
         label = "TV Series / Movie",
         icon = Icons.Outlined.Movie,
         activeIcon = Icons.Outlined.Movie,
-        angleDeg = 128f,
+        angleDeg = 132f,
         comingSoon = true,
     ),
 )
 
 /**
- * Halo: One-Thumb App Switcher anchored on the right edge.
- * Features a concentric M3 Halo trigger orb with auto-hide/fade idle state,
- * tap or swipe-left drag gesture expansion, and a curved semi-circular radial arc
- * with icon-only toggles for Anime, Manga, Novel (Coming Soon), and TV Series / Movie (Coming Soon).
+ * Halo: One-Thumb App Switcher anchored neatly at the right thumb zone.
+ * - Fixed center-aligned orbital placement inside the crescent C-track (zero clipping/drift)
+ * - Auto-hides/fades smoothly when idle and expands via tap or swipe-left drag gesture
+ * - Active modes: Anime, Manga, Novel; upcoming: TV Series / Movie (Soon)
  */
 @Composable
 fun HaloOneThumbSwitcher(
     visible: Boolean,
-    activeMediaType: MediaType,
-    onSelectMediaType: (MediaType) -> Unit,
+    activeContentMode: AppContentMode,
+    onSelectContentMode: (AppContentMode) -> Unit,
     onComingSoon: (String) -> Unit,
     bottomClearance: Dp,
     modifier: Modifier = Modifier,
@@ -149,7 +149,7 @@ fun HaloOneThumbSwitcher(
     LaunchedEffect(isExpanded, interactionTick) {
         isDormant = false
         if (!isExpanded) {
-            delay(3200L)
+            delay(3000L)
             isDormant = true
         }
     }
@@ -157,14 +157,14 @@ fun HaloOneThumbSwitcher(
     val orbAlpha by animateFloatAsState(
         targetValue = when {
             isExpanded -> 1f
-            isDormant -> 0.40f
-            else -> 0.94f
+            isDormant -> 0.34f
+            else -> 0.92f
         },
         animationSpec = tween(durationMillis = 360),
         label = "haloOrbAlpha",
     )
     val orbIdlePeekOffset by animateDpAsState(
-        targetValue = if (!isExpanded && isDormant) 16.dp else 0.dp,
+        targetValue = if (!isExpanded && isDormant) 20.dp else 0.dp,
         animationSpec = spring(dampingRatio = 0.82f, stiffness = 360f),
         label = "haloIdlePeek",
     )
@@ -177,22 +177,29 @@ fun HaloOneThumbSwitcher(
         label = "haloArcProgress",
     )
 
-    val arcRadiusDp = 116.dp
-    val orbSizeDp = 54.dp
+    val arcRadiusDp = 114.dp
+    val orbSizeDp = 52.dp
     val nodeSizeDp = 46.dp
-    val canvasBoxSizeDp = 310.dp
+    val boxSizeDp = 310.dp
+
+    val boxSizePx = with(density) { boxSizeDp.toPx() }
     val arcRadiusPx = with(density) { arcRadiusDp.toPx() }
     val hitRadiusPx = with(density) { 42.dp.toPx() }
     val orbRadiusPx = with(density) { (orbSizeDp / 2).toPx() }
+    val nodeHalfPx = with(density) { (nodeSizeDp / 2).toPx() }
+
+    val hubCenterPx = remember(boxSizePx, orbRadiusPx) {
+        Offset(x = boxSizePx - orbRadiusPx, y = boxSizePx / 2f)
+    }
 
     val nodeOffsetsPx = remember(arcRadiusPx) {
-        HALO_NODES.map { node ->
+        HALO_NODES.associate { node ->
             val rad = node.angleDeg * PI / 180.0
             node.id to Offset(
                 x = (arcRadiusPx * cos(rad)).toFloat(),
                 y = (arcRadiusPx * sin(rad)).toFloat(),
             )
-        }.toMap()
+        }
     }
 
     val triggerNodeAction: (HaloNode) -> Unit = { node ->
@@ -200,15 +207,15 @@ fun HaloOneThumbSwitcher(
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         isExpanded = false
         hoveredNodeId = null
-        if (node.mediaType != null) {
-            onSelectMediaType(node.mediaType)
+        if (node.contentMode != null) {
+            onSelectContentMode(node.contentMode)
         } else if (node.comingSoon) {
             onComingSoon(node.label)
         }
     }
 
     Box(modifier = modifier.fillMaxSize()) {
-        // Scrim to dismiss when expanded
+        // Scrim when expanded
         AnimatedVisibility(
             visible = isExpanded,
             enter = fadeIn(tween(220)),
@@ -218,7 +225,7 @@ fun HaloOneThumbSwitcher(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.24f))
+                    .background(Color.Black.copy(alpha = 0.28f))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -230,30 +237,31 @@ fun HaloOneThumbSwitcher(
             )
         }
 
-        // Right-thumb Halo assembly
-        val edgeAnchorOffsetBottom = bottomClearance + 26.dp
+        // Right-thumb Halo assembly anchored symmetrically above bottom navigation clearance
         Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 14.dp, bottom = edgeAnchorOffsetBottom)
-                .size(width = canvasBoxSizeDp, height = canvasBoxSizeDp),
-            contentAlignment = Alignment.CenterEnd,
+                .padding(end = 14.dp, bottom = bottomClearance + 20.dp)
+                .size(boxSizeDp),
         ) {
-            val hubAnchorOffsetFromBoxCenterEnd = Offset(x = -orbRadiusPx, y = 0f)
-
-            // Active node label pill while hovering / expanded
             val highlightedNode = HALO_NODES.firstOrNull { it.id == hoveredNodeId }
                 ?: if (isExpanded) {
-                    HALO_NODES.firstOrNull { it.mediaType == activeMediaType }
+                    HALO_NODES.firstOrNull { it.contentMode == activeContentMode }
                 } else null
 
+            // Cleanly aligned floating mode label pill just above the concentric Halo orb
             AnimatedVisibility(
                 visible = isExpanded && highlightedNode != null,
                 enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.9f),
                 exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.9f),
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(end = 6.dp, top = 4.dp),
+                    .align(Alignment.TopStart)
+                    .offset {
+                        IntOffset(
+                            x = (hubCenterPx.x - with(density) { 108.dp.toPx() }).roundToInt(),
+                            y = (hubCenterPx.y - with(density) { 82.dp.toPx() }).roundToInt(),
+                        )
+                    },
             ) {
                 highlightedNode?.let { node ->
                     Surface(
@@ -278,7 +286,7 @@ fun HaloOneThumbSwitcher(
                                     color = MaterialTheme.colorScheme.secondaryContainer,
                                 ) {
                                     Text(
-                                        text = "Coming Soon",
+                                        text = "Soon",
                                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -291,34 +299,36 @@ fun HaloOneThumbSwitcher(
                 }
             }
 
-            // Curved semi-circular Halo arc & faint outer Halo ring
+            // Curved semi-circular Halo track & concentric outer accent ring
             if (arcProgress > 0.02f) {
-                val trackColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.94f * arcProgress.coerceIn(0f, 1f))
-                val ringBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f * arcProgress.coerceIn(0f, 1f))
+                val trackColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(
+                    alpha = 0.95f * arcProgress.coerceIn(0f, 1f)
+                )
+                val ringBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(
+                    alpha = 0.36f * arcProgress.coerceIn(0f, 1f)
+                )
                 val strokeTrackPx = with(density) { 68.dp.toPx() }
                 val outerRingRadiusPx = arcRadiusPx + with(density) { 46.dp.toPx() }
                 val currentRadius = arcRadiusPx * arcProgress
 
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val hubCenter = Offset(size.width - orbRadiusPx, size.height / 2f)
-                    // Subtle outer Halo concentric ring
                     drawArc(
                         color = ringBorderColor,
-                        startAngle = 104f,
-                        sweepAngle = 152f,
+                        startAngle = 108f,
+                        sweepAngle = 144f,
                         useCenter = false,
                         topLeft = Offset(
                             hubCenter.x - outerRingRadiusPx * arcProgress,
                             hubCenter.y - outerRingRadiusPx * arcProgress,
                         ),
                         size = Size(outerRingRadiusPx * 2f * arcProgress, outerRingRadiusPx * 2f * arcProgress),
-                        style = Stroke(width = 3.dp.toPx()),
+                        style = Stroke(width = 2.5.dp.toPx()),
                     )
-                    // Main curved C-track housing the radial icons
                     drawArc(
                         color = trackColor,
-                        startAngle = 114f,
-                        sweepAngle = 132f,
+                        startAngle = 116f,
+                        sweepAngle = 128f,
                         useCenter = false,
                         topLeft = Offset(hubCenter.x - currentRadius, hubCenter.y - currentRadius),
                         size = Size(currentRadius * 2f, currentRadius * 2f),
@@ -326,12 +336,12 @@ fun HaloOneThumbSwitcher(
                     )
                 }
 
-                // 4 Icon-Only Radial Nodes along the semi-circle
+                // 4 strictly center-aligned icon circles inside the curved C-track
                 HALO_NODES.forEach { node ->
                     val targetOffset = nodeOffsetsPx.getValue(node.id)
                     val curX = targetOffset.x * arcProgress
                     val curY = targetOffset.y * arcProgress
-                    val isSelectedMode = node.mediaType == activeMediaType
+                    val isSelectedMode = node.contentMode == activeContentMode
                     val isHovered = hoveredNodeId == node.id
 
                     val nodeScale by animateFloatAsState(
@@ -364,62 +374,64 @@ fun HaloOneThumbSwitcher(
 
                     Box(
                         modifier = Modifier
-                            .align(Alignment.CenterEnd)
+                            .align(Alignment.TopStart)
                             .offset {
                                 IntOffset(
-                                    x = (hubAnchorOffsetFromBoxCenterEnd.x + curX - with(density) { (nodeSizeDp / 2).toPx() }).roundToInt(),
-                                    y = (curY).roundToInt(),
+                                    x = (hubCenterPx.x + curX - nodeHalfPx).roundToInt(),
+                                    y = (hubCenterPx.y + curY - nodeHalfPx).roundToInt(),
                                 )
                             }
+                            .size(nodeSizeDp)
                             .scale(nodeScale)
                             .alpha(arcProgress.coerceIn(0f, 1f)),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Box(
+                        Box(
+                            modifier = Modifier
+                                .size(nodeSizeDp)
+                                .clip(CircleShape)
+                                .background(containerColor)
+                                .border(width = 1.6.dp, color = borderColor, shape = CircleShape)
+                                .clickable { triggerNodeAction(node) }
+                                .semantics {
+                                    contentDescription = if (node.comingSoon) {
+                                        "${node.label}, Coming Soon"
+                                    } else {
+                                        node.label
+                                    }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (isSelectedMode) node.activeIcon else node.icon,
+                                contentDescription = node.label,
+                                tint = iconTint,
+                                modifier = Modifier.size(21.dp),
+                            )
+                        }
+
+                        if (node.comingSoon) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.secondaryContainer,
                                 modifier = Modifier
-                                    .size(nodeSizeDp)
-                                    .clip(CircleShape)
-                                    .background(containerColor)
-                                    .border(width = 1.6.dp, color = borderColor, shape = CircleShape)
-                                    .clickable { triggerNodeAction(node) }
-                                    .semantics {
-                                        contentDescription = if (node.comingSoon) {
-                                            "${node.label}, Coming Soon"
-                                        } else {
-                                            node.label
-                                        }
-                                    },
-                                contentAlignment = Alignment.Center,
+                                    .align(Alignment.BottomCenter)
+                                    .offset(y = 14.dp),
                             ) {
-                                Icon(
-                                    imageVector = if (isSelectedMode) node.activeIcon else node.icon,
-                                    contentDescription = node.label,
-                                    tint = iconTint,
-                                    modifier = Modifier.size(22.dp),
+                                Text(
+                                    text = "Soon",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp, lineHeight = 9.sp),
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
                                 )
-                            }
-                            if (node.comingSoon) {
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = MaterialTheme.colorScheme.secondaryContainer,
-                                    modifier = Modifier.padding(top = 2.dp),
-                                ) {
-                                    Text(
-                                        text = "Soon",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp, lineHeight = 9.sp),
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                                    )
-                                }
                             }
                         }
                     }
                 }
             }
 
-            // Concentric Halo Trigger Orb + Gesture Detector (Tap OR Swipe-Left & Drag onto Arc)
+            // Concentric Halo Trigger Orb
             val orbBgColor = if (isExpanded) {
                 MaterialTheme.colorScheme.primary
             } else {
@@ -433,7 +445,13 @@ fun HaloOneThumbSwitcher(
 
             Box(
                 modifier = Modifier
-                    .align(Alignment.CenterEnd)
+                    .align(Alignment.TopStart)
+                    .offset {
+                        IntOffset(
+                            x = (hubCenterPx.x - orbRadiusPx).roundToInt(),
+                            y = (hubCenterPx.y - orbRadiusPx).roundToInt(),
+                        )
+                    }
                     .offset(x = orbIdlePeekOffset)
                     .size(orbSizeDp)
                     .alpha(orbAlpha)
@@ -443,14 +461,14 @@ fun HaloOneThumbSwitcher(
                         contentDescription = "Halo: One-Thumb App Switcher"
                         Role.Button
                     }
-                    .pointerInput(activeMediaType) {
+                    .pointerInput(activeContentMode) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             interactionTick++
                             isDormant = false
                             var totalDelta = Offset.Zero
                             var openedByDrag = isExpanded
-                            var wasOriginallyExpanded = isExpanded
+                            val wasOriginallyExpanded = isExpanded
                             var lastHapticHover: String? = null
 
                             while (true) {
@@ -463,13 +481,11 @@ fun HaloOneThumbSwitcher(
                                     if (chosen != null) {
                                         triggerNodeAction(chosen)
                                     } else if (openedByDrag) {
-                                        // Dragged open then released back inside hub or off target
                                         if (totalDelta.getDistance() > 20f) {
                                             isExpanded = false
                                         }
                                         hoveredNodeId = null
                                     } else {
-                                        // Clean tap toggles Halo open/closed
                                         isExpanded = !wasOriginallyExpanded
                                         hoveredNodeId = null
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -486,7 +502,7 @@ fun HaloOneThumbSwitcher(
                                 }
 
                                 if (isExpanded) {
-                                    val currentVecFromOrbCenter = Offset(
+                                    val vecFromOrbCenter = Offset(
                                         x = change.position.x - orbRadiusPx,
                                         y = change.position.y - orbRadiusPx,
                                     )
@@ -495,8 +511,8 @@ fun HaloOneThumbSwitcher(
                                     HALO_NODES.forEach { node ->
                                         val target = nodeOffsetsPx.getValue(node.id)
                                         val dist = hypot(
-                                            currentVecFromOrbCenter.x - target.x,
-                                            currentVecFromOrbCenter.y - target.y,
+                                            vecFromOrbCenter.x - target.x,
+                                            vecFromOrbCenter.y - target.y,
                                         )
                                         if (dist < bestDist) {
                                             bestDist = dist
