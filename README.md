@@ -19,6 +19,16 @@
 
 ---
 
+## Preview
+
+| Discover | Library | Feed |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/discover.jpg" alt="Discover — trending anime and airing today"> | <img src="docs/screenshots/library.jpg" alt="Library — watching list with progress"> | <img src="docs/screenshots/feed.jpg" alt="Feed — global AniList activity"> |
+| **Downloads** | **Extensions** | **Halo Switcher** |
+| <img src="docs/screenshots/downloads.jpg" alt="Downloads — downloaded anime, manga and novels"> | <img src="docs/screenshots/extensions.jpg" alt="Extensions — CloudStream, Mihon and LNReader sources"> | <img src="docs/screenshots/halo-switcher.jpg" alt="Halo one-thumb switcher — content modes and trackers"> |
+
+---
+
 ## Features
 
 - **Halo: One-Thumb Switcher & Capability Mapping** — Switch content modes (**Anime**, **Manga**, **Novel**, **TV Series / Movie**) and tracking services (**AniList**, **Kitsu**, **MyAnimeList**, **MangaBaka**, **Shikimori**, **Simkl**) cleanly with one thumb, automatically adapting supported tabs.
