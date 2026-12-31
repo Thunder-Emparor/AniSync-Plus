@@ -57,8 +57,8 @@ class UpdateManager @Inject constructor(
         private const val READ_TIMEOUT_MS = 30_000
         private const val DOWNLOAD_READ_TIMEOUT_MS = 60_000
         private const val DOWNLOAD_BUFFER_SIZE = 8192
-        private const val VERSION_SEGMENT_COUNT = 3
-        private const val VERSION_SEGMENT_MULTIPLIER = 1000
+        internal const val VERSION_SEGMENT_COUNT = 3
+        internal const val VERSION_SEGMENT_MULTIPLIER = 1000
         private const val APK_DIR = "apk"
         private const val DOWNLOADED_APK = "latest.apk"
         private const val TEMP_APK = "latest.apk.tmp"
@@ -415,9 +415,9 @@ internal fun parseSemVerCode(version: String): Int {
     val core = version.trim().removePrefix("v").substringBefore('-').substringBefore('+')
     val parts = core.split(".")
     var code = 0
-    for (i in 0 until VERSION_SEGMENT_COUNT) {
+    for (i in 0 until UpdateManager.VERSION_SEGMENT_COUNT) {
         val part = parts.getOrNull(i)?.filter { it.isDigit() }?.toIntOrNull() ?: 0
-        code = code * 1000 + part
+        code = code * UpdateManager.VERSION_SEGMENT_MULTIPLIER + part
     }
     return code
 }
