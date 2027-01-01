@@ -1,0 +1,137 @@
+name: Build Debug Prerelease
+
+# Builds the debug APK and publishes it as a GitHub prerelease.
+# Debug builds use the auto-generated debug keystore and the .debug
+# applicationId suffix, so they install alongside a release build.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Prerelease tag (e.g. v0.1.0-beta-debug)'
+        required: true
+        default: 'v0.1.0-beta-debug'
+        type: string
+
+jobs:
+  build:
+    name: Build Debug Prerelease
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: 'zulu'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '9.8.1'
+
+      - name: Set up Go for Gopeed Engine
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: false
+
+      - name: Cache libgopeed.aar
+        id: cache-gopeed
+        uses: actions/cache@v4
+        with:
+          path: app/libs/libgopeed.aar
+          key: libgopeed-v1-${{ runner.os }}
+
+      - name: Build libgopeed.aar (Gopeed Go Mobile Engine)
+        if: steps.cache-gopeed.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          GOTOOLCHAIN: auto
+        run: |
+          set -euo pipefail
+          mkdir -p app/libs
+          NDK_DIR="$(ls -d "${ANDROID_HOME}/ndk/"* 2>/dev/null | sort -V | tail -n1 || true)"
+          if [ -n "$NDK_DIR" ]; then
+            export ANDROID_NDK_HOME="$NDK_DIR"
+          fi
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          gomobile init
+          rm -rf /tmp/gopeed_src
+          git clone --depth 1 https://github.com/GopeedLab/gopeed.git /tmp/gopeed_src
+          pushd /tmp/gopeed_src
+          go get golang.org/x/mobile/bind
+          gomobile bind -tags nosqlite -ldflags="-w -s -checklinkname=0 -extldflags=-Wl,-z,max-page-size=16384" -o "${GITHUB_WORKSPACE}/app/libs/libgopeed.aar" -target=android -androidapi 26 -javapkg=com.gopeed github.com/GopeedLab/gopeed/bind/mobile
+          popd
+          ls -lh "${GITHUB_WORKSPACE}/app/libs/libgopeed.aar"
+
+      - name: Build Debug APK
+        env:
+          SIMKL_CLIENT_ID: ${{ secrets.SIMKL_CLIENT_ID }}
+          SIMKL_CLIENT_SECRET: ${{ secrets.SIMKL_CLIENT_SECRET }}
+        run: |
+          if [ -f ./gradlew ]; then
+            chmod +x gradlew
+            ./gradlew testStableDebugUnitTest assembleStableDebug
+          else
+            gradle testStableDebugUnitTest assembleStableDebug
+          fi
+
+      - name: Resolve APK file names
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk_dir="app/build/outputs/apk/stable/debug"
+          universal_file="$(basename "$(ls "$apk_dir"/*-universal-debug.apk)")"
+          {
+            echo "APK_DIR=$apk_dir"
+            echo "APK_UNIVERSAL_FILE=$universal_file"
+          } >> "$GITHUB_ENV"
+
+      - name: Write release notes
+        shell: bash
+        run: |
+          cat > RELEASE_NOTES.md <<'EOF'
+          Test/debug build of the latest main, built by GitHub Actions.
+          This debug build installs alongside the regular AniSync Plus app
+          (applicationId `com.anisync.plus.debug`), so existing data is untouched.
+
+          ## What's new
+          - Bottom navigation: three clearly visible colour shades — neutral capsule,
+            filled primary selected pill, tertiary profile circle (light, dark and AMOLED).
+          - Guest mode: "Start without AniList" is now **Continue as guest**; profile shows Guest.
+          - MyAnimeList metadata in Discover now loads for guests (Jikan first, official
+            MAL API fallback) with caching and clearer error states.
+          - Anime extension posters: relative/http poster URLs are resolved and upgraded,
+            Referer/source headers are sent, missing posters show a title tile instead of
+            the puzzle placeholder.
+          - Mihon extension installs: retries with DNS-over-HTTPS fallback when system DNS
+            fails, downloaded APKs are verified before installing, and errors offer Retry
+            instead of a raw hostname message.
+
+          ## Known caveats
+          - Debug-signed test build, not the signed public release.
+          - If an anime source returns no poster in search results, the grid shows a
+            title-initial tile until the detail screen loads.
+          - MAL login still uses a borrowed client ID; registering an AniSync Plus
+            MAL client ID is planned.
+          EOF
+          echo "" >> RELEASE_NOTES.md
+          echo "Built from commit \`${GITHUB_SHA}\`." >> RELEASE_NOTES.md
+
+      - name: Publish GitHub prerelease
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ inputs.tag }}
+          name: AniSync Plus ${{ inputs.tag }}
+          prerelease: true
+          body_path: RELEASE_NOTES.md
+          files: ${{ env.APK_DIR }}/${{ env.APK_UNIVERSAL_FILE }}
+          token: ${{ secrets.GITHUB_TOKEN }}
