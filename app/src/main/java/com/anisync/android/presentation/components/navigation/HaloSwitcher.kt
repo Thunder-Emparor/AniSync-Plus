@@ -1,6 +1,5 @@
 package com.anisync.android.presentation.components.navigation
 
-import android.widget.Toast
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
@@ -10,8 +9,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -20,14 +17,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.filled.Book
@@ -39,8 +33,6 @@ import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -64,7 +56,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -72,7 +63,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.anisync.android.R
@@ -164,8 +154,9 @@ private val INVERT_COLOR_FILTER = ColorFilter.colorMatrix(
  * - Middle curved C-track holds 4 symmetrical content-mode nodes (Anime, Manga, Novel, TV/Movie)
  * - Outer orbital ring holds 6 individual tilted stadium icon pills symmetrically spaced for all 6
  *   tracking services (AniList, Kitsu, MAL, MangaBaka, Shikimori, Simkl)
- * - Unsupported content modes under the active tracker automatically fade in color; selecting an
- *   incompatible tracker auto-switches to a supported content mode cleanly
+ * - Selecting a content mode the active tracker does not support (e.g. TV Series / Movie under
+ *   AniList) auto-switches the tracker via AppModeSync (TV -> Simkl, Manga/Novel -> preferred
+ *   tracker); selecting an incompatible tracker likewise auto-switches to a supported mode
  */
 @Composable
 fun HaloOneThumbSwitcher(
@@ -180,7 +171,6 @@ fun HaloOneThumbSwitcher(
 ) {
     if (!visible) return
 
-    val context = LocalContext.current
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     var isExpanded by remember { mutableStateOf(false) }
@@ -265,22 +255,15 @@ fun HaloOneThumbSwitcher(
         }
     }
 
+    // Always select the mode: AppModeSync.onContentModeChanged resolves a tracker that
+    // supports it (TV -> Simkl, Manga/Novel/Anime -> preferred tracker), so no mode is blocked.
     val triggerNodeAction: (HaloNode) -> Unit = { node ->
         interactionTick++
         hoveredNodeId = null
         hoveredTrackerId = null
-        if (!activeTracker.supports(node.contentMode)) {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            Toast.makeText(
-                context,
-                "${node.label} is not supported by ${activeTracker.label}",
-                Toast.LENGTH_SHORT,
-            ).show()
-        } else {
-            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            isExpanded = false
-            onSelectContentMode(node.contentMode)
-        }
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        isExpanded = false
+        onSelectContentMode(node.contentMode)
     }
 
     val triggerTrackerAction: (HaloTrackerPill, Boolean) -> Unit = { pill, collapseAfter ->
@@ -321,53 +304,6 @@ fun HaloOneThumbSwitcher(
                 .padding(end = 14.dp, bottom = bottomClearance + 20.dp)
                 .size(boxSizeDp),
         ) {
-            val highlightedNode = HALO_NODES.firstOrNull { it.id == hoveredNodeId }
-            val highlightedTracker = TRACKER_PILLS.firstOrNull { it.id == hoveredTrackerId }
-            val idleActiveNode = if (isExpanded && highlightedNode == null && highlightedTracker == null) {
-                HALO_NODES.firstOrNull { it.contentMode == activeContentMode }
-            } else null
-
-            val pillText: String? = when {
-                highlightedTracker != null -> highlightedTracker.provider.label
-                highlightedNode != null -> {
-                    if (activeTracker.supports(highlightedNode.contentMode)) highlightedNode.label
-                    else "${highlightedNode.label} (${activeTracker.label} N/A)"
-                }
-                idleActiveNode != null -> "${idleActiveNode.label} · ${activeTracker.label}"
-                else -> null
-            }
-
-            // Floating status badge positioned cleanly above the orb/right clear zone (zero overlap)
-            AnimatedVisibility(
-                visible = isExpanded && pillText != null,
-                enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.9f),
-                exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.9f),
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 6.dp, end = 6.dp),
-            ) {
-                pillText?.let { labelText ->
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.96f),
-                        tonalElevation = 4.dp,
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                text = labelText,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                    }
-                }
-            }
-
             if (arcProgress > 0.02f) {
                 val p = arcProgress.coerceIn(0f, 1f)
                 val trackColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.94f * p)
@@ -470,18 +406,17 @@ fun HaloOneThumbSwitcher(
                     }
                 }
 
-                // 4 Content-Mode Circles inside middle C-track (unsupported modes fade cleanly)
+                // 4 Content-Mode Circles inside middle C-track (every mode selectable;
+                // tracker auto-switches when the active one does not support the mode)
                 HALO_NODES.forEach { node ->
                     val targetOffset = nodeOffsetsPx.getValue(node.id)
                     val curX = targetOffset.x * arcProgress
                     val curY = targetOffset.y * arcProgress
-                    val isSupported = activeTracker.supports(node.contentMode)
-                    val isSelectedMode = node.contentMode == activeContentMode && isSupported
+                    val isSelectedMode = node.contentMode == activeContentMode
                     val isHovered = hoveredNodeId == node.id
 
                     val nodeScale by animateFloatAsState(
                         targetValue = when {
-                            !isSupported -> 0.94f
                             isHovered -> 1.18f
                             isSelectedMode -> 1.06f
                             else -> 1f
@@ -489,22 +424,19 @@ fun HaloOneThumbSwitcher(
                         animationSpec = spring(dampingRatio = 0.72f, stiffness = 480f),
                         label = "haloNodeScale_${node.id}",
                     )
-                    val nodeAlpha = p * if (isSupported) 1f else 0.28f
+                    val nodeAlpha = p
 
                     val containerColor = when {
-                        !isSupported -> MaterialTheme.colorScheme.surfaceContainerLow
                         isHovered -> MaterialTheme.colorScheme.primary
                         isSelectedMode -> MaterialTheme.colorScheme.primaryContainer
                         else -> MaterialTheme.colorScheme.surfaceContainerHigh
                     }
                     val iconTint = when {
-                        !isSupported -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
                         isHovered -> MaterialTheme.colorScheme.onPrimary
                         isSelectedMode -> MaterialTheme.colorScheme.onPrimaryContainer
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     }
                     val borderColor = when {
-                        !isSupported -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
                         isHovered || isSelectedMode -> MaterialTheme.colorScheme.primary
                         else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
                     }
@@ -525,7 +457,7 @@ fun HaloOneThumbSwitcher(
                             .border(width = 1.6.dp, color = borderColor, shape = CircleShape)
                             .clickable { triggerNodeAction(node) }
                             .semantics {
-                                contentDescription = if (isSupported) node.label else "${node.label} (Unavailable)"
+                                contentDescription = node.label
                             },
                         contentAlignment = Alignment.Center,
                     ) {

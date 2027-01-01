@@ -12,7 +12,9 @@ enum class ExtensionType {
 enum class ExtensionEngine(val displayName: String) {
     CLOUDSTREAM("CloudStream"),
     MIHON("Mihon"),
-    LNREADER("LNReader")
+    LNREADER("LNReader"),
+    ANIYOMI("Aniyomi"),
+    TSUNDOKU("Tsundoku")
 }
 
 enum class AppContentMode(val label: String) {
@@ -483,14 +485,26 @@ object AppModeSync {
         get() = activeTracker.value == TrackerProvider.SIMKL
 
     fun onContentModeChanged(mode: AppContentMode) {
+        val previousMode = activeContentMode.value
         activeContentMode.value = mode
         activeLibraryType.value = when (mode) {
             AppContentMode.ANIME, AppContentMode.TV_MOVIE -> com.anisync.android.type.MediaType.ANIME
             AppContentMode.MANGA, AppContentMode.NOVEL -> com.anisync.android.type.MediaType.MANGA
         }
         val currentTracker = activeTracker.value
+        // Simkl in TV mode was forced, not chosen for Anime: when leaving TV, restore the
+        // per-mode preferred tracker. An explicit Simkl-for-Anime choice survives because
+        // onTrackerSelected records it in preferredAnimeTracker (its guard only skips that
+        // when Simkl is selected outside Anime mode).
+        val leavingTvMovie = previousMode == AppContentMode.TV_MOVIE && mode != AppContentMode.TV_MOVIE
         activeTracker.value = when {
             mode == AppContentMode.TV_MOVIE -> TrackerProvider.SIMKL
+            leavingTvMovie && mode == AppContentMode.ANIME ->
+                preferredAnimeTracker.value.takeIf { it.supports(mode) } ?: TrackerProvider.ANILIST
+            leavingTvMovie && mode == AppContentMode.MANGA ->
+                preferredMangaTracker.value.takeIf { it.supports(mode) } ?: TrackerProvider.ANILIST
+            leavingTvMovie && mode == AppContentMode.NOVEL ->
+                preferredNovelTracker.value.takeIf { it.supports(mode) } ?: TrackerProvider.ANILIST
             currentTracker.supports(mode) -> currentTracker
             mode == AppContentMode.ANIME -> preferredAnimeTracker.value.takeIf { it.supports(mode) } ?: TrackerProvider.ANILIST
             mode == AppContentMode.MANGA -> preferredMangaTracker.value.takeIf { it.supports(mode) } ?: TrackerProvider.ANILIST

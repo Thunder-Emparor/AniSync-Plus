@@ -28,6 +28,7 @@ import com.anisync.android.presentation.components.coveredBySearch
 import com.anisync.android.presentation.components.rememberAppSearchBarState
 import com.anisync.android.presentation.navigation.Calendar
 import com.anisync.android.presentation.navigation.ExtensionBrowse
+import com.anisync.android.presentation.navigation.ExtensionGlobalSearch
 import com.anisync.android.presentation.navigation.ExtensionSettings
 import com.anisync.android.presentation.navigation.CharacterDetails
 import com.anisync.android.presentation.navigation.LIST_DETAIL_PANE_SOURCE
@@ -145,6 +146,9 @@ fun DiscoverListDetail(
             onOpenThemeSettings = { navController.navigate(com.anisync.android.presentation.navigation.SettingsLookAndFeel) },
             onOpenExtensionBrowse = { extId, extName, isAnime ->
                 navController.navigate(ExtensionBrowse(extId, extName, isAnime))
+            },
+            onOpenExtensionGlobalSearch = { type ->
+                navController.navigate(ExtensionGlobalSearch(type.name))
             },
             onSearchAction = searchViewModel::onAction,
             viewModel = viewModel,

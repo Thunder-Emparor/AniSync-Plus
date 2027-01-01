@@ -97,6 +97,13 @@ class ChildFirstPathClassLoader(
 			"org.json.", "org.jsoup.", "okhttp3.", "okio.", "rx.",
 			"eu.kanade.tachiyomi.animesource.", "eu.kanade.tachiyomi.source.",
 			"eu.kanade.tachiyomi.network.", "eu.kanade.tachiyomi.util.",
+			// Aniyomi/Tsundoku additions: host `tachiyomi.core.common.*` (preferences/lang)
+			// must be the host copy or PreferenceStore identity splits; `keiyoushi.` covers
+			// the AppSpecificApi annotation stub; torrentutils is parent-first so a future
+			// host stub wins, and falls back to the APK's bundled copy while none exists
+			// (torrent extensions are filtered from catalogs — see MihonExtensionEngine).
+			"eu.kanade.tachiyomi.torrentutils.",
+			"tachiyomi.", "keiyoushi.",
 			"uy.kohesive.injekt.",
 		)
 	}

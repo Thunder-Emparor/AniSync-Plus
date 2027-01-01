@@ -274,14 +274,19 @@ fun ExtensionBrowseScreen(
         }
     }
 
+    // Fetch the filter list once per extension. For Aniyomi this is the
+    // adapted manga-shape list; the edited instance held here is what
+    // getCatalog syncs back into the native AnimeFilterList, so it must not
+    // be re-fetched between editing in the sheet and searching.
     LaunchedEffect(extension?.id) {
         val ext = extension ?: return@LaunchedEffect
-        if (ext.engine == ExtensionEngine.MIHON || ext.engine == ExtensionEngine.LNREADER) {
-            mihonFilters = viewModel.repository.getMihonFilterList(ext)
-            cloudStreamSections = emptyList()
-        } else {
+        if (ext.engine == ExtensionEngine.CLOUDSTREAM) {
             mihonFilters = FilterList()
             cloudStreamSections = viewModel.repository.getCloudStreamSections(ext)
+        } else {
+            // Mihon, LNReader, Tsundoku and Aniyomi (via the adapter).
+            mihonFilters = viewModel.repository.getMihonFilterList(ext)
+            cloudStreamSections = emptyList()
         }
     }
 
@@ -1041,7 +1046,7 @@ fun ExtensionBrowseScreen(
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    text = "Grid layout & source actions",
+                    text = "${extension.engine.displayName} · Grid layout & source actions",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1067,24 +1072,29 @@ fun ExtensionBrowseScreen(
                     )
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable {
-                            showDockMenu = false
-                            showFilterSheet = true
-                        },
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                val hasExtensionFilters =
+                    (extension.engine != ExtensionEngine.CLOUDSTREAM && mihonFilters.isNotEmpty()) ||
+                        (extension.engine == ExtensionEngine.CLOUDSTREAM && cloudStreamSections.isNotEmpty())
+                if (hasExtensionFilters) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                showDockMenu = false
+                                showFilterSheet = true
+                            },
                     ) {
-                        Icon(Icons.Default.FilterList, contentDescription = null)
-                        Text("Extension Filters", style = MaterialTheme.typography.bodyLarge)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(Icons.Default.FilterList, contentDescription = null)
+                            Text("Extension Filters", style = MaterialTheme.typography.bodyLarge)
+                        }
                     }
                 }
                 Surface(

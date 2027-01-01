@@ -109,6 +109,7 @@ import com.anisync.android.extension.ExtensionRepository
 import com.anisync.android.extension.ExtensionStatus
 import com.anisync.android.extension.ExtensionStreamCategory
 import com.anisync.android.extension.ExtensionType
+import com.anisync.android.extension.SuggestedExtensionRepos
 import com.anisync.android.extension.friendlyExtensionError
 import com.anisync.android.presentation.components.CollapsingTopBarScaffold
 import com.anisync.android.presentation.settings.SettingsSectionLabel
@@ -221,6 +222,7 @@ class ExtensionSettingsViewModel @Inject constructor(
 @Composable
 fun ExtensionSettingsScreen(
     onBackClick: () -> Unit,
+    onOpenGlobalSearch: (ExtensionType) -> Unit = {},
     viewModel: ExtensionSettingsViewModel = hiltViewModel()
 ) {
     val context = LocalContext.current
@@ -244,6 +246,8 @@ fun ExtensionSettingsScreen(
     }
     var selectedTab by remember { mutableIntStateOf(0) } // 0=Installed, 1=Available
     var categoryFilter by remember { mutableIntStateOf(0) } // 0=All, 1=General, 2=NSFW
+    // Engine filter within the type; null = All engines. Reset on type switch.
+    var selectedEngine by remember(selectedType) { mutableStateOf<ExtensionEngine?>(null) }
     var selectedLanguage by remember { mutableStateOf("ALL") }
     var showLanguageMenu by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -261,14 +265,18 @@ fun ExtensionSettingsScreen(
 
     val typeRepos = remember(repos, selectedType) { repos.filter { it.type == selectedType } }
     val allTypeExts = remember(extensions, selectedType) { extensions.filter { it.type == selectedType } }
-    val installedUpdates = remember(allTypeExts, showNsfw) {
-        allTypeExts.filter {
+    val engineExts = remember(allTypeExts, selectedEngine) {
+        val engine = selectedEngine
+        if (engine == null) allTypeExts else allTypeExts.filter { it.engine == engine }
+    }
+    val installedUpdates = remember(engineExts, showNsfw) {
+        engineExts.filter {
             it.status == ExtensionStatus.UPDATE_AVAILABLE && (showNsfw || !it.isNsfw)
         }
     }
 
-    val availableLanguages = remember(allTypeExts, selectedTab, showNsfw) {
-        allTypeExts
+    val availableLanguages = remember(engineExts, selectedTab, showNsfw) {
+        engineExts
             .filter { ext ->
                 (showNsfw || !ext.isNsfw) &&
                     when (selectedTab) {
@@ -288,8 +296,8 @@ fun ExtensionSettingsScreen(
         }
     }
 
-    val filtered = remember(allTypeExts, selectedTab, categoryFilter, selectedLanguage, searchQuery, showNsfw) {
-        allTypeExts
+    val filtered = remember(engineExts, selectedTab, categoryFilter, selectedLanguage, searchQuery, showNsfw) {
+        engineExts
             .filter { ext ->
                 val tabOk = when (selectedTab) {
                     0 -> ext.status != ExtensionStatus.AVAILABLE
@@ -469,10 +477,10 @@ fun ExtensionSettingsScreen(
                     }
 
                     // AnymeX Image 5 Installed / Available Weighted Pill Row
-                    val installedCount = allTypeExts.count {
+                    val installedCount = engineExts.count {
                         it.status != ExtensionStatus.AVAILABLE && (showNsfw || !it.isNsfw)
                     }
-                    val availableCount = allTypeExts.count {
+                    val availableCount = engineExts.count {
                         it.status == ExtensionStatus.AVAILABLE && (showNsfw || !it.isNsfw)
                     }
                     Row(
@@ -625,7 +633,8 @@ fun ExtensionSettingsScreen(
                         }
                     }
 
-                    // AnymeX Image 5 Single Horizontal Provider / Category Filter Row
+                    // Engine filter pills (All + engines for this type) and
+                    // General/NSFW category chips, one scrollable row.
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -633,81 +642,102 @@ fun ExtensionSettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        val engineChipLabel = when (selectedType) {
-                            ExtensionType.ANIME -> "CloudStream"
-                            ExtensionType.MANGA -> "Mihon"
-                            ExtensionType.NOVEL -> "LNReader"
-                        }
-                        Surface(
-                            shape = CircleShape,
-                            color = if (categoryFilter == 0) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerHigh
-                            },
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable { categoryFilter = 0 },
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        val engineOptions: List<ExtensionEngine?> =
+                            listOf(null) + enginesForType(selectedType)
+                        engineOptions.forEach { engine ->
+                            val selected = selectedEngine == engine
+                            Surface(
+                                shape = CircleShape,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { selectedEngine = engine },
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.Power,
-                                    contentDescription = null,
-                                    tint = if (categoryFilter == 0) {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Text(
-                                    text = "All",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (categoryFilter == 0) {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    },
-                                )
-                            }
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Extension,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Text(
-                                    text = engineChipLabel,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (engine == null) {
+                                            Icons.Default.Power
+                                        } else {
+                                            Icons.Default.Extension
+                                        },
+                                        contentDescription = null,
+                                        tint = if (selected) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = engine?.displayName ?: "All",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        maxLines = 1,
+                                    )
+                                }
                             }
                         }
                         if (showNsfw) {
                             FilterChip(
                                 selected = categoryFilter == 1,
-                                onClick = { categoryFilter = 1 },
+                                onClick = {
+                                    categoryFilter = if (categoryFilter == 1) 0 else 1
+                                },
                                 label = { Text("General") },
                             )
                             FilterChip(
                                 selected = categoryFilter == 2,
-                                onClick = { categoryFilter = 2 },
+                                onClick = {
+                                    categoryFilter = if (categoryFilter == 2) 0 else 2
+                                },
                                 label = { Text("NSFW") },
+                            )
+                        }
+                    }
+
+                    // Item 6 entry: search every installed source of this type at once.
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .clip(CircleShape)
+                            .clickable { onOpenGlobalSearch(selectedType) },
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(19.dp),
+                            )
+                            Text(
+                                text = "Search across installed extensions",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -755,11 +785,12 @@ fun ExtensionSettingsScreen(
                     if (typeRepos.isNotEmpty()) {
                         SettingsSectionLabel(
                             if (selectedTab == 0) {
-                                when (selectedType) {
-                                    ExtensionType.ANIME -> "Installed CloudStream"
-                                    ExtensionType.MANGA -> "Installed Mihon"
-                                    ExtensionType.NOVEL -> "Installed LNReader"
-                                }
+                                selectedEngine?.let { "Installed ${it.displayName}" }
+                                    ?: when (selectedType) {
+                                        ExtensionType.ANIME -> "Installed Anime extensions"
+                                        ExtensionType.MANGA -> "Installed Mihon"
+                                        ExtensionType.NOVEL -> "Installed Novel extensions"
+                                    }
                             } else "Catalog (${typeRepos.size} repo${if (typeRepos.size == 1) "" else "s"})"
                         )
                     }
@@ -785,12 +816,16 @@ fun ExtensionSettingsScreen(
                                 text = when {
                                     categoryFilter == 2 && !showNsfw ->
                                         "NSFW (18+) is turned off"
-                                    typeRepos.isEmpty() && selectedTab == 1 ->
-                                        when (selectedType) {
-                                            ExtensionType.ANIME -> "No CloudStream repositories added"
-                                            ExtensionType.MANGA -> "No Mihon repositories added"
-                                            ExtensionType.NOVEL -> "No LNReader repositories added"
-                                        }
+                                    selectedTab == 1 &&
+                                        typeRepos.none {
+                                            selectedEngine == null || it.engine == selectedEngine
+                                        } ->
+                                        selectedEngine?.let { "No ${it.displayName} repositories added" }
+                                            ?: when (selectedType) {
+                                                ExtensionType.ANIME -> "No Anime repositories added"
+                                                ExtensionType.MANGA -> "No Mihon repositories added"
+                                                ExtensionType.NOVEL -> "No Novel repositories added"
+                                            }
                                     selectedTab == 0 ->
                                         "No installed extensions match current filters"
                                     else ->
@@ -805,13 +840,19 @@ fun ExtensionSettingsScreen(
                                         "Controlled centrally by Settings → AniList → Show adult content (18+)."
                                     typeRepos.isEmpty() ->
                                         "Tap + in the top bar to add a repository URL and sync sources."
+                                    selectedTab == 1 && selectedEngine != null &&
+                                        typeRepos.none { it.engine == selectedEngine } ->
+                                        "Add a ${selectedEngine?.displayName} repository to browse its catalog here."
                                     else ->
                                         "Adjust category, language, or search query above."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            if (typeRepos.isEmpty()) {
+                            if (typeRepos.isEmpty() ||
+                                (selectedTab == 1 && selectedEngine != null &&
+                                    typeRepos.none { it.engine == selectedEngine })
+                            ) {
                                 Button(onClick = { showRepoDialog = true }) {
                                     Text("Add Repository")
                                 }
@@ -864,10 +905,10 @@ fun ExtensionSettingsScreen(
             repos = typeRepos,
             selectedType = selectedType,
             onDismiss = { showRepoDialog = false },
-            onAdd = { url ->
+            onAdd = { url, engine ->
                 scope.launch {
                     isSyncingRepos = true
-                    repository.addAndSyncRepository(url, selectedType)
+                    repository.addAndSyncRepository(url, selectedType, engine)
                         .onSuccess { count ->
                             snackbarHostState.showSnackbar("Synced $count extension(s)")
                         }
@@ -1489,43 +1530,118 @@ private fun formatRepoCreator(repoUrl: String): String {
     }
 }
 
+/** Engines that serve [type], in pill/selector order. */
+internal fun enginesForType(type: ExtensionType): List<ExtensionEngine> = when (type) {
+    ExtensionType.ANIME -> listOf(ExtensionEngine.CLOUDSTREAM, ExtensionEngine.ANIYOMI)
+    ExtensionType.MANGA -> listOf(ExtensionEngine.MIHON)
+    ExtensionType.NOVEL -> listOf(ExtensionEngine.LNREADER, ExtensionEngine.TSUNDOKU)
+}
+
 @Composable
 private fun AddRepositoryDialog(
     repos: List<ExtensionRepo>,
     selectedType: ExtensionType,
     onDismiss: () -> Unit,
-    onAdd: (String) -> Unit,
+    onAdd: (url: String, engine: ExtensionEngine) -> Unit,
     onRemove: (String) -> Unit
 ) {
     var urlText by remember { mutableStateOf("") }
+    val engines = enginesForType(selectedType)
+    var selectedEngine by remember(selectedType) { mutableStateOf(engines.first()) }
+    val suggested = remember(selectedType) {
+        SuggestedExtensionRepos.all.filter { it.type == selectedType }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
                 when (selectedType) {
-                    ExtensionType.ANIME -> "CloudStream Repositories"
-                    ExtensionType.MANGA -> "Mihon Repositories"
-                    ExtensionType.NOVEL -> "LNReader Repositories"
+                    ExtensionType.ANIME -> "Anime Repositories"
+                    ExtensionType.MANGA -> "Manga Repositories"
+                    ExtensionType.NOVEL -> "Novel Repositories"
                 }
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (engines.size > 1) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        engines.forEach { engine ->
+                            FilterChip(
+                                selected = selectedEngine == engine,
+                                onClick = { selectedEngine = engine },
+                                label = { Text(engine.displayName) },
+                            )
+                        }
+                    }
+                }
                 OutlinedTextField(
                     value = urlText,
                     onValueChange = { urlText = it },
                     placeholder = {
                         Text(
-                            when (selectedType) {
-                                ExtensionType.ANIME -> "https://.../repo.json"
-                                ExtensionType.MANGA -> "https://.../index.pb or index.min.json"
-                                ExtensionType.NOVEL -> "https://.../plugins.min.json"
-                            }
+                            when (selectedEngine) {
+                                ExtensionEngine.CLOUDSTREAM -> "https://.../repo.json"
+                                ExtensionEngine.ANIYOMI -> "https://.../index.min.json or index.pb"
+                                ExtensionEngine.MIHON -> "https://.../index.pb or index.min.json"
+                                ExtensionEngine.LNREADER -> "https://.../plugins.min.json"
+                                ExtensionEngine.TSUNDOKU -> "https://.../index.pb"
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (suggested.isNotEmpty()) {
+                    Text(
+                        text = "Suggested (third-party)",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    suggested.forEach { repo ->
+                        val alreadyAdded = repos.any { it.url == repo.url }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(repo.name, style = MaterialTheme.typography.labelLarge)
+                                Text(
+                                    text = "${repo.engine.displayName} · Third-party catalogue",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Button(
+                                enabled = !alreadyAdded,
+                                onClick = {
+                                    onAdd(repo.url, repo.engine)
+                                    onDismiss()
+                                },
+                            ) {
+                                Text(if (alreadyAdded) "Added" else "Add")
+                            }
+                        }
+                    }
+                }
+                if (repos.isNotEmpty()) {
+                    Text(
+                        text = "Added repositories",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
                 repos.forEach { repo ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1534,7 +1650,7 @@ private fun AddRepositoryDialog(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(repo.name, style = MaterialTheme.typography.labelLarge)
                             Text(
-                                repo.url,
+                                text = "${repo.engine.displayName} · ${repo.url}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -1552,7 +1668,7 @@ private fun AddRepositoryDialog(
             Button(
                 onClick = {
                     if (urlText.isNotBlank()) {
-                        onAdd(urlText)
+                        onAdd(urlText, selectedEngine)
                         urlText = ""
                     }
                     onDismiss()

@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -55,8 +56,9 @@ import com.anisync.android.type.MediaType
 
 /**
  * Categorized Extension Grid shown inside Discovery when Extensions is toggled active.
- * - Mode-locked: Anime shows Anime-tagged CloudStream extensions; TV Series / Movie shows
- *   TV/Movie-tagged CloudStream extensions; Manga shows Mihon; Novel shows LNReader.
+ * - Mode-locked: Anime shows Anime-tagged CloudStream + Aniyomi extensions; TV Series /
+ *   Movie shows TV/Movie-tagged CloudStream extensions only; Manga shows Mihon;
+ *   Novel shows LNReader + Tsundoku.
  * - Centralizes NSFW visibility directly to AniList Settings (`AppSettings.showAdultContent`).
  */
 @Composable
@@ -64,6 +66,7 @@ fun ExtensionModeGrid(
     mediaType: MediaType,
     onExtensionClick: (ExtensionItem) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenGlobalSearch: () -> Unit = {},
     modifier: Modifier = Modifier,
     contentMode: AppContentMode = if (mediaType == MediaType.MANGA) AppContentMode.MANGA else AppContentMode.ANIME,
     viewModel: ExtensionSettingsViewModel = hiltViewModel()
@@ -82,14 +85,21 @@ fun ExtensionModeGrid(
     } else {
         ExtensionStreamCategory.ANIME
     }
-    val allInstalledForType = remember(allExtensions, targetType, requiredStreamCategory) {
+    val allInstalledForType = remember(allExtensions, targetType, requiredStreamCategory, contentMode) {
         allExtensions
             .filter {
                 it.type == targetType &&
                     it.status != ExtensionStatus.AVAILABLE &&
-                    (targetType != ExtensionType.ANIME ||
-                        it.engine != ExtensionEngine.CLOUDSTREAM ||
-                        it.streamCategory == requiredStreamCategory)
+                    when {
+                        // TV/Movie is CloudStream-only; Aniyomi is anime-only
+                        // and must not leak into the TV grid.
+                        contentMode == AppContentMode.TV_MOVIE ->
+                            it.engine == ExtensionEngine.CLOUDSTREAM &&
+                                it.streamCategory == ExtensionStreamCategory.TV_MOVIE
+                        targetType != ExtensionType.ANIME -> true
+                        it.engine != ExtensionEngine.CLOUDSTREAM -> true
+                        else -> it.streamCategory == requiredStreamCategory
+                    }
             }
             .sortedWith(compareByDescending<ExtensionItem> { it.recommended }.thenBy { it.name })
     }
@@ -130,10 +140,10 @@ fun ExtensionModeGrid(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = when (contentMode) {
-                        AppContentMode.ANIME -> "CloudStream · Anime"
+                        AppContentMode.ANIME -> "Anime extensions"
                         AppContentMode.TV_MOVIE -> "CloudStream · TV Series / Movie"
                         AppContentMode.MANGA -> "Mihon · Manga"
-                        AppContentMode.NOVEL -> "LNReader · Novel"
+                        AppContentMode.NOVEL -> "Novel extensions"
                     },
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
@@ -151,6 +161,12 @@ fun ExtensionModeGrid(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
+                )
+            }
+            IconButton(onClick = onOpenGlobalSearch) {
+                Icon(
+                    Icons.Default.Search,
+                    contentDescription = "Search across installed extensions",
                 )
             }
             IconButton(onClick = onOpenSettings) {
@@ -202,10 +218,12 @@ fun ExtensionModeGrid(
                             categoryFilter == 2 ->
                                 "No installed NSFW (18+) extensions"
                             else -> when (contentMode) {
-                                AppContentMode.ANIME -> "No Anime CloudStream extensions installed"
+                                AppContentMode.ANIME ->
+                                    "No Anime extensions installed (CloudStream or Aniyomi)"
                                 AppContentMode.TV_MOVIE -> "No TV / Movie CloudStream extensions installed"
                                 AppContentMode.MANGA -> "No Mihon extensions installed"
-                                AppContentMode.NOVEL -> "No LNReader Novel extensions installed"
+                                AppContentMode.NOVEL ->
+                                    "No Novel extensions installed (LNReader or Tsundoku)"
                             }
                         },
                         style = MaterialTheme.typography.titleSmall
@@ -235,7 +253,7 @@ fun ExtensionModeGrid(
                     }
                 }
                 items(safeExtensions, key = { it.id }) { ext ->
-                    ExtensionModeCard(ext = ext, targetType = targetType, onClick = { onExtensionClick(ext) })
+                    ExtensionModeCard(ext = ext, onClick = { onExtensionClick(ext) })
                 }
                 if (nsfwExtensions.isNotEmpty()) {
                     item(key = "header_nsfw", span = { GridItemSpan(maxLineSpan) }) {
@@ -248,7 +266,7 @@ fun ExtensionModeGrid(
                         )
                     }
                     items(nsfwExtensions, key = { it.id }) { ext ->
-                        ExtensionModeCard(ext = ext, targetType = targetType, onClick = { onExtensionClick(ext) })
+                        ExtensionModeCard(ext = ext, onClick = { onExtensionClick(ext) })
                     }
                 }
             }
@@ -259,7 +277,6 @@ fun ExtensionModeGrid(
 @Composable
 private fun ExtensionModeCard(
     ext: ExtensionItem,
-    targetType: ExtensionType,
     onClick: () -> Unit,
 ) {
     Surface(
@@ -308,10 +325,12 @@ private fun ExtensionModeCard(
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Text(
-                                text = when (targetType) {
-                                    ExtensionType.ANIME -> "C"
-                                    ExtensionType.MANGA -> "M"
-                                    ExtensionType.NOVEL -> "L"
+                                text = when (ext.engine) {
+                                    ExtensionEngine.CLOUDSTREAM -> "C"
+                                    ExtensionEngine.ANIYOMI -> "A"
+                                    ExtensionEngine.MIHON -> "M"
+                                    ExtensionEngine.LNREADER -> "L"
+                                    ExtensionEngine.TSUNDOKU -> "T"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,

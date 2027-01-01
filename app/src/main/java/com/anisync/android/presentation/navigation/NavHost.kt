@@ -1237,7 +1237,27 @@ fun AniSyncNavHost(
             // Extension Settings & Repository Manager (AnymeX UI + Yugen CloudStream/Mihon engine)
             page<ExtensionSettings>(transitions) {
                 com.anisync.android.presentation.extensions.ExtensionSettingsScreen(
-                    onBackClick = popBack
+                    onBackClick = popBack,
+                    onOpenGlobalSearch = { type ->
+                        navController.navigate(ExtensionGlobalSearch(type.name))
+                    }
+                )
+            }
+
+            // Search across installed extensions, grouped by source
+            page<ExtensionGlobalSearch>(transitions) { backStackEntry ->
+                val route: ExtensionGlobalSearch = backStackEntry.toRoute()
+                com.anisync.android.presentation.extensions.ExtensionGlobalSearchScreen(
+                    initialType = runCatching {
+                        com.anisync.android.extension.ExtensionType.valueOf(route.initialTypeName)
+                    }.getOrDefault(com.anisync.android.extension.ExtensionType.ANIME),
+                    onBackClick = popBack,
+                    onOpenFallbackDetails = { extId, extName, isAnime, itemUrl, title, coverUrl ->
+                        navController.navigate(
+                            ExtensionFallbackDetails(extId, extName, isAnime, itemUrl, title, coverUrl)
+                        )
+                    },
+                    onOpenExtensionSettings = { navController.navigate(ExtensionSettings) }
                 )
             }
 

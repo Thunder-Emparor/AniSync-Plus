@@ -112,6 +112,21 @@ enum class EntryTileDensity(val label: String) {
     MINIMAL("Minimal")
 }
 
+/** Sub/dub episode filter. CloudStream flattens DubStatus into ExtensionMediaItem.subtitle
+ *  verbatim ("Subbed"/"Dubbed"), so classification is an exact subtitle match; anything
+ *  else (source/scanlator names, DubStatus.None) is unclassified and only shows under All. */
+enum class SubDubFilter(val label: String) {
+    ALL("All"),
+    SUBBED("Sub"),
+    DUBBED("Dub")
+}
+
+private fun ExtensionMediaItem.subDubClass(): SubDubFilter? = when {
+    subtitle.trim().equals("Subbed", ignoreCase = true) -> SubDubFilter.SUBBED
+    subtitle.trim().equals("Dubbed", ignoreCase = true) -> SubDubFilter.DUBBED
+    else -> null
+}
+
 /**
  * Full AnymeX-style Playing / Reading tab body matching the compact poster + quick actions +
  * Unified Source card ("Found: ..." + "Wrong Title?") + Online/Downloaded toggle +
@@ -159,6 +174,7 @@ fun AnymeXPlayingTabContent(
     var selectedSeason by rememberSaveable { mutableStateOf<Int?>(null) }
     var selectedChunkIdx by rememberSaveable { mutableIntStateOf(0) }
     var isDescending by rememberSaveable { mutableStateOf(false) }
+    var subDubFilter by rememberSaveable { mutableStateOf(SubDubFilter.ALL) }
     var tileDensity by rememberSaveable { mutableStateOf(EntryTileDensity.DETAILED) }
     var showSourceSheet by remember { mutableStateOf(false) }
     var showWrongTitleSheet by remember { mutableStateOf(false) }
@@ -171,8 +187,25 @@ fun AnymeXPlayingTabContent(
     var dlTargetLinks by remember { mutableStateOf<List<ExtensionStreamLink>>(emptyList()) }
     var dlTargetIsBatch by remember { mutableStateOf(false) }
 
-    val distinctSeasons = remember(onlineItems) {
-        onlineItems.mapNotNull { it.season }.distinct().sorted()
+    // Sub/dub filter applies before season/chunking so seasons, ranges, counts and
+    // batch-download scope all reflect it. Chips only appear when both classes exist;
+    // if the selected class disappears (source/show change) fall back to All.
+    val hasSubbed = remember(onlineItems) { onlineItems.any { it.subDubClass() == SubDubFilter.SUBBED } }
+    val hasDubbed = remember(onlineItems) { onlineItems.any { it.subDubClass() == SubDubFilter.DUBBED } }
+    val showSubDubFilter = isAnime && hasSubbed && hasDubbed
+    val effectiveSubDubFilter = when {
+        !showSubDubFilter -> SubDubFilter.ALL
+        subDubFilter == SubDubFilter.SUBBED && !hasSubbed -> SubDubFilter.ALL
+        subDubFilter == SubDubFilter.DUBBED && !hasDubbed -> SubDubFilter.ALL
+        else -> subDubFilter
+    }
+    val subDubFiltered = remember(onlineItems, effectiveSubDubFilter) {
+        if (effectiveSubDubFilter == SubDubFilter.ALL) onlineItems
+        else onlineItems.filter { it.subDubClass() == effectiveSubDubFilter }
+    }
+
+    val distinctSeasons = remember(subDubFiltered) {
+        subDubFiltered.mapNotNull { it.season }.distinct().sorted()
     }
     val effectiveSeason = remember(distinctSeasons, selectedSeason) {
         when {
@@ -181,9 +214,9 @@ fun AnymeXPlayingTabContent(
             else -> distinctSeasons.firstOrNull()
         }
     }
-    val seasonFiltered = remember(onlineItems, effectiveSeason) {
-        if (effectiveSeason == null) onlineItems
-        else onlineItems.filter { it.season == effectiveSeason }
+    val seasonFiltered = remember(subDubFiltered, effectiveSeason) {
+        if (effectiveSeason == null) subDubFiltered
+        else subDubFiltered.filter { it.season == effectiveSeason }
     }
     val orderedItems = remember(seasonFiltered, isDescending) {
         if (isDescending) seasonFiltered.reversed() else seasonFiltered
@@ -464,6 +497,12 @@ fun AnymeXPlayingTabContent(
                             isDescending = isDescending,
                             onToggleSort = {
                                 isDescending = !isDescending
+                                selectedChunkIdx = 0
+                            },
+                            showSubDubFilter = showSubDubFilter,
+                            subDubFilter = effectiveSubDubFilter,
+                            onSelectSubDub = {
+                                subDubFilter = it
                                 selectedChunkIdx = 0
                             },
                             totalCount = seasonFiltered.size
@@ -1129,6 +1168,9 @@ private fun SeasonRangeSortBar(
     onSelectChunk: (Int) -> Unit,
     isDescending: Boolean,
     onToggleSort: () -> Unit,
+    showSubDubFilter: Boolean = false,
+    subDubFilter: SubDubFilter = SubDubFilter.ALL,
+    onSelectSubDub: (SubDubFilter) -> Unit = {},
     totalCount: Int
 ) {
     var showSeasonMenu by remember { mutableStateOf(false) }
@@ -1199,6 +1241,17 @@ private fun SeasonRangeSortBar(
                 showArrow = false,
                 onClick = onToggleSort
             )
+
+            if (showSubDubFilter) {
+                SubDubFilter.entries.forEach { filter ->
+                    FilterDropdownPill(
+                        label = filter.label,
+                        showArrow = false,
+                        selected = subDubFilter == filter,
+                        onClick = { onSelectSubDub(filter) }
+                    )
+                }
+            }
         }
 
         Text(
@@ -1213,12 +1266,24 @@ private fun SeasonRangeSortBar(
 private fun FilterDropdownPill(
     label: String,
     showArrow: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    selected: Boolean = false
 ) {
     Surface(
         shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.48f),
-        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)),
+        color = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.48f)
+        },
+        border = BorderStroke(
+            0.8.dp,
+            if (selected) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
+            }
+        ),
         modifier = Modifier
             .height(34.dp)
             .clip(RoundedCornerShape(20.dp))
@@ -1233,7 +1298,11 @@ private fun FilterDropdownPill(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface
+                color = if (selected) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                }
             )
             if (showArrow) {
                 Icon(

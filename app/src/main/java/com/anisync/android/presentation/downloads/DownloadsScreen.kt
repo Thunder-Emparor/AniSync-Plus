@@ -31,6 +31,9 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Add
@@ -61,7 +64,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -77,9 +79,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -101,6 +106,7 @@ import com.anisync.android.extension.GopeedDownloadService
 import com.anisync.android.presentation.details.components.ServerSelectorBottomSheet
 import com.anisync.android.presentation.extensions.ExtensionSettingsViewModel
 import com.anisync.android.presentation.util.LocalMainNavBarInset
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
@@ -184,6 +190,7 @@ fun DownloadsScreen(
 
     var topTab by remember { mutableIntStateOf(0) } // 0 = Downloaded Media, 1 = New Download
     var mediaTab by remember { mutableIntStateOf(0) } // 0 = Anime, 1 = Manga
+    var downloadQuery by remember { mutableStateOf("") }
     var showQueueSheet by remember { mutableStateOf(false) }
     var selectedGroup by remember { mutableStateOf<DownloadedSeriesGroup?>(null) }
 
@@ -192,6 +199,9 @@ fun DownloadsScreen(
     var searchQuery by remember { mutableStateOf("") }
     var isSearching by remember { mutableStateOf(false) }
     var searchResults by remember { mutableStateOf<List<SearchCatalogHit>>(emptyList()) }
+    var hasSearched by remember { mutableStateOf(false) }
+    var lastSearchQuery by remember { mutableStateOf("") }
+    var searchError by remember { mutableStateOf<String?>(null) }
     var searchDetailTarget by remember { mutableStateOf<SearchCatalogHit?>(null) }
     var searchDetailItems by remember { mutableStateOf<List<ExtensionMediaItem>>(emptyList()) }
     var isLoadingDetailItems by remember { mutableStateOf(false) }
@@ -241,6 +251,28 @@ fun DownloadsScreen(
                 )
             }
             .sortedBy { it.title }
+    }
+
+    val filteredGroupedMedia = remember(groupedMedia, downloadQuery) {
+        val q = downloadQuery.trim()
+        if (q.isBlank()) groupedMedia
+        else groupedMedia.filter {
+            it.title.contains(q, ignoreCase = true) ||
+                it.extensionName.contains(q, ignoreCase = true)
+        }
+    }
+
+    val installedSearchSources = remember(extensions, searchType, showNsfw) {
+        val targetType = when (searchType) {
+            0 -> ExtensionType.ANIME
+            1 -> ExtensionType.MANGA
+            else -> ExtensionType.NOVEL
+        }
+        extensions.filter {
+            it.type == targetType &&
+                it.status != ExtensionStatus.AVAILABLE &&
+                (showNsfw || !it.isNsfw)
+        }
     }
 
     Column(
@@ -477,6 +509,18 @@ fun DownloadsScreen(
                         )
                     }
 
+                    DownloadsSearchField(
+                        value = downloadQuery,
+                        onValueChange = { downloadQuery = it },
+                        placeholder = "Search downloaded titles…",
+                        onSearch = {},
+                        onClear = { downloadQuery = "" },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .padding(top = 10.dp),
+                    )
+
                     Text(
                         text = "Folder: $downloadRoot/${when (mediaTab) { 0 -> "Anime"; 1 -> "Manga"; else -> "Novel" }}",
                         style = MaterialTheme.typography.labelSmall,
@@ -486,7 +530,7 @@ fun DownloadsScreen(
                         modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
                     )
 
-                    if (groupedMedia.isEmpty()) {
+                    if (filteredGroupedMedia.isEmpty()) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -508,16 +552,22 @@ fun DownloadsScreen(
                                     modifier = Modifier.size(56.dp),
                                 )
                                 Text(
-                                    text = when (mediaTab) {
-                                        0 -> "No downloaded anime yet"
-                                        1 -> "No downloaded manga yet"
+                                    text = when {
+                                        downloadQuery.isNotBlank() && groupedMedia.isNotEmpty() ->
+                                            "No matches for \"${downloadQuery.trim()}\""
+                                        mediaTab == 0 -> "No downloaded anime yet"
+                                        mediaTab == 1 -> "No downloaded manga yet"
                                         else -> "No downloaded novels yet"
                                     },
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 Text(
-                                    text = "Tap + above or download episodes/chapters from any details page.",
+                                    text = if (downloadQuery.isNotBlank() && groupedMedia.isNotEmpty()) {
+                                        "Try a different title, or clear the search."
+                                    } else {
+                                        "Tap + above or download episodes/chapters from any details page."
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center,
@@ -536,7 +586,7 @@ fun DownloadsScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            items(groupedMedia, key = { "${it.extensionId}|${it.mediaKey}|${it.isAnime}" }) { group ->
+                            items(filteredGroupedMedia, key = { "${it.extensionId}|${it.mediaKey}|${it.isAnime}" }) { group ->
                                 Surface(
                                     shape = RoundedCornerShape(18.dp),
                                     color = MaterialTheme.colorScheme.surfaceContainer,
@@ -637,81 +687,151 @@ fun DownloadsScreen(
                                 selected = searchType == 0,
                                 label = "Anime",
                                 icon = Icons.Default.Movie,
-                                onClick = { searchType = 0; searchResults = emptyList() },
+                                onClick = { searchType = 0; searchResults = emptyList(); hasSearched = false; searchError = null },
                                 modifier = Modifier.weight(1f),
                             )
                             MediaTypePill(
                                 selected = searchType == 1,
                                 label = "Manga",
                                 icon = Icons.AutoMirrored.Filled.MenuBook,
-                                onClick = { searchType = 1; searchResults = emptyList() },
+                                onClick = { searchType = 1; searchResults = emptyList(); hasSearched = false; searchError = null },
                                 modifier = Modifier.weight(1f),
                             )
                             MediaTypePill(
                                 selected = searchType == 2,
                                 label = "Novel",
                                 icon = Icons.Default.Bookmark,
-                                onClick = { searchType = 2; searchResults = emptyList() },
+                                onClick = { searchType = 2; searchResults = emptyList(); hasSearched = false; searchError = null },
                                 modifier = Modifier.weight(1f),
                             )
                         }
 
                         val runExtensionSearch: () -> Unit = {
                             val q = searchQuery.trim()
-                            if (q.isNotBlank()) {
-                                scope.launch {
-                                    isSearching = true
-                                    val targetType = when (searchType) {
-                                        0 -> ExtensionType.ANIME
-                                        1 -> ExtensionType.MANGA
-                                        else -> ExtensionType.NOVEL
-                                    }
-                                    val sources = extensions.filter {
-                                        it.type == targetType &&
-                                            it.status != ExtensionStatus.AVAILABLE &&
-                                            (showNsfw || !it.isNsfw)
-                                    }
-                                    val allHits = sources.map { ext ->
-                                        async {
-                                            repository.getCatalog(
-                                                extension = ext,
-                                                filter = com.anisync.android.extension.ExtensionFilterMode.CUSTOM,
-                                                query = q,
-                                            ).getOrNull().orEmpty().map { card -> SearchCatalogHit(ext, card) }
+                            if (q.isNotBlank() && !isSearching) {
+                                lastSearchQuery = q
+                                hasSearched = true
+                                searchError = null
+                                if (installedSearchSources.isEmpty()) {
+                                    searchResults = emptyList()
+                                } else {
+                                    scope.launch {
+                                        isSearching = true
+                                        try {
+                                            val perSource = installedSearchSources.map { ext ->
+                                                async {
+                                                    ext to repository.getCatalog(
+                                                        extension = ext,
+                                                        filter = com.anisync.android.extension.ExtensionFilterMode.CUSTOM,
+                                                        query = q,
+                                                    )
+                                                }
+                                            }.awaitAll()
+                                            val allHits = perSource.flatMap { (ext, result) ->
+                                                result.getOrNull().orEmpty()
+                                                    .map { card -> SearchCatalogHit(ext, card) }
+                                            }
+                                            searchResults = allHits
+                                            val failures = perSource.filter { it.second.isFailure }
+                                            searchError = if (allHits.isEmpty() && failures.isNotEmpty()) {
+                                                val firstError = failures.first().second
+                                                    .exceptionOrNull()?.message
+                                                "Search failed on ${failures.size} of " +
+                                                    "${perSource.size} sources" +
+                                                    (firstError?.let { ": $it" } ?: ".")
+                                            } else {
+                                                null
+                                            }
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (e: Exception) {
+                                            searchResults = emptyList()
+                                            searchError = "Search failed: ${e.message ?: "unknown error"}"
+                                        } finally {
+                                            isSearching = false
                                         }
-                                    }.awaitAll().flatten()
-                                    searchResults = allHits
-                                    isSearching = false
+                                    }
                                 }
                             }
                         }
 
-                        OutlinedTextField(
+                        DownloadsSearchField(
                             value = searchQuery,
                             onValueChange = { searchQuery = it },
-                            placeholder = { Text("Search across installed extensions…") },
-                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                            trailingIcon = {
-                                IconButton(onClick = runExtensionSearch) {
-                                    Icon(Icons.Default.Search, contentDescription = "Search")
-                                }
+                            placeholder = "Search installed extensions…",
+                            onSearch = runExtensionSearch,
+                            onClear = {
+                                searchQuery = ""
+                                searchResults = emptyList()
+                                hasSearched = false
+                                searchError = null
                             },
-                            singleLine = true,
-                            shape = RoundedCornerShape(24.dp),
                             modifier = Modifier.fillMaxWidth(),
                         )
 
                         if (isSearching) {
                             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator()
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    CircularProgressIndicator()
+                                    Text(
+                                        text = "Searching ${installedSearchSources.size} installed " +
+                                            "extension${if (installedSearchSources.size == 1) "" else "s"}…",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
                         } else if (searchResults.isEmpty()) {
-                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = "Search any title to queue offline downloads.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                            val searchTypeLabel = when (searchType) {
+                                0 -> "Anime"
+                                1 -> "Manga"
+                                else -> "Novel"
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(24.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = when {
+                                            searchError != null -> searchError!!
+                                            installedSearchSources.isEmpty() ->
+                                                "No installed $searchTypeLabel extensions to search."
+                                            hasSearched ->
+                                                "No results for \"$lastSearchQuery\" across " +
+                                                    "${installedSearchSources.size} installed " +
+                                                    "extension${if (installedSearchSources.size == 1) "" else "s"}."
+                                            else -> "Search any title to queue offline downloads."
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (searchError != null) {
+                                            MaterialTheme.colorScheme.error
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        textAlign = TextAlign.Center,
+                                    )
+                                    when {
+                                        searchError != null -> TextButton(onClick = runExtensionSearch) {
+                                            Text("Retry search")
+                                        }
+                                        installedSearchSources.isEmpty() -> Text(
+                                            text = "Install a $searchTypeLabel extension from the " +
+                                                "Extensions tab, then search again.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            textAlign = TextAlign.Center,
+                                        )
+                                    }
+                                }
                             }
                         } else {
                             LazyVerticalGrid(
@@ -1456,6 +1576,80 @@ private fun DownloadsFolderPickerGate(
                 shape = RoundedCornerShape(14.dp),
             ) {
                 Text("Use Default ($defaultPath)")
+            }
+        }
+    }
+}
+
+/**
+ * Stadium-pill search field matching ExtensionBrowse/ExtensionSettings: single-line
+ * ellipsised placeholder, one leading search icon, clear button when text is present,
+ * and IME Search action.
+ */
+@Composable
+private fun DownloadsSearchField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    onSearch: () -> Unit,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val keyboardController = LocalSoftwareKeyboardController.current
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = modifier.height(52.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(start = 16.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Default.Search,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+            )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 10.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (value.isEmpty()) {
+                    Text(
+                        text = placeholder,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                BasicTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(
+                        color = MaterialTheme.colorScheme.onSurface,
+                    ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(
+                        onSearch = {
+                            onSearch()
+                            keyboardController?.hide()
+                        }
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (value.isNotEmpty()) {
+                IconButton(onClick = onClear) {
+                    Icon(Icons.Default.Close, contentDescription = "Clear search")
+                }
             }
         }
     }

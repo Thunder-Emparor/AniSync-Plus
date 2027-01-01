@@ -9,6 +9,7 @@ import android.os.Build
 import android.util.LruCache
 import com.anisync.android.data.AppSettings
 import dagger.hilt.android.qualifiers.ApplicationContext
+import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.source.model.FilterList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -41,6 +42,40 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
+ * One-tap suggested third-party repositories for the add-repo UI. Neither
+ * Aniyomi nor Tsundoku preloads a store; these are the ecosystems' canonical
+ * catalogue URLs, surfaced as suggestions only (nothing is added until the
+ * user taps). Yuzono's user-facing URL is the legacy `index.min.json`;
+ * NovelSourcery's is `index.pb` (its legacy index is an outdated-app stub
+ * and must never be used).
+ */
+object SuggestedExtensionRepos {
+    val ANIYOMI_YUZONO = ExtensionRepo(
+        url = "https://raw.githubusercontent.com/yuzono/anime-repo/repo/index.min.json",
+        name = "Yuzono (Aniyomi)",
+        type = ExtensionType.ANIME,
+        engine = ExtensionEngine.ANIYOMI,
+        description = "Third-party Aniyomi anime extension catalogue",
+    )
+    val TSUNDOKU_NOVELSOURCERY = ExtensionRepo(
+        url = "https://raw.githubusercontent.com/NovelSourcery/extensions/repo/index.pb",
+        name = "NovelSourcery (Tsundoku)",
+        type = ExtensionType.NOVEL,
+        engine = ExtensionEngine.TSUNDOKU,
+        description = "Third-party Tsundoku novel extension catalogue",
+    )
+    val all: List<ExtensionRepo> = listOf(ANIYOMI_YUZONO, TSUNDOKU_NOVELSOURCERY)
+}
+
+/** One installed extension's results from [ExtensionRepository.searchInstalledExtensions]. */
+data class ExtensionSearchGroup(
+    val extension: ExtensionItem,
+    val cards: List<ExtensionCatalogCard> = emptyList(),
+    /** User-actionable failure for this source, or null when it answered. */
+    val error: String? = null,
+)
+
+/**
  * Production extension repository & Yugen-style fast manga page cache.
  * - Zero hardcoded/dummy repositories or pre-installed placeholder extensions.
  * - Internal Sandbox Mode (default ON): saves Mihon `.apk` files privately inside app storage (`filesDir/extensions/mihon`)
@@ -70,6 +105,8 @@ class ExtensionRepository @Inject constructor(
         .build()
 
     val mihonEngine = MihonExtensionEngine(context, httpClient, json)
+    val tsundokuEngine = MihonExtensionEngine(context, httpClient, json, ApkExtensionConfig.TSUNDOKU)
+    val aniyomiEngine = AniyomiExtensionEngine(context, httpClient, json)
     val cloudStreamEngine = CloudStreamExtensionEngine(context, httpClient, json)
     val lnReaderEngine = LnReaderEngine(context, httpClient, json)
     val gopeedEngine = GopeedDownloadEngine(context, json)
@@ -235,6 +272,8 @@ class ExtensionRepository @Inject constructor(
 
     fun getSourceBaseUrl(extension: ExtensionItem): String? = when (extension.engine) {
         ExtensionEngine.MIHON -> mihonEngine.getBaseUrl(extension)
+        ExtensionEngine.TSUNDOKU -> tsundokuEngine.getBaseUrl(extension)
+        ExtensionEngine.ANIYOMI -> aniyomiEngine.getBaseUrl(extension)
         ExtensionEngine.CLOUDSTREAM -> cloudStreamEngine.getBaseUrl(extension)
         ExtensionEngine.LNREADER -> lnReaderEngine.getBaseUrl(extension)
     }
@@ -262,6 +301,10 @@ class ExtensionRepository @Inject constructor(
             .also { res -> res.getOrNull()?.items?.let { rememberEpisodeSequence(extension, fallbackTitle, it) } }
         ExtensionEngine.LNREADER -> lnReaderEngine.getDetailsAndChapters(extension, itemUrl, fallbackTitle, fallbackCover)
             .also { res -> res.getOrNull()?.items?.let { rememberChapterSequence(extension.name, it) } }
+        ExtensionEngine.TSUNDOKU -> tsundokuEngine.getDetailsAndChapters(extension, itemUrl, fallbackTitle, fallbackCover)
+            .also { res -> res.getOrNull()?.items?.let { rememberChapterSequence(extension.name, it) } }
+        ExtensionEngine.ANIYOMI -> aniyomiEngine.getDetailsAndEpisodes(extension, itemUrl, fallbackTitle, fallbackCover)
+            .also { res -> res.getOrNull()?.items?.let { rememberEpisodeSequence(extension, fallbackTitle, it) } }
     }
 
     /**
@@ -306,8 +349,14 @@ class ExtensionRepository @Inject constructor(
     }
 
     fun rescanInstalledPackages() {
-        val installedMihon = mihonEngine.getInstalledExtensions()
+        val installedMihon = mihonEngine.getInstalledExtensions(forceRescanSystem = true)
         mihonEngine.evictUninstalled(installedMihon.map { it.pkgName }.toSet())
+        tsundokuEngine.evictUninstalled(
+            tsundokuEngine.getInstalledExtensions().map { it.pkgName }.toSet()
+        )
+        aniyomiEngine.evictUninstalled(
+            aniyomiEngine.getInstalledExtensions().map { it.pkgName }.toSet()
+        )
         val merged = mergeWithSystemInstalled(_extensions.value)
         _extensions.value = merged
         saveExtensions(merged)
@@ -327,20 +376,70 @@ class ExtensionRepository @Inject constructor(
             .sortedWith(compareByDescending<ExtensionItem> { it.recommended }.thenBy { it.name })
     }
 
-    suspend fun addAndSyncRepository(url: String, type: ExtensionType): Result<Int> {
+    /**
+     * Adds (or re-syncs) a repository, engine-first.
+     *
+     * When [engine] is given it wins and [type] is derived from it. When it
+     * is null, store-index URLs (`index.pb` / `index.json` / `index.min.json`)
+     * are sniffed: the index is fetched once and the majority ecosystem of
+     * its entries (`.animeextension.` -> Aniyomi, `.novelextension.`/`isNovel`
+     * -> Tsundoku, otherwise Mihon) decides the engine, so pasting the Yuzono
+     * or NovelSourcery URL under the Anime/Novel tab just works. Non-index
+     * URLs (CloudStream `repo.json`, LNReader `plugins.min.json`) keep the
+     * historical type -> engine default. A failed sniff falls back to that
+     * default too, preserving the old error surface.
+     */
+    suspend fun addAndSyncRepository(
+        url: String,
+        type: ExtensionType,
+        engine: ExtensionEngine? = null,
+    ): Result<Int> {
         val cleanUrl = url.trim()
-        val engine = when (type) {
+        if (engine == null && looksLikeStoreIndexUrl(cleanUrl)) {
+            val sniffed = mihonEngine.fetchRepository(cleanUrl)
+            val items = sniffed.getOrNull()
+            if (!items.isNullOrEmpty()) {
+                val sniffedEngine = items.groupingBy { it.engine }.eachCount()
+                    .maxByOrNull { it.value }?.key
+                if (sniffedEngine != null &&
+                    sniffedEngine in setOf(
+                        ExtensionEngine.MIHON,
+                        ExtensionEngine.TSUNDOKU,
+                        ExtensionEngine.ANIYOMI,
+                    )
+                ) {
+                    val repo = ExtensionRepo(
+                        url = cleanUrl,
+                        name = repoDisplayName(cleanUrl),
+                        type = typeForEngine(sniffedEngine),
+                        engine = sniffedEngine,
+                    )
+                    saveRepoList((_repos.value.filterNot { it.url == cleanUrl } + repo))
+                    mergeDiscovered(items)
+                    return Result.success(items.size)
+                }
+            }
+            // The outdated-app placeholder stub is a definitive answer, not a
+            // sniff miss: surface it instead of falling through to a
+            // wrong-engine fetch with a confusing error.
+            (sniffed.exceptionOrNull() as? ExtensionActionException)
+                ?.takeIf { it.message?.contains("placeholder", ignoreCase = true) == true }
+                ?.let { return Result.failure(it) }
+            // Sniff failed/empty: fall through to the type default below.
+        }
+
+        val resolvedEngine = engine ?: when (type) {
             ExtensionType.ANIME -> ExtensionEngine.CLOUDSTREAM
             ExtensionType.MANGA -> ExtensionEngine.MIHON
             ExtensionType.NOVEL -> ExtensionEngine.LNREADER
         }
         val placeholderRepo = ExtensionRepo(
             url = cleanUrl,
-            name = cleanUrl.removePrefix("https://").removePrefix("http://").substringBefore("/"),
-            type = type,
-            engine = engine
+            name = repoDisplayName(cleanUrl),
+            type = typeForEngine(resolvedEngine),
+            engine = resolvedEngine,
         )
-        return when (engine) {
+        return when (resolvedEngine) {
             ExtensionEngine.CLOUDSTREAM -> {
                 cloudStreamEngine.fetchRepository(cleanUrl).map { (resolvedRepo, items) ->
                     saveRepoList((_repos.value.filterNot { it.url == cleanUrl } + resolvedRepo))
@@ -350,6 +449,20 @@ class ExtensionRepository @Inject constructor(
             }
             ExtensionEngine.MIHON -> {
                 mihonEngine.fetchRepository(cleanUrl).map { items ->
+                    saveRepoList((_repos.value.filterNot { it.url == cleanUrl } + placeholderRepo))
+                    mergeDiscovered(items)
+                    items.size
+                }
+            }
+            ExtensionEngine.TSUNDOKU -> {
+                tsundokuEngine.fetchRepository(cleanUrl).map { items ->
+                    saveRepoList((_repos.value.filterNot { it.url == cleanUrl } + placeholderRepo))
+                    mergeDiscovered(items)
+                    items.size
+                }
+            }
+            ExtensionEngine.ANIYOMI -> {
+                aniyomiEngine.fetchRepository(cleanUrl).map { items ->
                     saveRepoList((_repos.value.filterNot { it.url == cleanUrl } + placeholderRepo))
                     mergeDiscovered(items)
                     items.size
@@ -365,8 +478,25 @@ class ExtensionRepository @Inject constructor(
         }
     }
 
+    private fun looksLikeStoreIndexUrl(url: String): Boolean {
+        val clean = url.trim().trimEnd('/').substringBefore('?').lowercase()
+        return clean.endsWith("index.pb") ||
+            clean.endsWith("index.json") ||
+            clean.endsWith("index.min.json")
+    }
+
+    private fun typeForEngine(engine: ExtensionEngine): ExtensionType = when (engine) {
+        ExtensionEngine.CLOUDSTREAM, ExtensionEngine.ANIYOMI -> ExtensionType.ANIME
+        ExtensionEngine.MIHON -> ExtensionType.MANGA
+        ExtensionEngine.LNREADER, ExtensionEngine.TSUNDOKU -> ExtensionType.NOVEL
+    }
+
+    private fun repoDisplayName(url: String): String =
+        url.removePrefix("https://").removePrefix("http://").substringBefore("/")
+
+    /** Refreshes by the repo's stored engine (not re-derived from type). */
     suspend fun refreshRepository(repo: ExtensionRepo): Result<Int> =
-        addAndSyncRepository(repo.url, repo.type)
+        addAndSyncRepository(repo.url, repo.type, repo.engine)
 
     fun removeRepository(url: String) {
         saveRepoList(_repos.value.filterNot { it.url == url })
@@ -377,20 +507,14 @@ class ExtensionRepository @Inject constructor(
 
     suspend fun installOrUpdate(item: ExtensionItem): Result<String> {
         val result = when (item.engine) {
-            ExtensionEngine.MIHON -> {
-                val useSandbox = _sandboxMode.value
-                mihonEngine.installExtension(item, sandboxMode = useSandbox).map { installedItem ->
-                    if (useSandbox) {
-                        val updated = _extensions.value.map { ext ->
-                            if (ext.id == item.id) installedItem else ext
-                        }
-                        _extensions.value = updated
-                        saveExtensions(updated)
-                        "Sandboxed ${installedItem.name} (${installedItem.version})"
-                    } else {
-                        "Downloaded ${item.name}. Complete installation in Android prompt."
-                    }
-                }
+            ExtensionEngine.MIHON -> installApkExtension(item) { sandbox ->
+                mihonEngine.installExtension(item, sandboxMode = sandbox)
+            }
+            ExtensionEngine.TSUNDOKU -> installApkExtension(item) { sandbox ->
+                tsundokuEngine.installExtension(item, sandboxMode = sandbox)
+            }
+            ExtensionEngine.ANIYOMI -> installApkExtension(item) { sandbox ->
+                aniyomiEngine.installExtension(item, sandboxMode = sandbox)
             }
             ExtensionEngine.CLOUDSTREAM -> {
                 cloudStreamEngine.downloadPlugin(item).map { file ->
@@ -432,60 +556,83 @@ class ExtensionRepository @Inject constructor(
         }
     }
 
-    fun uninstall(item: ExtensionItem) {
-        when (item.engine) {
-            ExtensionEngine.MIHON -> {
-                val removed = mihonEngine.uninstallExtension(item)
-                if (removed && item.installMode == ExtensionInstallMode.SANDBOXED) {
-                    val updated = _extensions.value.map { ext ->
-                        if (ext.id == item.id) {
-                            ext.copy(
-                                status = ExtensionStatus.AVAILABLE,
-                                installMode = ExtensionInstallMode.NONE,
-                                localPath = ""
-                            )
-                        } else ext
-                    }
-                    _extensions.value = updated
-                    saveExtensions(updated)
-                }
-            }
-            ExtensionEngine.CLOUDSTREAM -> {
-                cloudStreamEngine.deletePlugin(item)
+    /** Shared Mihon/Tsundoku/Aniyomi APK install (sandbox or system installer). */
+    private suspend fun installApkExtension(
+        item: ExtensionItem,
+        install: suspend (sandboxMode: Boolean) -> Result<ExtensionItem>,
+    ): Result<String> {
+        val useSandbox = _sandboxMode.value
+        return install(useSandbox).map { installedItem ->
+            if (useSandbox) {
                 val updated = _extensions.value.map { ext ->
-                    if (ext.id == item.id) {
-                        ext.copy(
-                            status = ExtensionStatus.AVAILABLE,
-                            installMode = ExtensionInstallMode.NONE,
-                            localPath = ""
-                        )
-                    } else ext
+                    if (ext.id == item.id) installedItem.copy(repoUrl = item.repoUrl) else ext
                 }
                 _extensions.value = updated
                 saveExtensions(updated)
-            }
-            ExtensionEngine.LNREADER -> {
-                lnReaderEngine.uninstallPlugin(item)
-                val updated = _extensions.value.map { ext ->
-                    if (ext.id == item.id) {
-                        ext.copy(
-                            status = ExtensionStatus.AVAILABLE,
-                            installMode = ExtensionInstallMode.NONE,
-                            localPath = ""
-                        )
-                    } else ext
-                }
-                _extensions.value = updated
-                saveExtensions(updated)
+                "Sandboxed ${installedItem.name} (${installedItem.version})"
+            } else {
+                "Downloaded ${item.name}. Complete installation in Android prompt."
             }
         }
     }
 
+    fun uninstall(item: ExtensionItem) {
+        when (item.engine) {
+            ExtensionEngine.MIHON -> uninstallApkExtension(item) { mihonEngine.uninstallExtension(item) }
+            ExtensionEngine.TSUNDOKU -> uninstallApkExtension(item) { tsundokuEngine.uninstallExtension(item) }
+            ExtensionEngine.ANIYOMI -> uninstallApkExtension(item) { aniyomiEngine.uninstallExtension(item) }
+            ExtensionEngine.CLOUDSTREAM -> {
+                cloudStreamEngine.deletePlugin(item)
+                markExtensionAvailable(item)
+            }
+            ExtensionEngine.LNREADER -> {
+                lnReaderEngine.uninstallPlugin(item)
+                markExtensionAvailable(item)
+            }
+        }
+    }
+
+    private fun uninstallApkExtension(item: ExtensionItem, uninstall: () -> Boolean) {
+        val removed = uninstall()
+        if (removed && item.installMode == ExtensionInstallMode.SANDBOXED) {
+            markExtensionAvailable(item)
+        }
+    }
+
+    private fun markExtensionAvailable(item: ExtensionItem) {
+        val updated = _extensions.value.map { ext ->
+            if (ext.id == item.id) {
+                ext.copy(
+                    status = ExtensionStatus.AVAILABLE,
+                    installMode = ExtensionInstallMode.NONE,
+                    localPath = ""
+                )
+            } else ext
+        }
+        _extensions.value = updated
+        saveExtensions(updated)
+    }
+
+    /**
+     * Filters in the manga [FilterList] shape the browse UI already renders.
+     * Aniyomi's [AnimeFilterList] is adapted (states sync back on catalog
+     * calls); use [getAnimeFilterList] for the native anime shape.
+     */
     fun getMihonFilterList(extension: ExtensionItem): FilterList = when (extension.engine) {
         ExtensionEngine.MIHON -> mihonEngine.getFilterList(extension)
+        ExtensionEngine.TSUNDOKU -> tsundokuEngine.getFilterList(extension)
+        ExtensionEngine.ANIYOMI -> aniyomiEngine.getFilterListAsMangaFilters(extension)
         ExtensionEngine.LNREADER -> lnReaderEngine.getFilterList(extension)
         ExtensionEngine.CLOUDSTREAM -> FilterList()
     }
+
+    /** Native Aniyomi filters; empty for other engines. */
+    fun getAnimeFilterList(extension: ExtensionItem): AnimeFilterList =
+        if (extension.engine == ExtensionEngine.ANIYOMI) {
+            aniyomiEngine.getFilterList(extension)
+        } else {
+            AnimeFilterList(emptyList())
+        }
 
     fun getCloudStreamSections(extension: ExtensionItem): List<String> =
         if (extension.engine == ExtensionEngine.CLOUDSTREAM) cloudStreamEngine.getSectionNames(extension) else emptyList()
@@ -496,12 +643,57 @@ class ExtensionRepository @Inject constructor(
         query: String = "",
         mihonFilters: FilterList? = null,
         cloudStreamSectionIndex: Int? = null,
-        page: Int = 1
+        page: Int = 1,
+        animeFilters: AnimeFilterList? = null,
     ): Result<List<ExtensionCatalogCard>> {
         return when (extension.engine) {
             ExtensionEngine.MIHON -> mihonEngine.getCatalog(extension, filter, query, mihonFilters, page)
+            ExtensionEngine.TSUNDOKU -> tsundokuEngine.getCatalog(extension, filter, query, mihonFilters, page)
+            ExtensionEngine.ANIYOMI -> aniyomiEngine.getCatalog(
+                extension,
+                filter,
+                query,
+                animeFilters ?: mihonFilters?.let { aniyomiEngine.syncAdaptedFilters(extension, it) },
+                page,
+            )
             ExtensionEngine.CLOUDSTREAM -> cloudStreamEngine.getCatalog(extension, filter, query, cloudStreamSectionIndex, page)
             ExtensionEngine.LNREADER -> lnReaderEngine.getCatalog(extension, filter, query, mihonFilters, page)
+        }
+    }
+
+    /**
+     * Item 6 backend: searches every installed extension for [type] (all
+     * engines) with one query, grouped per extension with per-source errors.
+     * Fan-out mirrors the downloads page worker pool (bounded semaphore +
+     * async/awaitAll). Groups keep installed order (recommended, then name);
+     * empty groups are included so the UI can show "no results in X" or hide
+     * them. Blank query returns no groups.
+     */
+    suspend fun searchInstalledExtensions(
+        type: ExtensionType,
+        query: String,
+    ): List<ExtensionSearchGroup> {
+        val cleanQuery = query.trim()
+        if (cleanQuery.isBlank()) return emptyList()
+        val installed = getInstalledFor(type)
+        if (installed.isEmpty()) return emptyList()
+        val semaphore = Semaphore(6)
+        return coroutineScope {
+            installed.map { extension ->
+                async(Dispatchers.IO) {
+                    semaphore.withPermit {
+                        val result = getCatalog(extension, ExtensionFilterMode.CUSTOM, query = cleanQuery)
+                        ExtensionSearchGroup(
+                            extension = extension,
+                            cards = result.getOrNull().orEmpty(),
+                            error = result.exceptionOrNull()?.let { err ->
+                                (err as? ExtensionActionException)?.message
+                                    ?: friendlyExtensionError(err, "search ${extension.name}")
+                            },
+                        )
+                    }
+                }
+            }.awaitAll()
         }
     }
 
@@ -515,7 +707,14 @@ class ExtensionRepository @Inject constructor(
             fallbackTitle = extension.name,
             fallbackCover = null,
         ).map { it.items }
-        else -> mihonEngine.getChapterList(extension, mangaUrl)
+        ExtensionEngine.MIHON -> mihonEngine.getChapterList(extension, mangaUrl)
+        ExtensionEngine.TSUNDOKU -> tsundokuEngine.getChapterList(extension, mangaUrl)
+        ExtensionEngine.CLOUDSTREAM, ExtensionEngine.ANIYOMI -> Result.failure(
+            ExtensionActionException(
+                "${extension.name} is an anime source; it has episodes, not chapters.",
+                retryable = false,
+            )
+        )
     }.also { res ->
         res.getOrNull()?.let { list ->
             rememberChapterSequence(extension.name, list)
@@ -538,13 +737,31 @@ class ExtensionRepository @Inject constructor(
                 file.readText()
             }
         }
-        else -> lnReaderEngine.getChapterHtml(extension, chapterUrl)
+        extension.engine == ExtensionEngine.TSUNDOKU ->
+            tsundokuEngine.getChapterText(extension, chapterUrl)
+        extension.engine == ExtensionEngine.LNREADER ->
+            lnReaderEngine.getChapterHtml(extension, chapterUrl)
+        else -> Result.failure(
+            ExtensionActionException(
+                "${extension.name} is not a novel source, so it has no chapter text.",
+                retryable = false,
+            )
+        )
     }
 
     suspend fun getEpisodesForShow(
         extension: ExtensionItem,
         showUrl: String
-    ): Result<List<ExtensionMediaItem>> = cloudStreamEngine.getEpisodes(extension, showUrl).also { res ->
+    ): Result<List<ExtensionMediaItem>> = when (extension.engine) {
+        ExtensionEngine.CLOUDSTREAM -> cloudStreamEngine.getEpisodes(extension, showUrl)
+        ExtensionEngine.ANIYOMI -> aniyomiEngine.getEpisodes(extension, showUrl)
+        ExtensionEngine.MIHON, ExtensionEngine.TSUNDOKU, ExtensionEngine.LNREADER -> Result.failure(
+            ExtensionActionException(
+                "${extension.name} is not an anime source; it has chapters, not episodes.",
+                retryable = false,
+            )
+        )
+    }.also { res ->
         res.getOrNull()?.let { list ->
             rememberEpisodeSequence(extension, "", list)
         }
@@ -553,12 +770,35 @@ class ExtensionRepository @Inject constructor(
     suspend fun getPagesForChapter(
         extension: ExtensionItem,
         chapterUrl: String
-    ): Result<List<ExtensionPage>> = mihonEngine.getPageList(extension, chapterUrl)
+    ): Result<List<ExtensionPage>> = when (extension.engine) {
+        ExtensionEngine.MIHON -> mihonEngine.getPageList(extension, chapterUrl)
+        ExtensionEngine.TSUNDOKU, ExtensionEngine.LNREADER -> Result.failure(
+            ExtensionActionException(
+                "${extension.name} is a novel source; its chapters open in the novel reader, not as pages.",
+                retryable = false,
+            )
+        )
+        ExtensionEngine.CLOUDSTREAM, ExtensionEngine.ANIYOMI -> Result.failure(
+            ExtensionActionException(
+                "${extension.name} is an anime source; it has episodes, not pages.",
+                retryable = false,
+            )
+        )
+    }
 
     suspend fun loadStreamLinks(
         extension: ExtensionItem,
         episodeUrl: String
-    ): Result<List<ExtensionStreamLink>> = cloudStreamEngine.loadLinks(extension, episodeUrl).also { res ->
+    ): Result<List<ExtensionStreamLink>> = when (extension.engine) {
+        ExtensionEngine.CLOUDSTREAM -> cloudStreamEngine.loadLinks(extension, episodeUrl)
+        ExtensionEngine.ANIYOMI -> aniyomiEngine.loadStreamLinks(extension, episodeUrl)
+        ExtensionEngine.MIHON, ExtensionEngine.TSUNDOKU, ExtensionEngine.LNREADER -> Result.failure(
+            ExtensionActionException(
+                "${extension.name} is not an anime source, so it has no streams.",
+                retryable = false,
+            )
+        )
+    }.also { res ->
         res.getOrNull()?.let { links ->
             val current = _episodeSession.value
             val matchedEp = current.episodes.find { it.url == episodeUrl }
@@ -714,14 +954,22 @@ class ExtensionRepository @Inject constructor(
                 when (item.engine) {
                     ExtensionEngine.CLOUDSTREAM -> cloudStreamEngine.getBaseUrl(item)
                     ExtensionEngine.MIHON -> mihonEngine.getBaseUrl(item)
+                    ExtensionEngine.TSUNDOKU -> tsundokuEngine.getBaseUrl(item)
+                    ExtensionEngine.ANIYOMI -> aniyomiEngine.getBaseUrl(item)
                     ExtensionEngine.LNREADER -> lnReaderEngine.getBaseUrl(item)
                 }
             }.getOrNull()
         }
         val resolved = resolveExtensionUrl(effectiveBase, imageUrl) ?: return@withContext null
 
-        if (ext?.engine == ExtensionEngine.MIHON) {
-            mihonEngine.loadCoverBytes(ext, resolved)
+        if (ext != null) {
+            val sourceCoverBytes = when (ext.engine) {
+                ExtensionEngine.MIHON -> mihonEngine.loadCoverBytes(ext, resolved)
+                ExtensionEngine.TSUNDOKU -> tsundokuEngine.loadCoverBytes(ext, resolved)
+                ExtensionEngine.ANIYOMI -> aniyomiEngine.loadCoverBytes(ext, resolved)
+                ExtensionEngine.CLOUDSTREAM, ExtensionEngine.LNREADER -> null
+            }
+            sourceCoverBytes
                 ?.takeIf { looksLikeImageBytes(it, null) }
                 ?.let { return@withContext it }
         }
@@ -785,13 +1033,18 @@ class ExtensionRepository @Inject constructor(
             }
         }
         val ext = _extensions.value.find { it.id == extensionId } ?: return@withContext null
-        if (ext.engine == ExtensionEngine.MIHON) {
-            mihonEngine.loadExtensionIconBytes(ext)
-        } else null
+        when (ext.engine) {
+            ExtensionEngine.MIHON -> mihonEngine.loadExtensionIconBytes(ext)
+            ExtensionEngine.TSUNDOKU -> tsundokuEngine.loadExtensionIconBytes(ext)
+            ExtensionEngine.ANIYOMI -> aniyomiEngine.loadExtensionIconBytes(ext)
+            ExtensionEngine.CLOUDSTREAM, ExtensionEngine.LNREADER -> null
+        }
     }
 
     suspend fun getExtensionPreferences(item: ExtensionItem): List<ExtensionPreferenceItem> = when (item.engine) {
         ExtensionEngine.MIHON -> mihonEngine.readPreferences(item)
+        ExtensionEngine.TSUNDOKU -> tsundokuEngine.readPreferences(item)
+        ExtensionEngine.ANIYOMI -> aniyomiEngine.readPreferences(item)
         ExtensionEngine.LNREADER -> lnReaderEngine.getPreferences(item)
         ExtensionEngine.CLOUDSTREAM -> listOf(
             ExtensionPreferenceItem.Category("cs_source", "CloudStream Source"),
@@ -808,6 +1061,8 @@ class ExtensionRepository @Inject constructor(
     suspend fun updateExtensionPreference(item: ExtensionItem, prefKey: String, newValue: Any) {
         when (item.engine) {
             ExtensionEngine.MIHON -> mihonEngine.updatePreference(item, prefKey, newValue)
+            ExtensionEngine.TSUNDOKU -> tsundokuEngine.updatePreference(item, prefKey, newValue)
+            ExtensionEngine.ANIYOMI -> aniyomiEngine.updatePreference(item, prefKey, newValue)
             ExtensionEngine.LNREADER -> lnReaderEngine.updatePreference(item, prefKey, newValue)
             ExtensionEngine.CLOUDSTREAM -> {
                 if (prefKey == "main_url") {
@@ -820,18 +1075,22 @@ class ExtensionRepository @Inject constructor(
     fun openExtensionNativeSettings(item: ExtensionItem, activityContext: Context? = null): Boolean =
         when (item.engine) {
             ExtensionEngine.CLOUDSTREAM -> cloudStreamEngine.openPluginSettings(item, activityContext)
-            ExtensionEngine.MIHON, ExtensionEngine.LNREADER -> false
+            ExtensionEngine.MIHON, ExtensionEngine.TSUNDOKU,
+            ExtensionEngine.ANIYOMI, ExtensionEngine.LNREADER -> false
         }
 
     fun hasExtensionNativeSettings(item: ExtensionItem): Boolean =
         when (item.engine) {
             ExtensionEngine.CLOUDSTREAM -> cloudStreamEngine.hasPluginNativeSettings(item)
-            ExtensionEngine.MIHON, ExtensionEngine.LNREADER -> false
+            ExtensionEngine.MIHON, ExtensionEngine.TSUNDOKU,
+            ExtensionEngine.ANIYOMI, ExtensionEngine.LNREADER -> false
         }
 
     fun clearExtensionData(item: ExtensionItem, clearPrefs: Boolean = false) {
         when (item.engine) {
             ExtensionEngine.MIHON -> mihonEngine.clearSourceCookiesAndPrefs(item, clearPrefs)
+            ExtensionEngine.TSUNDOKU -> tsundokuEngine.clearSourceCookiesAndPrefs(item, clearPrefs)
+            ExtensionEngine.ANIYOMI -> aniyomiEngine.clearSourceCookiesAndPrefs(item, clearPrefs)
             ExtensionEngine.LNREADER -> lnReaderEngine.clearPluginStorage(item, clearPrefs)
             ExtensionEngine.CLOUDSTREAM -> {
                 if (clearPrefs) cloudStreamEngine.setCustomBaseUrl(item, null)
@@ -1107,7 +1366,7 @@ class ExtensionRepository @Inject constructor(
         val targetDir = File(rootDir, "Novel/$seriesSlug").apply { mkdirs() }
         val targetFile = File(targetDir, chFileName)
         runCatching {
-            val html = lnReaderEngine.getChapterHtml(extension, item.url).getOrThrow()
+            val html = getNovelChapterHtml(extension, item.url).getOrThrow()
             check(html.isNotBlank()) { "Chapter returned empty content" }
             targetFile.writeText(html)
             val bytes = targetFile.length()
@@ -1683,8 +1942,14 @@ class ExtensionRepository @Inject constructor(
         }
     }
 
+    /** Installed APK extensions across Mihon/Tsundoku/Aniyomi, by package name. */
+    private fun installedApkExtensions(): List<ExtensionItem> =
+        mihonEngine.getInstalledExtensions() +
+            tsundokuEngine.getInstalledExtensions() +
+            aniyomiEngine.getInstalledExtensions()
+
     private fun mergeDiscovered(discovered: List<ExtensionItem>) {
-        val installedPkgs = mihonEngine.getInstalledExtensions().associateBy { it.pkgName }
+        val installedPkgs = installedApkExtensions().associateBy { it.pkgName }
         val installedLn = lnReaderEngine.getInstalledExtensions().associateBy { it.id }
         val byId = _extensions.value.associateBy { it.id }.toMutableMap()
         val overrides = loadCategoryOverrides()
@@ -1692,7 +1957,8 @@ class ExtensionRepository @Inject constructor(
             val item = applyCategoryOverride(rawItem, overrides)
             val current = byId[item.id]
             val systemOrSandbox = when (item.engine) {
-                ExtensionEngine.MIHON -> installedPkgs[item.pkgName]
+                ExtensionEngine.MIHON, ExtensionEngine.TSUNDOKU, ExtensionEngine.ANIYOMI ->
+                    installedPkgs[item.pkgName]?.takeIf { it.engine == item.engine }
                 ExtensionEngine.LNREADER -> installedLn[item.id]
                 ExtensionEngine.CLOUDSTREAM -> null
             }
@@ -1732,13 +1998,34 @@ class ExtensionRepository @Inject constructor(
 
     private fun mergeWithSystemInstalled(saved: List<ExtensionItem>): List<ExtensionItem> {
         val byId = saved.associateBy { it.id }.toMutableMap()
-        val systemMihon = mihonEngine.getInstalledExtensions().associateBy { it.id }
+        val systemApk = installedApkExtensions().associateBy { it.id }
         val installedLn = lnReaderEngine.getInstalledExtensions().associateBy { it.id }
+        // Migration: older builds force-typed novel/anime APKs as mh_/MANGA.
+        // Drop such a saved entry when the same package is now claimed under
+        // its real engine/id, so it does not linger as a duplicate.
+        val claimedPkgs = systemApk.values.associateBy { it.pkgName }
         byId.keys.toList().forEach { id ->
             val existing = byId[id] ?: return@forEach
-            if ((existing.engine == ExtensionEngine.MIHON &&
+            val claimed = claimedPkgs[existing.pkgName]
+            if (claimed != null && claimed.id != id &&
+                existing.engine in setOf(
+                    ExtensionEngine.MIHON,
+                    ExtensionEngine.TSUNDOKU,
+                    ExtensionEngine.ANIYOMI,
+                )
+            ) {
+                byId.remove(id)
+            }
+        }
+        byId.keys.toList().forEach { id ->
+            val existing = byId[id] ?: return@forEach
+            if ((existing.engine in setOf(
+                    ExtensionEngine.MIHON,
+                    ExtensionEngine.TSUNDOKU,
+                    ExtensionEngine.ANIYOMI,
+                ) &&
                     existing.status != ExtensionStatus.AVAILABLE &&
-                    !systemMihon.containsKey(id)) ||
+                    !systemApk.containsKey(id)) ||
                 (existing.engine == ExtensionEngine.LNREADER &&
                     existing.status != ExtensionStatus.AVAILABLE &&
                     !installedLn.containsKey(id))
@@ -1749,7 +2036,7 @@ class ExtensionRepository @Inject constructor(
                 )
             }
         }
-        systemMihon.forEach { (id, pkgItem) ->
+        systemApk.forEach { (id, pkgItem) ->
             val existing = byId[id]
             byId[id] = if (existing == null) {
                 pkgItem

@@ -159,6 +159,7 @@ fun DiscoverScreen(
     onOpenExtensionSettings: () -> Unit = {},
     onOpenThemeSettings: () -> Unit = {},
     onOpenExtensionBrowse: (extensionId: String, extensionName: String, isAnime: Boolean) -> Unit = { _, _, _ -> },
+    onOpenExtensionGlobalSearch: (com.anisync.android.extension.ExtensionType) -> Unit = {},
     onSearchAction: (DiscoverSearchAction) -> Unit,
     viewModel: DiscoverViewModel = hiltViewModel(),
     sharedTransitionScope: SharedTransitionScope? = null,
@@ -248,6 +249,17 @@ fun DiscoverScreen(
                     )
                 },
                 onOpenSettings = onOpenExtensionSettings,
+                onOpenGlobalSearch = {
+                    onOpenExtensionGlobalSearch(
+                        when (activeContentMode) {
+                            com.anisync.android.extension.AppContentMode.MANGA ->
+                                com.anisync.android.extension.ExtensionType.MANGA
+                            com.anisync.android.extension.AppContentMode.NOVEL ->
+                                com.anisync.android.extension.ExtensionType.NOVEL
+                            else -> com.anisync.android.extension.ExtensionType.ANIME
+                        }
+                    )
+                },
                 modifier = Modifier.padding(top = paddingValues.calculateTopPadding())
             )
         } else {

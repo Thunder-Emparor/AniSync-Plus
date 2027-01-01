@@ -48,6 +48,81 @@ import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.coroutineContext
 
+/** Which APK-extension ecosystem an index entry / installed package belongs to. */
+internal enum class ApkExtensionKind {
+    MANGA, NOVEL, ANIME;
+
+    val type: ExtensionType
+        get() = when (this) {
+            MANGA -> ExtensionType.MANGA
+            NOVEL -> ExtensionType.NOVEL
+            ANIME -> ExtensionType.ANIME
+        }
+
+    val engine: ExtensionEngine
+        get() = when (this) {
+            MANGA -> ExtensionEngine.MIHON
+            NOVEL -> ExtensionEngine.TSUNDOKU
+            ANIME -> ExtensionEngine.ANIYOMI
+        }
+
+    val idPrefix: String
+        get() = when (this) {
+            MANGA -> "mh_"
+            NOVEL -> "ts_"
+            ANIME -> "an_"
+        }
+}
+
+/**
+ * Per-ecosystem parameters for [MihonExtensionEngine]. Mihon (manga), Tsundoku
+ * (novel) and the APK mechanics behind Aniyomi (anime) share repo-index
+ * parsing, sandbox install, classloading, icon extraction and preference
+ * rendering; they differ only in these values. Novel sources are literally
+ * Mihon `CatalogueSource`s whose chapters resolve to text, so Tsundoku is a
+ * second instance of this class; Aniyomi wraps an instance configured with
+ * [ANIYOMI] for APK mechanics and adds its own anime source logic.
+ *
+ * Multi-source APKs: first-source-only, matching existing Mihon behaviour
+ * (v1 parity for all three ecosystems; extra language variants in one APK are
+ * not surfaced).
+ */
+internal data class ApkExtensionConfig(
+    val kind: ApkExtensionKind,
+    val sandboxSubdir: String,
+    val metadataNamespace: String,
+    val feature: String,
+    /** NovelSourcery's legacy `index.min.json` is a 2-entry "outdated app" stub: never use it. */
+    val allowLegacyMinIndex: Boolean = true,
+) {
+    val type: ExtensionType get() = kind.type
+    val engine: ExtensionEngine get() = kind.engine
+    val idPrefix: String get() = kind.idPrefix
+    val displayName: String get() = engine.displayName
+
+    companion object {
+        val MIHON = ApkExtensionConfig(
+            kind = ApkExtensionKind.MANGA,
+            sandboxSubdir = "mihon",
+            metadataNamespace = "tachiyomi.extension",
+            feature = "tachiyomi.extension",
+        )
+        val TSUNDOKU = ApkExtensionConfig(
+            kind = ApkExtensionKind.NOVEL,
+            sandboxSubdir = "tsundoku",
+            metadataNamespace = "tachiyomi.novelextension",
+            feature = "tachiyomi.novelextension",
+            allowLegacyMinIndex = false,
+        )
+        val ANIYOMI = ApkExtensionConfig(
+            kind = ApkExtensionKind.ANIME,
+            sandboxSubdir = "aniyomi",
+            metadataNamespace = "tachiyomi.animeextension",
+            feature = "tachiyomi.animeextension",
+        )
+    }
+}
+
 /**
  * Real Mihon (Tachiyomi) extension engine with Yugen-style Internal APK Sandboxing:
  * - Parses real `index.json` (Keiyoushi) & `index.min.json` (legacy) & `index.pb` sibling manifests.
@@ -56,13 +131,32 @@ import kotlin.coroutines.coroutineContext
  *   directly with `ChildFirstPathClassLoader` without touching OS app drawer.
  * - System Mode: detects installed `tachiyomi.extension` packages via PackageManager (`<queries>` + `QUERY_ALL_PACKAGES`).
  * - Registers global `Injekt` dependencies (`Application`, `NetworkHelper`, `Json`, `PreferenceStore`) before source init.
+ *
+ * Parameterised by [config]: the default instance is Mihon/manga; a second
+ * instance with [ApkExtensionConfig.TSUNDOKU] serves Tsundoku novel
+ * extensions (same `CatalogueSource` API + `fetchPageText`), and
+ * [AniyomiExtensionEngine] wraps an [ApkExtensionConfig.ANIYOMI] instance for
+ * anime APK mechanics. Index entries and installed APKs are classified by
+ * package prefix / `isNovel` / manifest feature, so a novel or anime APK is
+ * never force-typed as manga (the old behaviour) regardless of which instance
+ * fetched or scanned it.
  */
 class MihonExtensionEngine(
     private val context: Context,
     private val httpClient: OkHttpClient,
-    private val json: Json
+    private val json: Json,
+    internal val config: ApkExtensionConfig = ApkExtensionConfig.MIHON
 ) {
-    private val sandboxDir = File(context.filesDir, "extensions/mihon").apply { mkdirs() }
+    private val sandboxDir = File(context.filesDir, "extensions/${config.sandboxSubdir}").apply { mkdirs() }
+
+    /**
+     * Pre-Tsundoku/Aniyomi builds sandboxed every APK under `extensions/mihon`,
+     * including novel/anime ones they mis-typed as manga. Non-Mihon instances
+     * still scan/resolve/uninstall from there so those installs keep working.
+     */
+    private val legacySandboxDir: File?
+        get() = if (config.sandboxSubdir == "mihon") null
+        else File(context.filesDir, "extensions/mihon")
     private val systemApkCacheDir = File(context.externalCacheDir ?: context.cacheDir, "apk").apply { mkdirs() }
     private val loadedSources = ConcurrentHashMap<String, LoadedMihonExtension>()
 
@@ -79,18 +173,32 @@ class MihonExtensionEngine(
     suspend fun fetchRepository(repoUrl: String): Result<List<ExtensionItem>> = withContext(Dispatchers.IO) {
         runCatching {
             val trimmed = repoUrl.trim().trimEnd('/')
-            val candidates = when {
-                trimmed.endsWith("index.pb", ignoreCase = true) -> listOf(
-                    trimmed.removeSuffix("index.pb") + "index.json",
-                    trimmed.removeSuffix("index.pb") + "index.min.json"
+            // Canonical Tsundoku URL form github.com/<o>/<r>/raw/<branch>/index.pb
+            // must become a raw file URL before sibling-index candidates are built.
+            val normalized = normalizeGithubRawRepoUrl(trimmed)
+            if (!config.allowLegacyMinIndex && normalized.endsWith("index.min.json", ignoreCase = true)) {
+                throw ExtensionActionException(
+                    "That link is the legacy index, which only contains an \"outdated app\" " +
+                        "placeholder for ${config.displayName} repositories. Use the repository's " +
+                        "index.pb link instead.",
+                    retryable = false,
                 )
-                trimmed.endsWith(".pb", ignoreCase = true) -> listOf(
-                    trimmed.substringBeforeLast('/') + "/index.json",
-                    trimmed.substringBeforeLast('/') + "/index.min.json"
-                )
-                trimmed.endsWith(".json", ignoreCase = true) -> listOf(trimmed)
-                else -> listOf("$trimmed/index.json", "$trimmed/index.min.json")
             }
+            val allCandidates = when {
+                normalized.endsWith("index.pb", ignoreCase = true) -> listOf(
+                    normalized.removeSuffix("index.pb") + "index.json",
+                    normalized.removeSuffix("index.pb") + "index.min.json"
+                )
+                normalized.endsWith(".pb", ignoreCase = true) -> listOf(
+                    normalized.substringBeforeLast('/') + "/index.json",
+                    normalized.substringBeforeLast('/') + "/index.min.json"
+                )
+                normalized.endsWith(".json", ignoreCase = true) -> listOf(normalized)
+                else -> listOf("$normalized/index.json", "$normalized/index.min.json")
+            }
+            // Tsundoku: index.json twin or a clear error — never the stub index.min.json.
+            val candidates = if (config.allowLegacyMinIndex) allCandidates
+            else allCandidates.filterNot { it.endsWith("index.min.json", ignoreCase = true) }
 
             // Repo indexes are repository *files*, so real mirrors exist for them
             // (github.com/.../raw/... == raw.githubusercontent.com/... == jsDelivr gh).
@@ -126,7 +234,7 @@ class MihonExtensionEngine(
                                     resolvedUrl = candidate
                                 } else {
                                     lastFailure = ExtensionActionException(
-                                        "That repository link didn't return a Mihon extension index. " +
+                                        "That repository link didn't return a ${config.displayName} extension index. " +
                                             "Check the link and tap Retry.",
                                         retryable = true,
                                     )
@@ -146,12 +254,12 @@ class MihonExtensionEngine(
 
             val jsonText = raw ?: throw (lastFailure?.let {
                 ExtensionActionException(
-                    friendlyExtensionError(it, "load the Mihon repository"),
+                    friendlyExtensionError(it, "load the ${config.displayName} repository"),
                     retryable = isRetryableNetworkFailure(it),
                     cause = it,
                 )
             } ?: ExtensionActionException(
-                "Couldn't load the Mihon repository (server replied ${lastHttpCode ?: "with an error"}). " +
+                "Couldn't load the ${config.displayName} repository (server replied ${lastHttpCode ?: "with an error"}). " +
                     "Check the repository link, then tap Retry.",
                 retryable = true,
             ))
@@ -160,6 +268,11 @@ class MihonExtensionEngine(
             val root = json.parseToJsonElement(jsonText)
 
             if (root is JsonObject) {
+                // Store signing key (SHA-256 cert fingerprint, hex): remembered per
+                // repo URL so install can verify the downloaded APK against it.
+                root["signingKey"]?.jsonPrimitive?.content
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { rememberSigningKey(trimmed, it) }
                 val extArray = root["extensionList"]
                     ?.jsonObject
                     ?.get("extensions")
@@ -168,8 +281,12 @@ class MihonExtensionEngine(
                 extArray.mapNotNull { element ->
                     val obj = element.jsonObject
                     val pkg = obj["packageName"]?.jsonPrimitive?.content ?: return@mapNotNull null
+                    // Torrent extensions need a torrent client the app does not
+                    // ship: filtered from the catalog entirely (clear-error path
+                    // also exists at install/stream time for system-installed ones).
+                    if (obj["isTorrent"]?.jsonPrimitive?.content == "true") return@mapNotNull null
                     val rawName = obj["name"]?.jsonPrimitive?.content ?: pkg
-                    val name = rawName.removePrefix("Tachiyomi: ").removePrefix("Mihon: ").removePrefix("Aniyomi: ")
+                    val name = stripExtensionNamePrefix(rawName)
                     val resources = obj["resources"]?.jsonObject
                     val apkUrl = resources?.get("apkUrl")?.jsonPrimitive?.content ?: return@mapNotNull null
                     val iconUrl = resources["iconUrl"]?.jsonPrimitive?.content
@@ -184,14 +301,23 @@ class MihonExtensionEngine(
                         ?.content
                         ?.uppercase()
                         ?: "MULTI"
-                    val nsfw = obj["contentWarning"]?.jsonPrimitive?.content
-                        ?.contains("ADULT", ignoreCase = true) == true
+                    // contentWarning enum: CONTENT_WARNING_SAFE / _MIXED / _NSFW
+                    // (protobuf-JSON string; numeric 1/2/3 in some indexes).
+                    // Only NSFW is adult-gated, matching upstream: MIXED stays
+                    // visible. (Previously only a literal "ADULT" matched, so
+                    // MIXED and NSFW store entries both came through as safe.)
+                    val warning = obj["contentWarning"]?.jsonPrimitive?.content.orEmpty()
+                    val nsfw = warning.contains("NSFW", ignoreCase = true) ||
+                        warning.contains("ADULT", ignoreCase = true) ||
+                        warning == "3"
+                    val isNovel = obj["isNovel"]?.jsonPrimitive?.content == "true"
+                    val kind = classifyIndexEntry(pkg, isNovel)
                     ExtensionItem(
-                        id = "mh_$pkg",
+                        id = "${kind.idPrefix}$pkg",
                         name = name,
                         pkgName = pkg,
-                        type = ExtensionType.MANGA,
-                        engine = ExtensionEngine.MIHON,
+                        type = kind.type,
+                        engine = kind.engine,
                         language = lang,
                         version = "v$version",
                         latestVersion = "v$version",
@@ -205,11 +331,31 @@ class MihonExtensionEngine(
                     )
                 }
             } else {
-                root.jsonArray.mapNotNull { element ->
+                val legacyArray = root.jsonArray
+                // NovelSourcery's legacy index is a 2-entry placeholder
+                // ("Outdated App" / "Update to ...") aimed at old clients.
+                // Never surface it as a real catalog, whichever engine fetched
+                // it (sniffing goes through the Mihon instance).
+                val legacyNames = legacyArray.mapNotNull {
+                    runCatching { it.jsonObject["name"]?.jsonPrimitive?.content }.getOrNull()
+                }
+                if (legacyNames.isNotEmpty() && legacyNames.all { name ->
+                        name.equals("Outdated App", ignoreCase = true) ||
+                            name.startsWith("Update to ", ignoreCase = true)
+                    }
+                ) {
+                    throw ExtensionActionException(
+                        "That repository link returned an \"outdated app\" placeholder index " +
+                            "instead of real extensions. Use the repository's index.pb link instead.",
+                        retryable = false,
+                    )
+                }
+                legacyArray.mapNotNull { element ->
                     val obj = element.jsonObject
                     val pkg = obj["pkg"]?.jsonPrimitive?.content ?: return@mapNotNull null
+                    if (obj["torrent"]?.jsonPrimitive?.content == "1") return@mapNotNull null
                     val rawName = obj["name"]?.jsonPrimitive?.content ?: pkg
-                    val name = rawName.removePrefix("Tachiyomi: ").removePrefix("Mihon: ").removePrefix("Aniyomi: ")
+                    val name = stripExtensionNamePrefix(rawName)
                     val apk = obj["apk"]?.jsonPrimitive?.content ?: return@mapNotNull null
                     val version = obj["version"]?.jsonPrimitive?.content ?: "1.0"
                     val code = obj["code"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
@@ -218,12 +364,17 @@ class MihonExtensionEngine(
                     val sourcesCount = obj["sources"]?.jsonArray?.size ?: 1
                     val downloadUrl = if (apk.startsWith("http")) apk else "$repoBase/apk/$apk"
                     val iconUrl = "$repoBase/icon/$pkg.png"
+                    val kind = classifyIndexEntry(
+                        pkg,
+                        obj["isNovel"]?.jsonPrimitive?.content == "true" ||
+                            obj["novel"]?.jsonPrimitive?.content == "1",
+                    )
                     ExtensionItem(
-                        id = "mh_$pkg",
+                        id = "${kind.idPrefix}$pkg",
                         name = name,
                         pkgName = pkg,
-                        type = ExtensionType.MANGA,
-                        engine = ExtensionEngine.MIHON,
+                        type = kind.type,
+                        engine = kind.engine,
                         language = lang,
                         version = "v$version",
                         latestVersion = "v$version",
@@ -241,73 +392,76 @@ class MihonExtensionEngine(
     }
 
     /**
-     * Combines both Yugen-style internal Sandboxed APKs (`filesDir/extensions/mihon/<pkg>.apk`)
-     * and OS-installed `tachiyomi.extension` APKs from PackageManager.
+     * Combines both Yugen-style internal Sandboxed APKs
+     * (`filesDir/extensions/<sandboxSubdir>/<pkg>.apk`, plus the legacy
+     * `extensions/mihon` dir for non-Mihon configs) and OS-installed extension
+     * APKs from PackageManager. Only packages classifying as this instance's
+     * [ApkExtensionConfig.kind] are claimed: a `tachiyomi.novelextension` APK
+     * is Tsundoku/NOVEL and a `tachiyomi.animeextension` APK is Aniyomi/ANIME,
+     * never force-typed MANGA/MIHON as before.
      */
-    fun getInstalledExtensions(): List<ExtensionItem> {
+    fun getInstalledExtensions(forceRescanSystem: Boolean = false): List<ExtensionItem> {
         val pm = context.packageManager
         val result = linkedMapOf<String, ExtensionItem>()
 
-        // 1. Scan Yugen-style Sandboxed internal APKs first
-        sandboxDir.listFiles()
-            ?.filter { it.isFile && it.extension.equals("apk", ignoreCase = true) }
-            ?.forEach { file ->
-                if (file.canWrite()) file.setReadOnly()
-                @Suppress("DEPRECATION")
-                val pkgInfo = pm.getPackageArchiveInfo(
-                    file.absolutePath,
-                    PackageManager.GET_META_DATA or PackageManager.GET_CONFIGURATIONS
-                ) ?: return@forEach
-                pkgInfo.applicationInfo?.apply {
-                    sourceDir = file.absolutePath
-                    publicSourceDir = file.absolutePath
+        // 1. Scan Yugen-style Sandboxed internal APKs first (own dir wins over legacy)
+        listOfNotNull(sandboxDir, legacySandboxDir).forEach { dir ->
+            dir.listFiles()
+                ?.filter { it.isFile && it.extension.equals("apk", ignoreCase = true) }
+                ?.forEach { file ->
+                    if (file.canWrite()) file.setReadOnly()
+                    @Suppress("DEPRECATION")
+                    val pkgInfo = pm.getPackageArchiveInfo(
+                        file.absolutePath,
+                        PackageManager.GET_META_DATA or PackageManager.GET_CONFIGURATIONS
+                    ) ?: return@forEach
+                    pkgInfo.applicationInfo?.apply {
+                        sourceDir = file.absolutePath
+                        publicSourceDir = file.absolutePath
+                    }
+                    if (classifyPackage(pkgInfo) != config.kind) return@forEach
+                    if (result.containsKey(pkgInfo.packageName)) return@forEach
+                    val appInfo = pkgInfo.applicationInfo ?: return@forEach
+                    val label = stripExtensionNamePrefix(
+                        runCatching { appInfo.loadLabel(pm).toString() }.getOrDefault(pkgInfo.packageName)
+                    )
+                    val meta = appInfo.metaData
+                    result[pkgInfo.packageName] = ExtensionItem(
+                        id = "${config.idPrefix}${pkgInfo.packageName}",
+                        name = label,
+                        pkgName = pkgInfo.packageName,
+                        type = config.type,
+                        engine = config.engine,
+                        language = extractLanguage(pkgInfo.packageName),
+                        version = "v${pkgInfo.versionName ?: "1.0"}",
+                        latestVersion = "v${pkgInfo.versionName ?: "1.0"}",
+                        versionCode = PackageInfoCompat.getLongVersionCode(pkgInfo),
+                        status = ExtensionStatus.INSTALLED,
+                        installMode = ExtensionInstallMode.SANDBOXED,
+                        localPath = file.absolutePath,
+                        sourceClass = readSourceClass(meta),
+                        isNsfw = readNsfw(meta)
+                    )
                 }
-                if (!isExtensionPackageInfo(pkgInfo)) return@forEach
-                val appInfo = pkgInfo.applicationInfo ?: return@forEach
-                val label = runCatching { appInfo.loadLabel(pm).toString() }.getOrDefault(pkgInfo.packageName)
-                    .removePrefix("Tachiyomi: ").removePrefix("Mihon: ").removePrefix("Aniyomi: ")
-                val meta = appInfo.metaData
-                val sourceClass = readSourceClass(meta)
-                result[pkgInfo.packageName] = ExtensionItem(
-                    id = "mh_${pkgInfo.packageName}",
-                    name = label,
-                    pkgName = pkgInfo.packageName,
-                    type = ExtensionType.MANGA,
-                    engine = ExtensionEngine.MIHON,
-                    language = extractLanguage(pkgInfo.packageName),
-                    version = "v${pkgInfo.versionName ?: "1.0"}",
-                    latestVersion = "v${pkgInfo.versionName ?: "1.0"}",
-                    versionCode = PackageInfoCompat.getLongVersionCode(pkgInfo),
-                    status = ExtensionStatus.INSTALLED,
-                    installMode = ExtensionInstallMode.SANDBOXED,
-                    localPath = file.absolutePath,
-                    sourceClass = sourceClass,
-                    isNsfw = readNsfw(meta)
-                )
-            }
-
-        // 2. Scan system-installed packages via PackageManager
-        val flags = PackageManager.GET_CONFIGURATIONS or PackageManager.GET_META_DATA
-        val packages: List<PackageInfo> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            pm.getInstalledPackages(PackageManager.PackageInfoFlags.of(flags.toLong()))
-        } else {
-            @Suppress("DEPRECATION")
-            pm.getInstalledPackages(flags)
         }
-        packages.forEach { pkgInfo ->
-            if (!isExtensionPackageInfo(pkgInfo)) return@forEach
+
+        // 2. Scan system-installed packages via PackageManager (shared short-TTL
+        // cache: three engine instances would otherwise each pay a full scan).
+        systemPackages(context, forceRescanSystem).forEach { pkgInfo ->
+            if (classifyPackage(pkgInfo) != config.kind) return@forEach
             val appInfo = pkgInfo.applicationInfo ?: return@forEach
             val pkg = pkgInfo.packageName
             if (result.containsKey(pkg)) return@forEach // Prefer sandboxed copy if both present
-            val label = runCatching { appInfo.loadLabel(pm).toString() }.getOrDefault(pkg)
-                .removePrefix("Tachiyomi: ").removePrefix("Mihon: ").removePrefix("Aniyomi: ")
+            val label = stripExtensionNamePrefix(
+                runCatching { appInfo.loadLabel(pm).toString() }.getOrDefault(pkg)
+            )
             val meta = appInfo.metaData
             result[pkg] = ExtensionItem(
-                id = "mh_$pkg",
+                id = "${config.idPrefix}$pkg",
                 name = label,
                 pkgName = pkg,
-                type = ExtensionType.MANGA,
-                engine = ExtensionEngine.MIHON,
+                type = config.type,
+                engine = config.engine,
                 language = extractLanguage(pkg),
                 version = "v${pkgInfo.versionName ?: "1.0"}",
                 latestVersion = "v${pkgInfo.versionName ?: "1.0"}",
@@ -574,9 +728,31 @@ class MihonExtensionEngine(
                 "Tap Retry to download it again.",
             retryable = true,
         )
-        if (!isExtensionPackageInfo(pkgInfo)) {
+        val kind = classifyPackage(pkgInfo)
+        if (kind == null) {
             throw ExtensionActionException(
-                "${item.name} isn't a valid Mihon extension package, so it wasn't installed.",
+                "${item.name} isn't a valid ${config.displayName} extension package, so it wasn't installed.",
+                retryable = false,
+            )
+        }
+        val expectedKind = when (item.engine) {
+            ExtensionEngine.MIHON -> ApkExtensionKind.MANGA
+            ExtensionEngine.TSUNDOKU -> ApkExtensionKind.NOVEL
+            ExtensionEngine.ANIYOMI -> ApkExtensionKind.ANIME
+            else -> kind
+        }
+        if (kind != expectedKind) {
+            throw ExtensionActionException(
+                "${item.name} is a ${kind.engine.displayName} extension, not " +
+                    "${expectedKind.engine.displayName}, so it wasn't installed here. " +
+                    "Sync the repository, then tap Retry.",
+                retryable = true,
+            )
+        }
+        if (isTorrentPackage(pkgInfo.applicationInfo?.metaData)) {
+            throw ExtensionActionException(
+                "${item.name} is a torrent extension, which AniSync Plus can't play " +
+                    "(no torrent client), so it wasn't installed.",
                 retryable = false,
             )
         }
@@ -587,16 +763,82 @@ class MihonExtensionEngine(
                 retryable = true,
             )
         }
+        // Signing-key check: when the store index published a signingKey for
+        // this repo (remembered at fetch time), the APK's signing certificate
+        // SHA-256 must match it. Skipped only when no key is known (repo added
+        // before this check existed and not refreshed since, or legacy index
+        // without a key) or the cert cannot be read on this Android version.
+        val expectedKey = signingKeyFor(item.repoUrl)
+        if (!expectedKey.isNullOrBlank()) {
+            val actualKey = apkSigningCertSha256(file)
+            if (actualKey != null &&
+                !actualKey.equals(expectedKey.replace(":", "").replace(" ", ""), ignoreCase = true)
+            ) {
+                throw ExtensionActionException(
+                    "${item.name} isn't signed with the repository's published signing key, " +
+                        "so it wasn't installed.",
+                    retryable = false,
+                )
+            }
+        }
         return pkgInfo
     }
 
+    private fun rememberSigningKey(repoUrl: String, signingKey: String) {
+        runCatching {
+            context.getSharedPreferences(SIGNING_KEYS_PREFS, Context.MODE_PRIVATE)
+                .edit().putString(repoUrl, signingKey.trim()).apply()
+        }
+    }
+
+    private fun signingKeyFor(repoUrl: String): String? {
+        if (repoUrl.isBlank()) return null
+        return runCatching {
+            context.getSharedPreferences(SIGNING_KEYS_PREFS, Context.MODE_PRIVATE)
+                .getString(repoUrl, null)
+        }.getOrNull()
+    }
+
+    /** SHA-256 hex of the APK's first signing certificate, or null if unreadable. */
+    private fun apkSigningCertSha256(file: File): String? = runCatching {
+        val pm = context.packageManager
+        val certBytes: ByteArray? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            @Suppress("DEPRECATION")
+            val info = pm.getPackageArchiveInfo(
+                file.absolutePath,
+                PackageManager.GET_SIGNING_CERTIFICATES,
+            )
+            info?.signingInfo?.signingCertificateHistory?.firstOrNull()?.toByteArray()
+        } else {
+            @Suppress("DEPRECATION")
+            val info = pm.getPackageArchiveInfo(
+                file.absolutePath,
+                PackageManager.GET_SIGNATURES,
+            )
+            @Suppress("DEPRECATION")
+            info?.signatures?.firstOrNull()?.toByteArray()
+        }
+        certBytes?.let { bytes ->
+            java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+                .joinToString("") { "%02x".format(it) }
+        }
+    }.getOrNull()
+
     fun uninstallExtension(item: ExtensionItem): Boolean {
-        val pkg = item.pkgName.ifBlank { item.id.removePrefix("mh_") }
+        val pkg = packageNameFor(item)
         loadedSources.remove(pkg)
-        val sandboxFile = File(sandboxDir, "${pkg.replace(Regex("[^a-zA-Z0-9._-]"), "_")}.apk")
-        if (item.installMode == ExtensionInstallMode.SANDBOXED || sandboxFile.exists()) {
-            sandboxFile.setWritable(true)
-            return sandboxFile.delete()
+        val fileName = "${pkg.replace(Regex("[^a-zA-Z0-9._-]"), "_")}.apk"
+        val sandboxFile = File(sandboxDir, fileName)
+        val legacyFile = legacySandboxDir?.let { File(it, fileName) }
+        val existing = when {
+            sandboxFile.exists() -> sandboxFile
+            legacyFile?.exists() == true -> legacyFile
+            else -> null
+        }
+        if (item.installMode == ExtensionInstallMode.SANDBOXED || existing != null) {
+            val target = existing ?: sandboxFile
+            target.setWritable(true)
+            return target.delete()
         }
         val intent = Intent(Intent.ACTION_DELETE).apply {
             data = android.net.Uri.parse("package:$pkg")
@@ -612,39 +854,70 @@ class MihonExtensionEngine(
         }
     }
 
+    /** Package name for [item], tolerating any engine id prefix (`mh_`/`ts_`/`an_`). */
+    internal fun packageNameFor(item: ExtensionItem): String =
+        item.pkgName.ifBlank { item.id.substringAfter('_', item.id) }
+
     /**
-     * Instantiates the real [CatalogueSource] from either a private sandboxed APK or
-     * a system-installed extension APK, ensuring Injekt dependencies are registered first.
+     * Instantiates the extension's entry class (first listed class only —
+     * multi-source APKs surface their first source, v1 parity) from a
+     * sandboxed or system-installed APK. Returns the raw instance: a
+     * `CatalogueSource`/`SourceFactory` for Mihon/Tsundoku, an
+     * `AnimeCatalogueSource`/`AnimeSourceFactory` for Aniyomi.
      */
-    fun loadSource(item: ExtensionItem): CatalogueSource {
+    internal fun instantiateExtension(item: ExtensionItem): Any {
         AniSyncInjektBridge.ensureInitialized(context, httpClient)
-        val pkg = item.pkgName.ifBlank { item.id.removePrefix("mh_") }
+        val pkg = packageNameFor(item)
         val apkPath = resolveApkPath(item, pkg)
-        loadedSources[pkg]?.takeIf { it.apkPath == apkPath }?.let { return it.primarySource }
 
         val pm = context.packageManager
         @Suppress("DEPRECATION")
         val pkgInfo = pm.getPackageArchiveInfo(
             apkPath,
             PackageManager.GET_META_DATA or PackageManager.GET_CONFIGURATIONS
-        ) ?: error("Unable to read Mihon APK metadata at $apkPath")
+        ) ?: error("Unable to read ${config.displayName} APK metadata at $apkPath")
         val appInfo: ApplicationInfo = pkgInfo.applicationInfo
             ?: error("Missing ApplicationInfo in $apkPath")
         appInfo.sourceDir = apkPath
         appInfo.publicSourceDir = apkPath
 
         val rawClasses = item.sourceClass.ifBlank { readSourceClass(appInfo.metaData) }
-        check(rawClasses.isNotBlank()) { "Extension ${item.name} has no $METADATA_SOURCE_CLASS metadata" }
+        check(rawClasses.isNotBlank()) {
+            "Extension ${item.name} has no ${config.metadataNamespace}.class metadata"
+        }
 
         val fullClassName = rawClasses.split(';', ':', ',')
             .map { it.trim() }
             .firstOrNull { it.isNotEmpty() }
-            ?.let { name -> if (name.startsWith(".")) "$pkg$name" else name }
+            ?.let { name ->
+                when {
+                    name.startsWith(".") -> "$pkg$name"
+                    // Tsundoku loader fallback for its own package prefix.
+                    name.startsWith("app.tsundoku.extension.") ->
+                        "eu.kanade.tachiyomi.extension." + name.removePrefix("app.tsundoku.extension.")
+                    else -> name
+                }
+            }
             ?: error("No valid source class in $rawClasses")
 
         val loader = ChildFirstPathClassLoader(apkPath, appInfo.nativeLibraryDir, context.classLoader)
         val cls = Class.forName(fullClassName, false, loader)
-        val instance = cls.getDeclaredConstructor().newInstance()
+        return cls.getDeclaredConstructor().newInstance()
+    }
+
+    /** APK path [instantiateExtension] would load for [item]; used as a cache key. */
+    internal fun apkPathFor(item: ExtensionItem): String =
+        resolveApkPath(item, packageNameFor(item))
+
+    /**
+     * Instantiates the real [CatalogueSource] from either a private sandboxed APK or
+     * a system-installed extension APK, ensuring Injekt dependencies are registered first.
+     */
+    fun loadSource(item: ExtensionItem): CatalogueSource {
+        val pkg = packageNameFor(item)
+        val apkPath = apkPathFor(item)
+        loadedSources[pkg]?.takeIf { it.apkPath == apkPath }?.let { return it.primarySource }
+        val instance = instantiateExtension(item)
         val resolved = when (instance) {
             is SourceFactory -> instance.createSources().firstOrNull() as? CatalogueSource
                 ?: error("${item.name} SourceFactory produced no CatalogueSource")
@@ -748,7 +1021,7 @@ class MihonExtensionEngine(
                 SManga.COMPLETED -> "Completed"
                 SManga.ON_HIATUS -> "Hiatus"
                 SManga.CANCELLED -> "Cancelled"
-                else -> "Manga"
+                else -> if (config.type == ExtensionType.NOVEL) "Novel" else "Manga"
             }
             val resolvedTitle = runCatching { details.title }.getOrDefault("")
                 .takeIf { it.isNotBlank() } ?: fallbackTitle
@@ -840,6 +1113,12 @@ class MihonExtensionEngine(
         withContext(Dispatchers.IO) {
             runCatching {
                 val source = loadSource(item)
+                if (source.isNovelSource || config.kind == ApkExtensionKind.NOVEL) {
+                    throw ExtensionActionException(
+                        "${item.name} is a novel source; its chapters open in the novel reader, not as pages.",
+                        retryable = false,
+                    )
+                }
                 val httpSrc = source as? HttpSource
                 val cachedChapter = chapterMemoCache["${item.id}|$chapterUrl"]
                 val schapter = SChapter.create().apply {
@@ -882,6 +1161,46 @@ class MihonExtensionEngine(
                         userAgent = hdrs?.get("User-Agent") ?: ExtensionMediaItem.DEFAULT_USER_AGENT
                     )
                 }
+            }
+        }
+
+    /**
+     * Tsundoku novel chapter body as HTML for the novel reader.
+     * Flow mirrors Tsundoku: `getPageList(chapter)` yields (typically) one
+     * page, then `fetchPageText(page)` returns its text — HTML from some
+     * sources, plain text from others. Inline `page.text` (set by sources
+     * that embed the body in the page list) is honoured when fetch is
+     * unsupported/empty. Plain text is normalised to HTML paragraphs.
+     */
+    suspend fun getChapterText(item: ExtensionItem, chapterUrl: String): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val source = loadSource(item)
+                check(source.isNovelSource || config.kind == ApkExtensionKind.NOVEL) {
+                    "${item.name} is not a novel source"
+                }
+                val cachedChapter = chapterMemoCache["${item.id}|$chapterUrl"]
+                val schapter = SChapter.create().apply {
+                    url = chapterUrl
+                    if (cachedChapter != null) {
+                        copyFrom(cachedChapter)
+                        memo = cachedChapter.memo
+                    } else {
+                        name = ""
+                    }
+                }
+                @Suppress("DEPRECATION")
+                val pages = runCatching { source.getPageList(schapter) }.getOrDefault(emptyList())
+                val page = pages.firstOrNull() ?: Page(index = 0, url = chapterUrl)
+                val fetched = runCatching { source.fetchPageText(page) }.getOrNull()
+                val rawText = fetched?.takeIf { it.isNotBlank() }
+                    ?: page.text?.takeIf { it.isNotBlank() }
+                    ?: pages.firstNotNullOfOrNull { it.text?.takeIf { t -> t.isNotBlank() } }
+                    ?: throw ExtensionActionException(
+                        "${item.name} returned no text for this chapter. Tap Retry to try again.",
+                        retryable = true,
+                    )
+                normalizeNovelTextToHtml(rawText)
             }
         }
 
@@ -943,7 +1262,7 @@ class MihonExtensionEngine(
     suspend fun loadExtensionIconBytes(item: ExtensionItem): ByteArray? =
         withContext(Dispatchers.IO) {
             runCatching {
-                val pkg = item.pkgName.ifBlank { item.id.removePrefix("mh_") }
+                val pkg = packageNameFor(item)
                 val pm = context.packageManager
                 val drawable = run {
                     val apkPath = runCatching { resolveApkPath(item, pkg) }.getOrNull()
@@ -981,16 +1300,32 @@ class MihonExtensionEngine(
      * Reads [ConfigurableSource.setupPreferenceScreen] into Compose-friendly preference items
      * bound to `source_<id>` SharedPreferences.
      */
+    suspend fun readPreferences(item: ExtensionItem): List<ExtensionPreferenceItem> {
+        val source = runCatching { loadSource(item) }.getOrNull() as? ConfigurableSource
+            ?: return emptyList()
+        return readPreferencesFor(
+            prefKey = source.preferenceKey(),
+            prefs = source.getSourcePreferences(),
+            setup = { screen -> source.setupPreferenceScreen(screen) },
+        )
+    }
+
+    /**
+     * Shared preference-screen rendering for Mihon/Tsundoku
+     * ([ConfigurableSource]) and Aniyomi (`ConfigurableAnimeSource`, same
+     * contract and `source_<id>` prefs).
+     */
     @SuppressLint("RestrictedApi")
-    suspend fun readPreferences(item: ExtensionItem): List<ExtensionPreferenceItem> =
+    internal suspend fun readPreferencesFor(
+        prefKey: String,
+        prefs: android.content.SharedPreferences,
+        setup: (androidx.preference.PreferenceScreen) -> Unit,
+    ): List<ExtensionPreferenceItem> =
         withContext(Dispatchers.Main.immediate) {
             runCatching {
-                val source = loadSource(item) as? ConfigurableSource ?: return@runCatching emptyList()
-                val prefKey = source.preferenceKey()
-                val prefs = source.getSourcePreferences()
                 val mgr = PreferenceManager(context).apply { sharedPreferencesName = prefKey }
                 val screen = mgr.createPreferenceScreen(context)
-                source.setupPreferenceScreen(screen)
+                setup(screen)
                 val out = mutableListOf<ExtensionPreferenceItem>()
 
                 fun collectGroup(group: PreferenceGroup) {
@@ -1047,30 +1382,53 @@ class MihonExtensionEngine(
             }.getOrDefault(emptyList())
         }
 
+    suspend fun updatePreference(item: ExtensionItem, prefKey: String, newValue: Any) {
+        val source = runCatching { loadSource(item) }.getOrNull() as? ConfigurableSource ?: return
+        updatePreferenceFor(
+            prefKey = source.preferenceKey(),
+            prefs = source.getSourcePreferences(),
+            setup = { screen -> source.setupPreferenceScreen(screen) },
+            key = prefKey,
+            newValue = newValue,
+        )
+    }
+
     @SuppressLint("RestrictedApi")
-    suspend fun updatePreference(item: ExtensionItem, prefKey: String, newValue: Any) =
+    internal suspend fun updatePreferenceFor(
+        prefKey: String,
+        prefs: android.content.SharedPreferences,
+        setup: (androidx.preference.PreferenceScreen) -> Unit,
+        key: String,
+        newValue: Any,
+    ) =
         withContext(Dispatchers.Main.immediate) {
             runCatching {
-                val source = loadSource(item) as? ConfigurableSource ?: return@runCatching
-                val prefs = source.getSourcePreferences()
                 val editor = prefs.edit()
                 when (newValue) {
-                    is Boolean -> editor.putBoolean(prefKey, newValue)
-                    is String -> editor.putString(prefKey, newValue)
-                    is Set<*> -> editor.putStringSet(prefKey, newValue.mapNotNull { it?.toString() }.toSet())
+                    is Boolean -> editor.putBoolean(key, newValue)
+                    is String -> editor.putString(key, newValue)
+                    is Set<*> -> editor.putStringSet(key, newValue.mapNotNull { it?.toString() }.toSet())
                 }
                 editor.apply()
 
-                val mgr = PreferenceManager(context).apply { sharedPreferencesName = source.preferenceKey() }
+                val mgr = PreferenceManager(context).apply { sharedPreferencesName = prefKey }
                 val screen = mgr.createPreferenceScreen(context)
-                source.setupPreferenceScreen(screen)
-                screen.findPreference<androidx.preference.Preference>(prefKey)
+                setup(screen)
+                screen.findPreference<androidx.preference.Preference>(key)
                     ?.callChangeListener(newValue)
             }
         }
 
     fun clearSourceCookiesAndPrefs(item: ExtensionItem, clearPrefs: Boolean = false) {
-        val baseUrl = getBaseUrl(item)
+        clearCookiesForBaseUrl(getBaseUrl(item))
+        if (clearPrefs) {
+            val source = runCatching { loadSource(item) }.getOrNull() as? ConfigurableSource
+            source?.getSourcePreferences()?.edit()?.clear()?.apply()
+        }
+    }
+
+    /** Shared cookie clearing (Mihon/Tsundoku/Aniyomi all key cookies by source host). */
+    internal fun clearCookiesForBaseUrl(baseUrl: String?) {
         if (!baseUrl.isNullOrBlank()) {
             runCatching {
                 val httpUrl = okhttp3.HttpUrl.Builder()
@@ -1081,10 +1439,6 @@ class MihonExtensionEngine(
                 android.webkit.CookieManager.getInstance().flush()
             }
         }
-        if (clearPrefs) {
-            val source = runCatching { loadSource(item) }.getOrNull() as? ConfigurableSource
-            source?.getSourcePreferences()?.edit()?.clear()?.apply()
-        }
     }
 
     private fun normalizeUrl(baseUrl: String?, raw: String?): String? =
@@ -1093,10 +1447,16 @@ class MihonExtensionEngine(
         resolveExtensionUrl(baseUrl, raw)
 
     private fun resolveApkPath(item: ExtensionItem, pkg: String): String {
-        val sandboxFile = File(sandboxDir, "${pkg.replace(Regex("[^a-zA-Z0-9._-]"), "_")}.apk")
+        val fileName = "${pkg.replace(Regex("[^a-zA-Z0-9._-]"), "_")}.apk"
+        val sandboxFile = File(sandboxDir, fileName)
         if (sandboxFile.isFile) {
             if (sandboxFile.canWrite()) sandboxFile.setReadOnly()
             return sandboxFile.absolutePath
+        }
+        val legacyFile = legacySandboxDir?.let { File(it, fileName) }
+        if (legacyFile?.isFile == true) {
+            if (legacyFile.canWrite()) legacyFile.setReadOnly()
+            return legacyFile.absolutePath
         }
         if (item.localPath.isNotBlank() && File(item.localPath).isFile) {
             return item.localPath
@@ -1113,39 +1473,162 @@ class MihonExtensionEngine(
         return appInfo.sourceDir
     }
 
-    private fun isExtensionPackageInfo(pkgInfo: PackageInfo): Boolean {
-        val hasFeature = pkgInfo.reqFeatures?.any {
-            it.name == EXTENSION_FEATURE || it.name == EXTENSION_FEATURE_NOVEL
-        } == true
-        return hasFeature || readSourceClass(pkgInfo.applicationInfo?.metaData).isNotBlank()
+    /**
+     * Classifies an APK by manifest feature/metadata namespace, falling back
+     * to the ecosystem-unique package prefix. Null = not an extension package.
+     * Order matters: novel APKs may declare the plain `tachiyomi.extension`
+     * feature with `<ns>.novel == 1` (Tsundoku loader rule), so novel/anime
+     * signals are checked before the manga default.
+     */
+    internal fun classifyPackage(pkgInfo: PackageInfo): ApkExtensionKind? {
+        val meta = pkgInfo.applicationInfo?.metaData
+        val features = pkgInfo.reqFeatures?.mapNotNull { it.name }?.toSet().orEmpty()
+        val pkg = pkgInfo.packageName.orEmpty()
+        fun hasMeta(key: String): Boolean = meta?.getString(key)?.isNotBlank() == true
+        fun metaFlag(key: String): Boolean =
+            meta != null && (meta.getInt(key, 0) != 0 || meta.getString(key) == "1" ||
+                meta.getBoolean(key, false))
+        return when {
+            EXTENSION_FEATURE_ANIME in features ||
+                hasMeta(METADATA_ANIME_CLASS) || hasMeta(METADATA_ANIME_FACTORY) ||
+                pkg.contains(".animeextension.") -> ApkExtensionKind.ANIME
+            EXTENSION_FEATURE_NOVEL in features ||
+                hasMeta(METADATA_NOVEL_CLASS) || hasMeta(METADATA_NOVEL_FACTORY) ||
+                metaFlag("$METADATA_NS.novel") || metaFlag("$METADATA_NOVEL_NS.novel") ||
+                pkg.contains(".novelextension.") -> ApkExtensionKind.NOVEL
+            EXTENSION_FEATURE in features ||
+                hasMeta(METADATA_SOURCE_CLASS) || hasMeta(METADATA_SOURCE_FACTORY) ->
+                ApkExtensionKind.MANGA
+            else -> null
+        }
+    }
+
+    private fun isTorrentPackage(meta: android.os.Bundle?): Boolean {
+        meta ?: return false
+        fun flag(key: String): Boolean =
+            meta.getInt(key, 0) != 0 || meta.getString(key) == "1" || meta.getBoolean(key, false)
+        return flag("tachiyomi.animeextension.torrent") || flag("aniyomix.torrent")
     }
 
     private fun readSourceClass(meta: android.os.Bundle?): String {
         meta ?: return ""
-        return meta.getString(METADATA_SOURCE_CLASS)
-            ?: meta.getString(METADATA_SOURCE_FACTORY)
-            ?: meta.getString(METADATA_NOVEL_CLASS)
-            ?: ""
+        // This instance's namespace first, then the other ecosystems' (a novel
+        // APK using the plain extension namespace, etc.).
+        val namespaces = listOf(
+            config.metadataNamespace,
+            METADATA_NS,
+            METADATA_NOVEL_NS,
+            METADATA_ANIME_NS,
+        ).distinct()
+        for (ns in namespaces) {
+            meta.getString("$ns.class")?.takeIf { it.isNotBlank() }?.let { return it }
+            meta.getString("$ns.factory")?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+        return ""
     }
 
     private fun readNsfw(meta: android.os.Bundle?): Boolean {
         meta ?: return false
-        return meta.getInt(METADATA_NSFW, 0) != 0 || meta.getString(METADATA_NSFW) == "1"
+        fun flag(key: String): Boolean =
+            meta.getInt(key, 0) != 0 || meta.getString(key) == "1"
+        if (flag(METADATA_NSFW) || flag("$METADATA_NOVEL_NS.nsfw") || flag("$METADATA_ANIME_NS.nsfw")) {
+            return true
+        }
+        // New-style contentWarning meta: 0 safe / 1 mixed / 2 NSFW (only NSFW gates).
+        for (key in listOf("tachiyomix.contentWarning", "aniyomix.contentWarning")) {
+            if (meta.getInt(key, 0) >= 2) return true
+            val text = meta.getString(key).orEmpty()
+            if (text.contains("NSFW", ignoreCase = true)) return true
+        }
+        return false
     }
 
     private fun extractLanguage(pkgName: String): String {
         val parts = pkgName.split('.')
-        val idx = parts.indexOf("extension")
+        val idx = parts.indexOfFirst {
+            it == "extension" || it == "animeextension" || it == "novelextension"
+        }
         return if (idx in 0 until parts.lastIndex - 1) parts[idx + 1].uppercase() else "MULTI"
     }
 
     companion object {
         private const val MIN_APK_BYTES = 4_096L
+        private const val SIGNING_KEYS_PREFS = "extension_signing_keys"
         const val EXTENSION_FEATURE = "tachiyomi.extension"
         const val EXTENSION_FEATURE_NOVEL = "tachiyomi.novelextension"
+        const val EXTENSION_FEATURE_ANIME = "tachiyomi.animeextension"
+        const val METADATA_NS = "tachiyomi.extension"
+        const val METADATA_NOVEL_NS = "tachiyomi.novelextension"
+        const val METADATA_ANIME_NS = "tachiyomi.animeextension"
         const val METADATA_SOURCE_CLASS = "tachiyomi.extension.class"
         const val METADATA_SOURCE_FACTORY = "tachiyomi.extension.factory"
         const val METADATA_NOVEL_CLASS = "tachiyomi.novelextension.class"
+        const val METADATA_NOVEL_FACTORY = "tachiyomi.novelextension.factory"
+        const val METADATA_ANIME_CLASS = "tachiyomi.animeextension.class"
+        const val METADATA_ANIME_FACTORY = "tachiyomi.animeextension.factory"
         const val METADATA_NSFW = "tachiyomi.extension.nsfw"
+
+        // Shared system-package scan cache (Mihon/Tsundoku/Aniyomi instances
+        // all scan PackageManager; 10s TTL keeps startup/merge cheap while
+        // explicit rescans pass force=true).
+        @Volatile
+        private var systemPackagesCache: Pair<Long, List<PackageInfo>>? = null
+
+        internal fun systemPackages(context: Context, force: Boolean): List<PackageInfo> {
+            val now = System.currentTimeMillis()
+            systemPackagesCache?.let { (at, packages) ->
+                if (!force && now - at < 10_000L) return packages
+            }
+            val pm = context.packageManager
+            val flags = PackageManager.GET_CONFIGURATIONS or PackageManager.GET_META_DATA
+            val packages: List<PackageInfo> =
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.getInstalledPackages(PackageManager.PackageInfoFlags.of(flags.toLong()))
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.getInstalledPackages(flags)
+                }
+            systemPackagesCache = now to packages
+            return packages
+        }
     }
+}
+
+/** Classifies a repo-index entry by `isNovel` flag / ecosystem package prefix. */
+internal fun classifyIndexEntry(pkg: String, isNovel: Boolean): ApkExtensionKind = when {
+    pkg.contains(".animeextension.") -> ApkExtensionKind.ANIME
+    isNovel || pkg.contains(".novelextension.") -> ApkExtensionKind.NOVEL
+    else -> ApkExtensionKind.MANGA
+}
+
+internal fun stripExtensionNamePrefix(name: String): String = name
+    .removePrefix("Tachiyomi: ")
+    .removePrefix("Mihon: ")
+    .removePrefix("Aniyomi: ")
+    .removePrefix("Tsundoku: ")
+
+/**
+ * Normalises a Tsundoku chapter body for the novel reader: HTML passes
+ * through untouched; plain text (no block-level tags) becomes escaped
+ * `<p>` paragraphs, blank-line separated, single newlines as `<br/>`.
+ */
+internal fun normalizeNovelTextToHtml(raw: String): String {
+    val text = raw.trim()
+    if (text.isEmpty()) return text
+    val hasBlockHtml = Regex(
+        "<(p|br|div|h[1-6]|ul|ol|li|blockquote|img|hr|table)[\\s>/]",
+        RegexOption.IGNORE_CASE,
+    ).containsMatchIn(text)
+    if (hasBlockHtml) return text
+    fun escape(line: String): String = line
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    return text
+        .split(Regex("\\n\\s*\\n"))
+        .map { paragraph -> paragraph.trim() }
+        .filter { it.isNotEmpty() }
+        .joinToString("\n") { paragraph ->
+            "<p>" + paragraph.lines().joinToString("<br/>") { escape(it.trim()) } + "</p>"
+        }
 }

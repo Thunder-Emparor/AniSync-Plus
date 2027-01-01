@@ -257,6 +257,7 @@ private fun screenRow(destination: NavDestination): TrailRow {
         destination.hasRoute<SettingsFontPlayground>() -> Icons.Outlined.TextFields to R.string.font_playground_title
         destination.hasRoute<SettingsRecapBuilder>() -> Icons.Outlined.Build to R.string.dev_recap_builder
         destination.hasRoute<ExtensionSettings>() -> Icons.Outlined.Extension to R.string.extensions_title
+        destination.hasRoute<ExtensionGlobalSearch>() -> Icons.Outlined.Search to R.string.extensions_title
         else -> Icons.AutoMirrored.Outlined.ArrowBack to R.string.back
     }
     return TrailRow(icon, stringResource(title))

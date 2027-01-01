@@ -541,6 +541,15 @@ object SettingsMediaUpload
 object ExtensionSettings
 
 /**
+ * Search across every installed extension of one media type, grouped by source.
+ * [initialTypeName] is an ExtensionType name (ANIME / MANGA / NOVEL).
+ */
+@Serializable
+data class ExtensionGlobalSearch(
+    val initialTypeName: String = "ANIME"
+)
+
+/**
  * Full-page Extension content browse screen with configurable grid & filters.
  */
 @Serializable

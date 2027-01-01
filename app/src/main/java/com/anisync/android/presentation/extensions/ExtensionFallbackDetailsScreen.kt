@@ -53,6 +53,7 @@ import com.anisync.android.extension.ExtensionItem
 import com.anisync.android.extension.ExtensionMediaItem
 import com.anisync.android.extension.ExtensionStreamLink
 import com.anisync.android.extension.ExtensionType
+import com.anisync.android.extension.friendlyExtensionError
 import com.anisync.android.presentation.details.components.AnymeXCommentsPanel
 import com.anisync.android.presentation.details.components.AnymeXDetailsFloatingBar
 import com.anisync.android.presentation.details.components.AnymeXPlayingTabContent
@@ -85,23 +86,41 @@ fun ExtensionFallbackDetailsScreen(
     val uriHandler = LocalUriHandler.current
 
     val fallbackExt = remember(allExtensions, extensionId, extensionName, isAnime) {
+        // Offline/dummy fallback (extension uninstalled or not yet loaded):
+        // the id prefix identifies the engine — an_ Aniyomi, ts_ Tsundoku,
+        // lnreader_ LNReader, cs_ CloudStream, otherwise Mihon manga.
         allExtensions.find { it.id == extensionId } ?: ExtensionItem(
             id = extensionId,
             name = extensionName,
             type = when {
-                isAnime -> ExtensionType.ANIME
+                extensionId.startsWith("an_") -> ExtensionType.ANIME
+                extensionId.startsWith("ts_") -> ExtensionType.NOVEL
                 extensionId.startsWith("lnreader_") -> ExtensionType.NOVEL
+                extensionId.startsWith("cs_") -> ExtensionType.ANIME
+                isAnime -> ExtensionType.ANIME
                 else -> ExtensionType.MANGA
             },
             engine = when {
-                isAnime -> ExtensionEngine.CLOUDSTREAM
+                extensionId.startsWith("an_") -> ExtensionEngine.ANIYOMI
+                extensionId.startsWith("ts_") -> ExtensionEngine.TSUNDOKU
                 extensionId.startsWith("lnreader_") -> ExtensionEngine.LNREADER
+                extensionId.startsWith("cs_") -> ExtensionEngine.CLOUDSTREAM
+                isAnime -> ExtensionEngine.CLOUDSTREAM
                 else -> ExtensionEngine.MIHON
             },
             language = "EN",
             version = "v1"
         )
     }
+
+    // Route by the resolved extension, not just the nav flag: Aniyomi is
+    // anime (player via loadStreamLinks), Tsundoku is novel (novel reader).
+    val effectiveIsAnime = fallbackExt.type == ExtensionType.ANIME ||
+        fallbackExt.engine == ExtensionEngine.ANIYOMI ||
+        fallbackExt.engine == ExtensionEngine.CLOUDSTREAM
+    val isNovelExt = fallbackExt.type == ExtensionType.NOVEL ||
+        fallbackExt.engine == ExtensionEngine.LNREADER ||
+        fallbackExt.engine == ExtensionEngine.TSUNDOKU
 
     var activeItemUrl by rememberSaveable(itemUrl) { mutableStateOf(itemUrl) }
     var activeMatchedTitle by rememberSaveable(initialTitle) { mutableStateOf(initialTitle) }
@@ -132,7 +151,7 @@ fun ExtensionFallbackDetailsScreen(
         ).onSuccess { loaded ->
             detail = loaded
         }.onFailure { err ->
-            errorMessage = "${fallbackExt.name}: ${err.message}"
+            errorMessage = friendlyExtensionError(err, "load from ${fallbackExt.name}")
         }
         isLoading = false
     }
@@ -143,14 +162,14 @@ fun ExtensionFallbackDetailsScreen(
         val dlKey = viewModel.repository.buildDownloadKey(
             extensionId = fallbackExt.id,
             mediaKey = mediaKey,
-            isAnime = isAnime,
+            isAnime = effectiveIsAnime,
             itemUrl = item.url,
             number = item.number
         )
         val completedDl = downloadsMap[dlKey]?.takeIf {
             it.status == ExtensionDownloadStatus.COMPLETED && it.localPath.isNotBlank()
         }
-        if (isAnime) {
+        if (effectiveIsAnime) {
             if (completedDl != null) {
                 onPlayEpisode(
                     0,
@@ -162,7 +181,9 @@ fun ExtensionFallbackDetailsScreen(
                     ""
                 )
             } else {
-                val handler = CoroutineExceptionHandler { _, t -> errorMessage = "Stream error: ${t.message}" }
+                val handler = CoroutineExceptionHandler { _, t ->
+                    errorMessage = friendlyExtensionError(t, "extract stream links")
+                }
                 scope.launch(handler) {
                     viewModel.repository.loadStreamLinks(fallbackExt, item.url)
                         .onSuccess { links ->
@@ -192,10 +213,12 @@ fun ExtensionFallbackDetailsScreen(
                                 }
                             }
                         }
-                        .onFailure { err -> errorMessage = "Stream error: ${err.message}" }
+                        .onFailure { err ->
+                            errorMessage = friendlyExtensionError(err, "extract stream links")
+                        }
                 }
             }
-        } else if (fallbackExt.type == ExtensionType.NOVEL || fallbackExt.engine == ExtensionEngine.LNREADER) {
+        } else if (isNovelExt) {
             viewModel.repository.rememberChapterSequence(fallbackExt.name, detail.items)
             val targetUrl = completedDl?.let { "local_novel://${it.localPath}" } ?: item.url
             onReadNovel(0, detail.title, item.number, fallbackExt.name, targetUrl)
@@ -240,7 +263,7 @@ fun ExtensionFallbackDetailsScreen(
         when (selectedTab) {
             DetailsBottomTab.MEDIA -> {
                 AnymeXPlayingTabContent(
-                    isAnime = isAnime,
+                    isAnime = effectiveIsAnime,
                     mediaTitle = detail.title,
                     posterUrl = detail.coverUrl,
                     fallbackBackdropUrl = detail.coverUrl,
@@ -279,7 +302,7 @@ fun ExtensionFallbackDetailsScreen(
                     onOnlineItemClick = { item, _ -> launchItem(item, false) },
                     onOnlineItemLongClick = { item, _ -> launchItem(item, true) },
                     onDownloadedItemClick = { dl ->
-                        if (isAnime) {
+                        if (effectiveIsAnime) {
                             onPlayEpisode(
                                 0,
                                 detail.title,
@@ -289,7 +312,7 @@ fun ExtensionFallbackDetailsScreen(
                                 "",
                                 ""
                             )
-                        } else if (dl.resolvedKind == "NOVEL" || fallbackExt.type == ExtensionType.NOVEL) {
+                        } else if (dl.resolvedKind == "NOVEL" || isNovelExt) {
                             onReadNovel(0, detail.title, dl.itemNumber, fallbackExt.name, "local_novel://${dl.localPath}")
                         } else {
                             onReadChapter(0, detail.title, dl.itemNumber, fallbackExt.name, "local_chapter://${dl.localPath}")
@@ -474,7 +497,7 @@ fun ExtensionFallbackDetailsScreen(
         val continueItem = remember(detail.items) { detail.items.firstOrNull() }
         AnymeXDetailsFloatingBar(
             selectedTab = selectedTab,
-            isAnime = isAnime,
+            isAnime = effectiveIsAnime,
             onSelectTab = { selectedTab = it },
             continueItem = continueItem,
             continueSeriesTitle = detail.title,

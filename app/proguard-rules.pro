@@ -57,6 +57,11 @@
 
 -keep class eu.kanade.tachiyomi.** { *; }
 -keep interface eu.kanade.tachiyomi.** { *; }
+# Aniyomi/Tsundoku: keiyoushi annotation stub (eu.kanade.tachiyomi.torrentutils
+# and animesource MPVStreamable are covered by the blanket keep above).
+-keep class keiyoushi.** { *; }
+-keep interface keiyoushi.** { *; }
+-dontwarn keiyoushi.**
 -keep class tachiyomi.core.common.** { *; }
 -keep interface tachiyomi.core.common.** { *; }
 -keep class uy.kohesive.injekt.** { *; }

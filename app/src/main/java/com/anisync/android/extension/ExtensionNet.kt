@@ -111,6 +111,25 @@ fun looksLikeApkBytes(head: ByteArray): Boolean =
         head[2] == 3.toByte() && head[3] == 4.toByte()
 
 /**
+ * Normalises the canonical NovelSourcery/Tsundoku add-repo form
+ * `github.com/<owner>/<repo>/raw/<branch>/<path>` to the equivalent
+ * `raw.githubusercontent.com/<owner>/<repo>/<branch>/<path>` so index
+ * candidate building (index.pb -> index.json sibling, etc.) works on a plain
+ * file URL instead of treating the whole thing as a base directory.
+ * Non-matching URLs are returned trimmed but otherwise unchanged.
+ */
+fun normalizeGithubRawRepoUrl(url: String): String {
+    val clean = url.trim()
+    val parsed = clean.toHttpUrlOrNull() ?: return clean
+    if (!parsed.host.equals("github.com", ignoreCase = true)) return clean
+    val segments = parsed.pathSegments.filter { it.isNotEmpty() }
+    // /<owner>/<repo>/raw/<branch>/<path...>
+    if (segments.size < 5 || segments[2] != "raw") return clean
+    return "https://raw.githubusercontent.com/${segments[0]}/${segments[1]}/" +
+        segments.drop(3).joinToString("/")
+}
+
+/**
  * Mirror candidates for a *repository file* URL, or empty when no real mirror exists.
  *
  * Verified patterns only:
