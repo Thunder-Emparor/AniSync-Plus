@@ -141,7 +141,7 @@ internal data class ApkExtensionConfig(
  * never force-typed as manga (the old behaviour) regardless of which instance
  * fetched or scanned it.
  */
-class MihonExtensionEngine(
+class MihonExtensionEngine internal constructor(
     private val context: Context,
     private val httpClient: OkHttpClient,
     private val json: Json,
