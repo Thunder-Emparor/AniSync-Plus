@@ -88,7 +88,7 @@ class OnboardingViewModel @Inject constructor(
             OnboardingAction.ContinueWithAniList ->
                 if (_uiState.value.isLoggedIn) advance() else _uiState.update { copy(showSignInSheet = true) }
 
-            OnboardingAction.StartWithoutAniList -> {
+            OnboardingAction.ContinueAsGuest -> {
                 appSettings.setGuestMode(true)
                 _uiState.update { copy(step = OnboardingStep.PERSONALISE, showSignInSheet = false) }
             }
@@ -104,6 +104,9 @@ class OnboardingViewModel @Inject constructor(
             }
 
             OnboardingAction.Finish -> {
+                // Finishing onboarding signed out means guest mode (whether they picked
+                // "Continue as guest" or skipped sign-in), so MainActivity never bounces
+                // them back to LoginScreen.
                 if (!_uiState.value.isLoggedIn) {
                     appSettings.setGuestMode(true)
                 }

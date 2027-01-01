@@ -65,8 +65,10 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -97,6 +99,7 @@ import coil3.compose.AsyncImage
 import com.anisync.android.domain.getOrNull
 import com.anisync.android.extension.AppContentMode
 import com.anisync.android.extension.AppModeSync
+import com.anisync.android.extension.ExtensionActionException
 import com.anisync.android.extension.ExtensionEngine
 import com.anisync.android.extension.ExtensionIconRequest
 import com.anisync.android.extension.ExtensionItem
@@ -106,6 +109,7 @@ import com.anisync.android.extension.ExtensionRepository
 import com.anisync.android.extension.ExtensionStatus
 import com.anisync.android.extension.ExtensionStreamCategory
 import com.anisync.android.extension.ExtensionType
+import com.anisync.android.extension.friendlyExtensionError
 import com.anisync.android.presentation.components.CollapsingTopBarScaffold
 import com.anisync.android.presentation.settings.SettingsSectionLabel
 import com.anisync.android.presentation.util.adaptiveReadingWidth
@@ -309,7 +313,8 @@ fun ExtensionSettingsScreen(
             )
     }
 
-    val handleInstall: (ExtensionItem) -> Unit = { item ->
+    // Recursive so the failure snackbar's Retry action can re-run the same install.
+    fun installExtension(item: ExtensionItem) {
         scope.launch {
             busyExtensionIds = busyExtensionIds + item.id
             val result = repository.installOrUpdate(item)
@@ -317,7 +322,9 @@ fun ExtensionSettingsScreen(
             result.onSuccess { msg ->
                 snackbarHostState.showSnackbar(msg)
             }.onFailure { err ->
-                val msg = err.message ?: "Failed"
+                // Repository already maps failures to actionable text; never show
+                // raw exception messages (e.g. DNS hostname errors) here.
+                val msg = friendlyExtensionError(err, "install ${item.name}")
                 if (msg.contains("Unknown app", ignoreCase = true)) {
                     runCatching {
                         context.startActivity(
@@ -327,10 +334,21 @@ fun ExtensionSettingsScreen(
                         )
                     }
                 }
-                snackbarHostState.showSnackbar(msg)
+                val retryable = (err as? ExtensionActionException)?.retryable ?: true
+                if (retryable) {
+                    val action = snackbarHostState.showSnackbar(
+                        message = msg,
+                        actionLabel = "Retry",
+                        duration = SnackbarDuration.Long,
+                    )
+                    if (action == SnackbarResult.ActionPerformed) installExtension(item)
+                } else {
+                    snackbarHostState.showSnackbar(msg)
+                }
             }
         }
     }
+    val handleInstall: (ExtensionItem) -> Unit = { item -> installExtension(item) }
 
     Box(modifier = Modifier.fillMaxSize()) {
         CollapsingTopBarScaffold(
@@ -351,7 +369,7 @@ fun ExtensionSettingsScreen(
                             typeRepos.forEach { repo ->
                                 repository.refreshRepository(repo)
                                     .onSuccess { total += it }
-                                    .onFailure { errors += (it.message ?: repo.name) }
+                                    .onFailure { errors += friendlyExtensionError(it, "sync ${repo.name}") }
                             }
                             isSyncingRepos = false
                             val feedback = when {
@@ -854,7 +872,7 @@ fun ExtensionSettingsScreen(
                             snackbarHostState.showSnackbar("Synced $count extension(s)")
                         }
                         .onFailure { err ->
-                            snackbarHostState.showSnackbar("Repo sync failed: ${err.message}")
+                            snackbarHostState.showSnackbar(friendlyExtensionError(err, "sync the repository"))
                         }
                     isSyncingRepos = false
                 }

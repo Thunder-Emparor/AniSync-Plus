@@ -245,6 +245,17 @@
     <string name="discover_empty_action_clear_filters">Clear filters</string>
     <string name="discover_section_error_title">Couldn\'t load</string>
     <string name="discover_section_error_desc">The rest of Discover is fine.</string>
+    <!-- Nothing-to-show variants, chosen by the failure the source actually reported
+         (rate limit / access refused / server trouble / genuinely empty), so the screen
+         does not blame the connection for every failure. -->
+    <string name="discover_empty_rate_title">Too many requests</string>
+    <string name="discover_empty_rate_desc">The catalogue is rate-limiting requests right now. Wait a moment, then retry.</string>
+    <string name="discover_empty_auth_title">Catalogue access problem</string>
+    <string name="discover_empty_auth_desc">The metadata service refused the request. This is not your connection, and Discover does not need sign-in. Try again later.</string>
+    <string name="discover_empty_server_title">Catalogue unavailable</string>
+    <string name="discover_empty_server_desc">The metadata service is having server trouble right now. Try again shortly.</string>
+    <string name="discover_empty_none_title">Nothing here yet</string>
+    <string name="discover_empty_none_desc">The catalogue came back empty. Pull to refresh to try again.</string>
     <string name="recent_reviews_title">Recent Reviews</string>
     <string name="recent_reviews_empty">No reviews found.</string>
     <string name="reviews_filter_all">All</string>
@@ -963,6 +974,11 @@
     <string name="login_tagline_short">Your anime library, synced seamlessly.</string>
     <string name="login_lets_get_started">Let\'s Get Started</string>
     <string name="login_with_anilist">Login with AniList</string>
+    <!-- Guest mode: a first-class way in, not a fallback. Used on Login, onboarding Welcome and Profile. -->
+    <string name="guest_continue">Continue as guest</string>
+    <string name="guest_mode_supporting">Guest mode — browse, extensions and downloads without an AniList account</string>
+    <string name="guest_profile_title">Guest</string>
+    <string name="guest_profile_supporting">Guest mode — browsing without an AniList account. Extensions, downloads and other trackers still work; sign in to AniList any time below.</string>
     <string name="cd_login">Login</string>
     <!-- Search Filters -->
     <string name="filter_genres">Genres</string>

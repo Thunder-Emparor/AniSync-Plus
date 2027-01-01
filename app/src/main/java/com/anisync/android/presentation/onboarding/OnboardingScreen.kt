@@ -203,7 +203,7 @@ fun OnboardingScreen(
                             covers = uiState.heroCovers,
                             appLocale = uiState.appLocale,
                             onContinue = { viewModel.onAction(OnboardingAction.ContinueWithAniList) },
-                            onStartWithoutAniList = { viewModel.onAction(OnboardingAction.StartWithoutAniList) },
+                            onContinueAsGuest = { viewModel.onAction(OnboardingAction.ContinueAsGuest) },
                             onCreateAccount = {
                                 AppLinksUtil.openInBrowser(context, ANILIST_REGISTER_URL)
                             },

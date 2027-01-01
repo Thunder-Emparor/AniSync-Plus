@@ -15,9 +15,11 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Calendar
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
 
 internal fun cleanTrackerSynopsis(raw: String?): String =
@@ -69,7 +71,24 @@ internal fun TrackerProvider.serviceToAlStatus(raw: String?): String = when (raw
 }
 
 /**
- * Yugen-ported MyAnimeList client (OAuth2 PKCE plain + X-MAL-CLIENT-ID public metadata + user lists).
+ * Yugen-ported MyAnimeList client (OAuth2 PKCE plain + public metadata + user lists).
+ *
+ * Public metadata (Discover / search / details) must load for guests, with no MAL sign-in:
+ *  - If the user configured their own client ID in tracker options, the official MAL API
+ *    (X-MAL-CLIENT-ID) is tried first and Jikan is the fallback.
+ *  - Otherwise Jikan v4 (https://api.jikan.moe/v4, the unofficial, keyless MAL API) is tried
+ *    first and the official API is the fallback. The bundled [DEFAULT_CLIENT_ID] is not
+ *    AniSync Plus's own registration — it was ported from Yugen/Kotatsu (note the
+ *    kotatsu:// redirect) and is shared by every install of those apps, so it can be
+ *    rate-limited or revoked upstream at any time and must not be the only guest path.
+ *    Registering an AniSync Plus client ID at myanimelist.net/apiconfig and bundling it
+ *    (or letting users paste their own, already supported) would make the official API
+ *    the dependable primary source again.
+ * Either way the items keep provider=MAL and externalId=<MAL id>, so OAuth sign-in and
+ * user-list updates keep working unchanged on whichever source served the metadata.
+ * Jikan allows ~3 requests/second (60/minute); request starts are spaced out, responses
+ * are cached in memory, and transient failures retry once with backoff, so a Discover
+ * open / pull-to-refresh / Retry tap cannot hammer either service.
  */
 internal class MalTrackerClient(
     private val client: OkHttpClient,
@@ -80,12 +99,53 @@ internal class MalTrackerClient(
         const val DEFAULT_CLIENT_ID = "6cd8e6349e9a36bc1fc1ab97703c9fd1"
         const val REDIRECT_URI = "kotatsu://mal-auth"
         private const val API = "https://api.myanimelist.net/v2"
+        private const val JIKAN_API = "https://api.jikan.moe/v4"
+        private const val USER_AGENT =
+            "AniSyncPlus (Android; +https://github.com/Thunder-Emparor/AniSync-Plus)"
         private const val FIELDS =
             "id,title,main_picture,alternative_titles,synopsis,mean,status,media_type,num_episodes,num_chapters,genres,start_date"
         private const val KEY_ACCESS = "mal_access_token"
         private const val KEY_REFRESH = "mal_refresh_token"
         private const val KEY_VERIFIER = "mal_pkce_verifier"
+
+        /** How long a public-metadata response is reused instead of refetched. */
+        private const val PUBLIC_CACHE_TTL_MS = 10L * 60L * 1000L
+
+        /** Minimum spacing between Jikan request starts: safely under its 3 req/s limit. */
+        private const val JIKAN_MIN_INTERVAL_MS = 400L
+
+        /** One retry for transient (429 / 5xx / IO) failures, then the other source. */
+        private const val PUBLIC_MAX_ATTEMPTS = 2
+
+        /** Result.Error code for "no usable network", so the UI need not guess. */
+        const val ERROR_CODE_NETWORK = -1
     }
+
+    /** Why a public-metadata request failed, in terms the UI can honestly report. */
+    private enum class PublicErrorKind { AUTH, RATE_LIMIT, NETWORK, SERVER, NOT_FOUND, UNKNOWN }
+
+    private class PublicFetchException(
+        val kind: PublicErrorKind,
+        val httpCode: Int?,
+        message: String,
+    ) : Exception(message) {
+        /** Code carried on Result.Error; network failures have no HTTP code. */
+        val resultCode: Int get() = httpCode ?: ERROR_CODE_NETWORK
+    }
+
+    /** URL -> (fetched-at ms, body) for official + Jikan public responses. */
+    private val publicCache = ConcurrentHashMap<String, Pair<Long, String>>()
+
+    private val jikanGate = Any()
+    private var lastJikanStartMs = 0L
+
+    /**
+     * Client ID the official API already rejected with 401/403 this session. Re-sending it
+     * on every rail would only repeat the refusal, so official metadata is skipped until
+     * the configured ID changes. OAuth/user-list calls are unaffected.
+     */
+    @Volatile
+    private var rejectedOfficialClientId: String? = null
 
     private fun cid(): String = optionsProvider().customClientId.trim().ifBlank { DEFAULT_CLIENT_ID }
 
@@ -169,17 +229,179 @@ internal class MalTrackerClient(
         return code to body
     }
 
-    private fun executePublic(url: String): String {
-        val req = Request.Builder()
-            .url(url)
-            .header("X-MAL-CLIENT-ID", cid())
-            .get()
-            .build()
-        return client.newCall(req).execute().use { resp ->
-            val raw = resp.body.string()
-            check(resp.isSuccessful) { "MAL HTTP ${resp.code}: $raw" }
-            raw
+    /**
+     * One public-metadata GET with cache, one backoff retry on transient failures, and a
+     * classified [PublicFetchException] instead of a raw HTTP body / exception message.
+     * [isJikan] requests additionally pass the Jikan start-spacing gate.
+     */
+    private fun fetchPublicJson(url: String, isJikan: Boolean): String {
+        publicCache[url]?.let { (fetchedAt, body) ->
+            if (System.currentTimeMillis() - fetchedAt < PUBLIC_CACHE_TTL_MS) return body
+            publicCache.remove(url)
         }
+        var lastFailure: PublicFetchException? = null
+        for (attempt in 1..PUBLIC_MAX_ATTEMPTS) {
+            if (isJikan) awaitJikanSlot()
+            try {
+                val builder = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", USER_AGENT)
+                    .header("Accept", "application/json")
+                    .get()
+                if (!isJikan) builder.header("X-MAL-CLIENT-ID", cid())
+                client.newCall(builder.build()).execute().use { resp ->
+                    val raw = resp.body.string()
+                    if (resp.isSuccessful) {
+                        if (publicCache.size > 64) {
+                            val cutoff = System.currentTimeMillis() - PUBLIC_CACHE_TTL_MS
+                            publicCache.entries.removeIf { it.value.first < cutoff }
+                        }
+                        publicCache[url] = System.currentTimeMillis() to raw
+                        return raw
+                    }
+                    val failure = classifyHttpFailure(resp.code, isJikan)
+                    if (!isJikan && failure.kind == PublicErrorKind.AUTH) {
+                        rejectedOfficialClientId = cid()
+                    }
+                    val retryable = failure.kind == PublicErrorKind.RATE_LIMIT ||
+                        failure.kind == PublicErrorKind.SERVER
+                    if (!retryable || attempt == PUBLIC_MAX_ATTEMPTS) throw failure
+                    lastFailure = failure
+                    sleepQuietly(retryDelayMs(resp.header("Retry-After"), attempt))
+                }
+            } catch (e: PublicFetchException) {
+                throw e
+            } catch (e: IOException) {
+                val failure = PublicFetchException(
+                    PublicErrorKind.NETWORK,
+                    null,
+                    "Couldn't reach MyAnimeList metadata. Check your connection and retry.",
+                )
+                if (attempt == PUBLIC_MAX_ATTEMPTS) throw failure
+                lastFailure = failure
+                sleepQuietly(retryDelayMs(null, attempt))
+            }
+        }
+        throw lastFailure ?: PublicFetchException(
+            PublicErrorKind.UNKNOWN,
+            null,
+            "Couldn't load MyAnimeList metadata. Try again.",
+        )
+    }
+
+    private fun classifyHttpFailure(code: Int, isJikan: Boolean): PublicFetchException {
+        val source = if (isJikan) "Jikan (MyAnimeList metadata)" else "MyAnimeList"
+        return when {
+            code == 401 || code == 403 -> PublicFetchException(
+                PublicErrorKind.AUTH,
+                code,
+                "$source refused the request (access problem, not your connection). " +
+                    "Discover doesn't need sign-in; try again later.",
+            )
+            code == 429 -> PublicFetchException(
+                PublicErrorKind.RATE_LIMIT,
+                code,
+                "$source is rate-limiting requests right now. Wait a moment and retry.",
+            )
+            code == 404 -> PublicFetchException(
+                PublicErrorKind.NOT_FOUND,
+                code,
+                "That title wasn't found on MyAnimeList.",
+            )
+            code in 500..599 -> PublicFetchException(
+                PublicErrorKind.SERVER,
+                code,
+                "$source is having server trouble right now. Try again shortly.",
+            )
+            else -> PublicFetchException(
+                PublicErrorKind.UNKNOWN,
+                code,
+                "Couldn't load MyAnimeList metadata (HTTP $code). Try again.",
+            )
+        }
+    }
+
+    /** Retry-After (seconds) when the service sends one, capped; otherwise short backoff. */
+    private fun retryDelayMs(retryAfterHeader: String?, attempt: Int): Long {
+        val retryAfterMs = retryAfterHeader?.trim()?.toLongOrNull()?.times(1000L)
+        return (retryAfterMs ?: (800L * attempt)).coerceIn(400L, 4_000L)
+    }
+
+    private fun sleepQuietly(ms: Long) {
+        try {
+            Thread.sleep(ms)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+    }
+
+    /** Space Jikan request starts at least [JIKAN_MIN_INTERVAL_MS] apart (limit: 3/second). */
+    private fun awaitJikanSlot() {
+        synchronized(jikanGate) {
+            val waitMs = lastJikanStartMs + JIKAN_MIN_INTERVAL_MS - System.currentTimeMillis()
+            if (waitMs > 0) sleepQuietly(waitMs)
+            lastJikanStartMs = System.currentTimeMillis()
+        }
+    }
+
+    /**
+     * Run a public-metadata read against the preferred source, falling back to the other.
+     * A user's own client ID makes the official API preferred; the bundled borrowed ID
+     * does not (see class doc), so guests get keyless Jikan first. An empty result only
+     * counts as failure when [emptyIsFailure] (catalog/details); an empty search is a
+     * genuine "no matches" and must not trigger a second service.
+     */
+    private fun <T> fetchPublic(
+        emptyIsFailure: Boolean,
+        isEmpty: (T) -> Boolean,
+        official: () -> T,
+        jikan: () -> T,
+    ): T {
+        val hasOwnClientId = optionsProvider().customClientId.isNotBlank()
+        val officialUsable = rejectedOfficialClientId != cid()
+        val sources: List<() -> T> = when {
+            !officialUsable -> listOf(jikan)
+            hasOwnClientId -> listOf(official, jikan)
+            else -> listOf(jikan, official)
+        }
+        var bestFailure: PublicFetchException? = null
+        var emptyResult: T? = null
+        for (source in sources) {
+            try {
+                val result = source()
+                if (!emptyIsFailure || !isEmpty(result)) return result
+                emptyResult = result
+            } catch (e: PublicFetchException) {
+                val current = bestFailure
+                if (current == null || failurePriority(e) > failurePriority(current)) {
+                    bestFailure = e
+                }
+            }
+        }
+        // One source answered (with nothing) and the other failed: for search that empty
+        // answer is real; for catalog/details the failure explains the empty screen better.
+        if (emptyResult != null && !emptyIsFailure) return emptyResult
+        bestFailure?.let { throw it }
+        @Suppress("UNCHECKED_CAST")
+        return emptyResult as T
+    }
+
+    /** Which failure to report when both sources fail: the most actionable explanation. */
+    private fun failurePriority(e: PublicFetchException): Int = when (e.kind) {
+        PublicErrorKind.RATE_LIMIT -> 4
+        PublicErrorKind.AUTH -> 3
+        PublicErrorKind.SERVER -> 2
+        PublicErrorKind.NOT_FOUND -> 1
+        PublicErrorKind.NETWORK, PublicErrorKind.UNKNOWN -> 0
+    }
+
+    private fun <T> publicResult(block: () -> T): Result<T> = try {
+        Result.Success(block())
+    } catch (e: PublicFetchException) {
+        Result.Error(e.message ?: "Couldn't load MyAnimeList metadata. Try again.", code = e.resultCode)
+    } catch (e: Exception) {
+        // Parse errors etc.: never surface a raw exception/body to the UI.
+        Result.Error("Couldn't load MyAnimeList metadata. Try again.")
     }
 
     fun fetchProfile(): Result<TrackerAccountProfile> {
@@ -208,9 +430,43 @@ internal class MalTrackerClient(
         )
     }
 
-    fun fetchCatalog(section: DiscoverSection, mode: AppContentMode): Result<List<TrackerMediaItem>> = runCatching {
+    fun fetchCatalog(section: DiscoverSection, mode: AppContentMode): Result<List<TrackerMediaItem>> =
+        publicResult {
+            fetchPublic(
+                emptyIsFailure = true,
+                isEmpty = { it.isEmpty() },
+                official = {
+                    val arr = JSONObject(fetchPublicJson(officialCatalogUrl(section, mode), isJikan = false))
+                        .optJSONArray("data") ?: JSONArray()
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            val node = arr.optJSONObject(i)?.optJSONObject("node") ?: continue
+                            add(parseNode(node, mode))
+                        }
+                    }
+                },
+                jikan = {
+                    val arr = JSONObject(fetchPublicJson(jikanCatalogUrl(section, mode), isJikan = true))
+                        .optJSONArray("data") ?: JSONArray()
+                    val items = buildList {
+                        for (i in 0 until arr.length()) {
+                            arr.optJSONObject(i)?.let { node -> parseJikanItem(node, mode)?.let(::add) }
+                        }
+                    }
+                    // The official "newly added" anime rail is this season sorted by score;
+                    // Jikan's seasons/now is unsorted, so match that ordering here.
+                    if (mode == AppContentMode.ANIME && section == DiscoverSection.NEWLY_ADDED) {
+                        items.sortedByDescending { it.score100 ?: -1 }
+                    } else {
+                        items
+                    }
+                },
+            )
+        }
+
+    private fun officialCatalogUrl(section: DiscoverSection, mode: AppContentMode): String {
         val nsfw = if (optionsProvider().showAdultContent) "true" else "false"
-        val url = when (mode) {
+        return when (mode) {
             AppContentMode.ANIME -> when (section) {
                 DiscoverSection.TRENDING -> "$API/anime/ranking?ranking_type=airing&limit=25&nsfw=$nsfw&fields=$FIELDS"
                 DiscoverSection.NEWLY_ADDED -> {
@@ -237,52 +493,170 @@ internal class MalTrackerClient(
                 else -> "$API/manga/ranking?ranking_type=bypopularity&limit=25&nsfw=$nsfw&fields=$FIELDS"
             }
         }
-        val arr = JSONObject(executePublic(url)).optJSONArray("data") ?: JSONArray()
-        buildList {
-            for (i in 0 until arr.length()) {
-                val node = arr.optJSONObject(i)?.optJSONObject("node") ?: continue
-                add(parseNode(node, mode))
+    }
+
+    private fun jikanCatalogUrl(section: DiscoverSection, mode: AppContentMode): String {
+        val sfw = if (optionsProvider().showAdultContent) "" else "&sfw=true"
+        return when (mode) {
+            AppContentMode.ANIME -> when (section) {
+                DiscoverSection.TRENDING -> "$JIKAN_API/top/anime?filter=airing&limit=25$sfw"
+                DiscoverSection.NEWLY_ADDED -> "$JIKAN_API/seasons/now?limit=25$sfw"
+                else -> "$JIKAN_API/top/anime?filter=bypopularity&limit=25$sfw"
+            }
+            AppContentMode.NOVEL -> {
+                val page = if (section == DiscoverSection.NEWLY_ADDED) 2 else 1
+                "$JIKAN_API/manga?type=lightnovel&order_by=popularity&sort=asc&limit=25&page=$page$sfw"
+            }
+            else -> when (section) {
+                DiscoverSection.TRENDING -> "$JIKAN_API/top/manga?filter=publishing&limit=25$sfw"
+                DiscoverSection.NEWLY_ADDED -> "$JIKAN_API/top/manga?filter=favorite&limit=25$sfw"
+                else -> "$JIKAN_API/top/manga?filter=bypopularity&limit=25$sfw"
             }
         }
-    }.fold(
-        onSuccess = { Result.Success(it) },
-        onFailure = { Result.Error(it.message ?: "MAL catalog failed") }
-    )
+    }
 
-    fun search(query: String, mode: AppContentMode): Result<List<TrackerMediaItem>> = runCatching {
+    fun search(query: String, mode: AppContentMode): Result<List<TrackerMediaItem>> {
         val clean = query.trim()
-        if (clean.isBlank()) return@runCatching emptyList()
-        val nsfw = if (optionsProvider().showAdultContent) "true" else "false"
-        val endpoint = if (mode == AppContentMode.ANIME) "anime" else "manga"
-        val url = "$API/$endpoint".toHttpUrl().newBuilder()
-            .addQueryParameter("q", clean)
-            .addQueryParameter("limit", "25")
-            .addQueryParameter("nsfw", nsfw)
-            .addQueryParameter("fields", FIELDS)
-            .build()
-        val arr = JSONObject(executePublic(url.toString())).optJSONArray("data") ?: JSONArray()
-        val parsed = buildList {
-            for (i in 0 until arr.length()) {
-                val node = arr.optJSONObject(i)?.optJSONObject("node") ?: continue
-                add(parseNode(node, mode))
+        if (clean.isBlank()) return Result.Success(emptyList())
+        return publicResult {
+            val parsed = fetchPublic(
+                emptyIsFailure = false,
+                isEmpty = { it.isEmpty() },
+                official = {
+                    val nsfw = if (optionsProvider().showAdultContent) "true" else "false"
+                    val endpoint = if (mode == AppContentMode.ANIME) "anime" else "manga"
+                    val url = "$API/$endpoint".toHttpUrl().newBuilder()
+                        .addQueryParameter("q", clean)
+                        .addQueryParameter("limit", "25")
+                        .addQueryParameter("nsfw", nsfw)
+                        .addQueryParameter("fields", FIELDS)
+                        .build()
+                    val arr = JSONObject(fetchPublicJson(url.toString(), isJikan = false))
+                        .optJSONArray("data") ?: JSONArray()
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            val node = arr.optJSONObject(i)?.optJSONObject("node") ?: continue
+                            add(parseNode(node, mode))
+                        }
+                    }
+                },
+                jikan = {
+                    val endpoint = if (mode == AppContentMode.ANIME) "anime" else "manga"
+                    val url = "$JIKAN_API/$endpoint".toHttpUrl().newBuilder()
+                        .addQueryParameter("q", clean)
+                        .addQueryParameter("limit", "25")
+                        .apply {
+                            if (!optionsProvider().showAdultContent) addQueryParameter("sfw", "true")
+                        }
+                        .build()
+                    val arr = JSONObject(fetchPublicJson(url.toString(), isJikan = true))
+                        .optJSONArray("data") ?: JSONArray()
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            arr.optJSONObject(i)?.let { node -> parseJikanItem(node, mode)?.let(::add) }
+                        }
+                    }
+                },
+            )
+            if (mode == AppContentMode.NOVEL) {
+                parsed.sortedByDescending { it.format.contains("novel", ignoreCase = true) }
+            } else {
+                parsed
             }
         }
-        if (mode == AppContentMode.NOVEL) {
-            parsed.sortedByDescending { it.format.contains("novel", ignoreCase = true) }
-        } else parsed
-    }.fold(
-        onSuccess = { Result.Success(it) },
-        onFailure = { Result.Error(it.message ?: "MAL search failed") }
-    )
+    }
 
-    fun fetchDetails(externalId: String, mode: AppContentMode): Result<TrackerMediaItem> = runCatching {
-        val ep = if (mode == AppContentMode.ANIME) "anime" else "manga"
-        val raw = executePublic("$API/$ep/$externalId?fields=$FIELDS")
-        parseNode(JSONObject(raw), mode)
-    }.fold(
-        onSuccess = { Result.Success(it) },
-        onFailure = { Result.Error(it.message ?: "MAL details failed") }
-    )
+    fun fetchDetails(externalId: String, mode: AppContentMode): Result<TrackerMediaItem> =
+        publicResult {
+            fetchPublic(
+                emptyIsFailure = false,
+                isEmpty = { false },
+                official = {
+                    val ep = if (mode == AppContentMode.ANIME) "anime" else "manga"
+                    parseNode(
+                        JSONObject(fetchPublicJson("$API/$ep/$externalId?fields=$FIELDS", isJikan = false)),
+                        mode,
+                    )
+                },
+                jikan = {
+                    val ep = if (mode == AppContentMode.ANIME) "anime" else "manga"
+                    val data = JSONObject(fetchPublicJson("$JIKAN_API/$ep/$externalId", isJikan = true))
+                        .optJSONObject("data")
+                        ?: throw PublicFetchException(
+                            PublicErrorKind.NOT_FOUND,
+                            404,
+                            "That title wasn't found on MyAnimeList.",
+                        )
+                    parseJikanItem(data, mode)
+                        ?: throw PublicFetchException(
+                            PublicErrorKind.NOT_FOUND,
+                            404,
+                            "That title wasn't found on MyAnimeList.",
+                        )
+                },
+            )
+        }
+
+    /** Map one Jikan v4 anime/manga object onto the same model the official API produces. */
+    private fun parseJikanItem(node: JSONObject, mode: AppContentMode): TrackerMediaItem? {
+        val malId = node.optLong("mal_id", 0L)
+        if (malId <= 0L) return null
+        val orig = node.optString("title")
+        val en = node.optString("title_english").takeIf { it.isNotBlank() && it != "null" }
+        val title = if (optionsProvider().preferEnglishTitles) en ?: orig else orig
+        val jpg = node.optJSONObject("images")?.optJSONObject("jpg")
+        val pic = jpg?.let { it.optString("large_image_url").ifBlank { it.optString("image_url") } }
+            ?.takeIf { it.isNotBlank() }
+        val type = node.optString("type")
+        val actualKind = when {
+            mode == AppContentMode.NOVEL -> AppContentMode.NOVEL
+            mode == AppContentMode.MANGA && type.contains("novel", ignoreCase = true) -> AppContentMode.NOVEL
+            else -> mode
+        }
+        val isAnime = actualKind == AppContentMode.ANIME
+        val genres = buildList {
+            for (key in listOf("genres", "themes", "demographics")) {
+                node.optJSONArray(key)?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        arr.optJSONObject(i)?.optString("name")?.takeIf { it.isNotBlank() }?.let(::add)
+                    }
+                }
+            }
+        }.distinct()
+        val year = node.optInt("year", 0).takeIf { it > 0 }
+            ?: node.optJSONObject("aired")?.optString("from")?.take(4)?.toIntOrNull()
+            ?: node.optJSONObject("published")?.optString("from")?.take(4)?.toIntOrNull()
+        val syns = buildList {
+            if (orig.isNotBlank()) add(orig)
+            en?.let(::add)
+            node.optString("title_japanese").takeIf { it.isNotBlank() }?.let(::add)
+            node.optJSONArray("title_synonyms")?.let { arr ->
+                for (i in 0 until arr.length()) arr.optString(i).takeIf { it.isNotBlank() }?.let(::add)
+            }
+        }.distinct()
+        return TrackerMediaItem(
+            provider = TrackerProvider.MAL,
+            externalId = malId.toString(),
+            mediaKind = actualKind,
+            title = title,
+            altTitle = orig,
+            overview = cleanTrackerSynopsis(node.optString("synopsis")),
+            posterUrl = pic,
+            coverUrl = pic,
+            status = node.optString("status").ifBlank { "Unknown" },
+            format = type.uppercase().replace(' ', '_'),
+            year = year,
+            score100 = node.optDouble("score", Double.NaN)
+                .takeIf { !it.isNaN() && it > 0 }?.let { (it * 10).roundToInt() },
+            totalUnits = (if (isAnime) node.optInt("episodes") else node.optInt("chapters"))
+                .takeIf { it > 0 },
+            genres = genres,
+            synonyms = syns,
+            webUrl = node.optString("url").ifBlank {
+                "https://myanimelist.net/${if (isAnime) "anime" else "manga"}/$malId"
+            },
+        )
+    }
 
     fun fetchUserLibraries(): Result<List<TrackerUserEntry>> {
         if (accessToken().isBlank()) return Result.Success(emptyList())

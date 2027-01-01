@@ -107,7 +107,10 @@ object ImageLoaderModule {
 
     private class ExtensionImageKeyer : Keyer<ExtensionImageRequest> {
         override fun key(data: ExtensionImageRequest, options: Options): String =
-            "ext_${data.extensionId}|${data.url}"
+            // Headers/base can change the bytes a CDN returns for the same URL.
+            "ext_${data.extensionId}|${data.url}|${data.baseUrl.orEmpty()}|" +
+                data.headers.entries.sortedBy { it.key.lowercase() }
+                    .joinToString(",") { "${it.key.lowercase()}=${it.value}" }
     }
 
     private class ExtensionIconKeyer : Keyer<ExtensionIconRequest> {
@@ -172,10 +175,13 @@ object ImageLoaderModule {
         private val extensionRepository: Lazy<ExtensionRepository>
     ) : Fetcher {
         override suspend fun fetch(): FetchResult? = fetchWithDiskCache(
-            cacheKey = "ext_${data.extensionId}|${data.url}",
+            cacheKey = ExtensionImageKeyer().key(data, options),
             options = options,
             imageLoader = imageLoader,
-            loadBytes = { extensionRepository.get().loadExtensionImageBytes(data.extensionId, data.url) }
+            loadBytes = {
+                extensionRepository.get()
+                    .loadExtensionImageBytes(data.extensionId, data.url, data.headers, data.baseUrl)
+            }
         )
 
         class Factory(

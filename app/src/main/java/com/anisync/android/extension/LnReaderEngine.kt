@@ -327,6 +327,7 @@ class LnReaderEngine(
                             title = name,
                             coverUrl = cover,
                             badge = extension.name,
+                            coverBaseUrl = site.takeIf { it.isNotBlank() },
                         )
                     )
                 }
@@ -398,6 +399,7 @@ class LnReaderEngine(
             ExtensionFallbackDetail(
                 title = title,
                 coverUrl = cover,
+                coverBaseUrl = site.takeIf { it.isNotBlank() },
                 description = summary,
                 genres = genres,
                 status = status,
@@ -737,12 +739,8 @@ class LnReaderEngine(
         }
     }
 
-    private fun resolveSiteUrl(site: String, value: String): String = when {
-        value.startsWith("http://") || value.startsWith("https://") -> value
-        value.startsWith("//") -> "https:$value"
-        site.isNotBlank() -> site.trimEnd('/') + "/" + value.trimStart('/')
-        else -> value
-    }
+    private fun resolveSiteUrl(site: String, value: String): String =
+        resolveExtensionUrl(site.takeIf { it.isNotBlank() }, value) ?: value
 
     private fun pruneChapterCacheIfNeeded() {
         val files = chapterCacheDir.listFiles() ?: return

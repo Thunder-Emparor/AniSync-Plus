@@ -1,6 +1,7 @@
 package com.anisync.android.extension
 
 import android.annotation.SuppressLint
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -30,7 +31,10 @@ import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.util.system.ChildFirstPathClassLoader
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -40,7 +44,9 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.coroutineContext
 
 /**
  * Real Mihon (Tachiyomi) extension engine with Yugen-style Internal APK Sandboxing:
@@ -86,38 +92,71 @@ class MihonExtensionEngine(
                 else -> listOf("$trimmed/index.json", "$trimmed/index.min.json")
             }
 
-            var raw: String? = null
-            var resolvedUrl = candidates.first()
-            var lastError: String? = null
+            // Repo indexes are repository *files*, so real mirrors exist for them
+            // (github.com/.../raw/... == raw.githubusercontent.com/... == jsDelivr gh).
+            // Trying them covers a DNS failure for one host while others resolve.
+            val expandedCandidates = candidates
+                .flatMap { listOf(it) + githubRepoFileMirrors(it) }
+                .distinct()
 
-            for (candidate in candidates) {
-                val request = Request.Builder()
-                    .url(candidate)
-                    .header("User-Agent", ExtensionMediaItem.DEFAULT_USER_AGENT)
-                    .build()
-                runCatching {
-                    httpClient.newCall(request).execute().use { response ->
-                        if (response.isSuccessful) {
-                            val body = response.body.string()
-                            val firstChar = body.trimStart().firstOrNull()
-                            if (firstChar == '[' || firstChar == '{') {
-                                raw = body
-                                resolvedUrl = candidate
-                            } else {
-                                lastError = "Unexpected non-JSON manifest at $candidate"
-                            }
-                        } else {
-                            lastError = "HTTP ${response.code} at $candidate"
-                        }
-                    }
-                }.onFailure { err ->
-                    lastError = err.message
-                }
+            var raw: String? = null
+            var resolvedUrl = expandedCandidates.first()
+            var lastFailure: Throwable? = null
+            var lastHttpCode: Int? = null
+
+            // Pass 1: system DNS for every candidate. Pass 2 (only if pass 1 hit a
+            // network/DNS failure): DNS-over-HTTPS, for device/ISP resolvers that
+            // fail on github hosts while the rest of the network works.
+            val clientPasses = listOf(httpClient) + extensionFallbackClients(httpClient).drop(1)
+            for ((passIndex, client) in clientPasses.withIndex()) {
                 if (raw != null) break
+                if (passIndex > 0 && (lastFailure == null || !isRetryableNetworkFailure(lastFailure!!))) break
+                for (candidate in expandedCandidates) {
+                    val request = Request.Builder()
+                        .url(candidate)
+                        .header("User-Agent", ExtensionMediaItem.DEFAULT_USER_AGENT)
+                        .build()
+                    try {
+                        client.newCall(request).execute().use { response ->
+                            if (response.isSuccessful) {
+                                val body = response.body.string()
+                                val firstChar = body.trimStart().firstOrNull()
+                                if (firstChar == '[' || firstChar == '{') {
+                                    raw = body
+                                    resolvedUrl = candidate
+                                } else {
+                                    lastFailure = ExtensionActionException(
+                                        "That repository link didn't return a Mihon extension index. " +
+                                            "Check the link and tap Retry.",
+                                        retryable = true,
+                                    )
+                                }
+                            } else {
+                                lastHttpCode = response.code
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        lastFailure = e
+                    }
+                    if (raw != null) break
+                }
             }
 
-            val jsonText = raw ?: error(lastError ?: "Could not fetch Mihon repository index from $trimmed")
-            val repoBase = resolvedUrl.substringBeforeLast('/')
+            val jsonText = raw ?: throw (lastFailure?.let {
+                ExtensionActionException(
+                    friendlyExtensionError(it, "load the Mihon repository"),
+                    retryable = isRetryableNetworkFailure(it),
+                    cause = it,
+                )
+            } ?: ExtensionActionException(
+                "Couldn't load the Mihon repository (server replied ${lastHttpCode ?: "with an error"}). " +
+                    "Check the repository link, then tap Retry.",
+                retryable = true,
+            ))
+            val repoBase = (candidates.firstOrNull { it.endsWith(".json", ignoreCase = true) }
+                ?: resolvedUrl).substringBeforeLast('/')
             val root = json.parseToJsonElement(jsonText)
 
             if (root is JsonObject) {
@@ -286,64 +325,90 @@ class MihonExtensionEngine(
     /**
      * Installs a Mihon APK either into private Internal Sandbox storage (`sandboxMode = true`)
      * or via Android's system PackageInstaller (`sandboxMode = false`).
+     *
+     * Download resilience: current keiyoushi `apkUrl`s are GitHub *release* assets
+     * (`github.com/.../releases/download/...`), which have no raw/jsDelivr mirror, so a
+     * device/ISP DNS failure for `github.com` (while `raw.githubusercontent.com` index
+     * and jsDelivr icons still load) used to fail every install with a raw hostname
+     * toast. Attempts now retry with backoff and fall back to DNS-over-HTTPS clients;
+     * legacy repo-file APK URLs additionally try their real jsDelivr mirror. The
+     * downloaded file is verified (size, ZIP/APK magic, parseable package, extension
+     * metadata, expected package name) before it is activated or handed to Android.
      */
     suspend fun installExtension(item: ExtensionItem, sandboxMode: Boolean): Result<ExtensionItem> =
         withContext(Dispatchers.IO) {
-            runCatching {
-                check(item.downloadUrl.isNotBlank()) { "No APK download URL for ${item.name}" }
+            try {
+                check(item.downloadUrl.isNotBlank()) {
+                    throw ExtensionActionException(
+                        "No download link is available for ${item.name}. Sync the repository, then tap Retry.",
+                        retryable = true,
+                    )
+                }
                 val safeName = item.pkgName.ifBlank { item.id }.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                val request = Request.Builder()
-                    .url(item.downloadUrl)
-                    .header("User-Agent", ExtensionMediaItem.DEFAULT_USER_AGENT)
-                    .build()
-
-                if (sandboxMode) {
+                val result = if (sandboxMode) {
                     val staged = File(sandboxDir, "$safeName.apk.part")
                     val target = File(sandboxDir, "$safeName.apk")
-                    httpClient.newCall(request).execute().use { response ->
-                        check(response.isSuccessful) { "HTTP ${response.code} downloading ${item.name}" }
-                        staged.outputStream().use { out -> response.body.byteStream().copyTo(out) }
+                    try {
+                        downloadApkResilient(item, staged)
+                        val pkgInfo = validateExtensionApk(item, staged)
+                        if (target.exists()) {
+                            target.setWritable(true)
+                            target.delete()
+                        }
+                        check(staged.renameTo(target)) {
+                            throw ExtensionActionException(
+                                "Couldn't finish installing ${item.name}. Tap Retry to try again.",
+                                retryable = true,
+                            )
+                        }
+                        // Mandatory on Android 14+ for PathClassLoader / DexClassLoader security
+                        target.setReadOnly()
+                        loadedSources.remove(pkgInfo.packageName)
+                        val meta = pkgInfo.applicationInfo?.metaData
+                        item.copy(
+                            pkgName = pkgInfo.packageName,
+                            version = "v${pkgInfo.versionName ?: item.latestVersion.removePrefix("v")}",
+                            latestVersion = "v${pkgInfo.versionName ?: item.latestVersion.removePrefix("v")}",
+                            versionCode = PackageInfoCompat.getLongVersionCode(pkgInfo),
+                            status = ExtensionStatus.INSTALLED,
+                            installMode = ExtensionInstallMode.SANDBOXED,
+                            localPath = target.absolutePath,
+                            sourceClass = readSourceClass(meta)
+                        )
+                    } finally {
+                        if (staged.exists()) staged.delete()
                     }
-                    // Validate extension APK before activating
-                    @Suppress("DEPRECATION")
-                    val pkgInfo = context.packageManager.getPackageArchiveInfo(
-                        staged.absolutePath,
-                        PackageManager.GET_META_DATA or PackageManager.GET_CONFIGURATIONS
-                    ) ?: run {
-                        staged.delete()
-                        error("Downloaded file for ${item.name} is not a valid Android APK")
-                    }
-                    check(isExtensionPackageInfo(pkgInfo)) {
-                        staged.delete()
-                        "${item.name} is not a valid Mihon extension APK"
-                    }
-                    if (target.exists()) {
-                        target.setWritable(true)
-                        target.delete()
-                    }
-                    check(staged.renameTo(target)) { "Failed to stage sandbox APK for ${item.name}" }
-                    // Mandatory on Android 14+ for PathClassLoader / DexClassLoader security
-                    target.setReadOnly()
-                    loadedSources.remove(pkgInfo.packageName)
-
-                    val meta = pkgInfo.applicationInfo?.metaData
-                    item.copy(
-                        pkgName = pkgInfo.packageName,
-                        version = "v${pkgInfo.versionName ?: item.latestVersion.removePrefix("v")}",
-                        latestVersion = "v${pkgInfo.versionName ?: item.latestVersion.removePrefix("v")}",
-                        versionCode = PackageInfoCompat.getLongVersionCode(pkgInfo),
-                        status = ExtensionStatus.INSTALLED,
-                        installMode = ExtensionInstallMode.SANDBOXED,
-                        localPath = target.absolutePath,
-                        sourceClass = readSourceClass(meta)
-                    )
                 } else {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                        !context.packageManager.canRequestPackageInstalls()
+                    ) {
+                        throw ExtensionActionException(
+                            "Unknown app installs are off for AniSync Plus. Allow " +
+                                "\"Install unknown apps\" for AniSync Plus, then tap Retry.",
+                            retryable = true,
+                        )
+                    }
+                    systemApkCacheDir.mkdirs()
+                    val staged = File(systemApkCacheDir, "$safeName.apk.part")
                     val apkFile = File(systemApkCacheDir, "$safeName.apk")
-                    httpClient.newCall(request).execute().use { response ->
-                        check(response.isSuccessful) { "HTTP ${response.code} downloading ${item.name}" }
-                        apkFile.outputStream().use { out -> response.body.byteStream().copyTo(out) }
+                    try {
+                        downloadApkResilient(item, staged)
+                        validateExtensionApk(item, staged)
+                        if (apkFile.exists()) apkFile.delete()
+                        check(staged.renameTo(apkFile)) {
+                            throw ExtensionActionException(
+                                "Couldn't finish preparing ${item.name} for installation. Tap Retry.",
+                                retryable = true,
+                            )
+                        }
+                    } finally {
+                        if (staged.exists()) staged.delete()
                     }
                     withContext(Dispatchers.Main) {
+                        // Authority must match AndroidManifest (${applicationId}.fileprovider)
+                        // and apkFile must live under a filepaths.xml root
+                        // (external-cache-path apk/, or cache-path apk/ when external
+                        // cache is unavailable) or getUriForFile throws.
                         val uri = FileProvider.getUriForFile(
                             context,
                             "${context.packageName}.fileprovider",
@@ -351,14 +416,179 @@ class MihonExtensionEngine(
                         )
                         val installIntent = Intent(Intent.ACTION_VIEW).apply {
                             setDataAndType(uri, "application/vnd.android.package-archive")
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            addFlags(
+                                Intent.FLAG_ACTIVITY_NEW_TASK or
+                                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                            )
                         }
-                        context.startActivity(installIntent)
+                        try {
+                            context.startActivity(installIntent)
+                        } catch (e: ActivityNotFoundException) {
+                            throw ExtensionActionException(
+                                "Android couldn't open the installer for ${item.name}. " +
+                                    "Enable \"Install unknown apps\" for AniSync Plus, then tap Retry.",
+                                retryable = true,
+                                cause = e,
+                            )
+                        }
                     }
                     item
                 }
+                Result.success(result)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ExtensionActionException) {
+                Result.failure(e)
+            } catch (e: Exception) {
+                Result.failure(
+                    ExtensionActionException(
+                        friendlyExtensionError(e, "install ${item.name}"),
+                        retryable = isRetryableNetworkFailure(e),
+                        cause = e,
+                    )
+                )
             }
         }
+
+    /**
+     * Downloads [ExtensionItem.downloadUrl] to [staged], retrying transient network
+     * failures with backoff across system-DNS and DNS-over-HTTPS clients (and the
+     * jsDelivr mirror when the URL is a GitHub repo file). Verifies the payload is
+     * really an APK (not an HTML error page) before returning.
+     */
+    private suspend fun downloadApkResilient(item: ExtensionItem, staged: File) {
+        val urls = (listOf(item.downloadUrl) + githubRepoFileMirrors(item.downloadUrl)).distinct()
+        val clients = extensionFallbackClients(httpClient)
+        // Interleave so a mirror is tried before the second DoH provider.
+        val attempts = buildList {
+            add(urls[0] to clients[0])
+            clients.getOrNull(1)?.let { add(urls[0] to it) }
+            urls.getOrNull(1)?.let { mirror -> add(mirror to clients[0]) }
+            clients.getOrNull(2)?.let { add(urls[0] to it) }
+            urls.getOrNull(1)?.let { mirror -> clients.getOrNull(1)?.let { add(mirror to it) } }
+        }.distinct()
+
+        var lastFailure: Throwable? = null
+        for ((index, attempt) in attempts.withIndex()) {
+            coroutineContext.ensureActive()
+            val (url, client) = attempt
+            try {
+                val request = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", ExtensionMediaItem.DEFAULT_USER_AGENT)
+                    .build()
+                client.newCall(request).execute().use { response ->
+                    when {
+                        response.isSuccessful -> {
+                            val contentType = response.header("Content-Type").orEmpty()
+                            if (contentType.startsWith("text/html", ignoreCase = true)) {
+                                throw ExtensionActionException(
+                                    "The download server returned a web page instead of ${item.name}. " +
+                                        "Sync the repository, then tap Retry.",
+                                    retryable = true,
+                                )
+                            }
+                            val expected = response.body.contentLength()
+                            val written = staged.outputStream().use { out ->
+                                response.body.byteStream().copyTo(out)
+                            }
+                            if (expected > 0 && written != expected) {
+                                throw IOException("Truncated download ($written of $expected bytes)")
+                            }
+                            verifyApkFile(item, staged)
+                            return
+                        }
+                        response.code == 404 || response.code == 410 -> {
+                            // This URL is gone; a mirror (if any) may still have it.
+                            lastFailure = ExtensionActionException(
+                                "${item.name} was not found on the download server (HTTP ${response.code}). " +
+                                    "Sync the repository to get the latest link, then tap Retry.",
+                                retryable = true,
+                            )
+                        }
+                        response.code == 429 || response.code >= 500 -> {
+                            lastFailure = ExtensionActionException(
+                                "The download server is busy (HTTP ${response.code}). " +
+                                    "Wait a moment, then tap Retry.",
+                                retryable = true,
+                            )
+                        }
+                        else -> throw ExtensionActionException(
+                            "Couldn't download ${item.name} (HTTP ${response.code}). " +
+                                "Sync the repository, then tap Retry.",
+                            retryable = true,
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ExtensionActionException) {
+                if (!e.retryable) throw e
+                lastFailure = e
+            } catch (e: Exception) {
+                if (!isRetryableNetworkFailure(e)) throw e
+                lastFailure = e
+            }
+            if (index < attempts.lastIndex) delay(700L * (index + 1))
+        }
+        val failure = lastFailure
+        throw ExtensionActionException(
+            if (failure is ExtensionActionException) {
+                failure.message ?: friendlyExtensionError(failure, "download ${item.name}")
+            } else {
+                friendlyExtensionError(
+                    failure ?: IOException("Download failed"),
+                    "download ${item.name}",
+                )
+            },
+            retryable = true,
+            cause = failure,
+        )
+    }
+
+    /** Size + ZIP-magic check; catches HTML error pages and truncated downloads early. */
+    private fun verifyApkFile(item: ExtensionItem, file: File) {
+        val head = ByteArray(4)
+        val read = runCatching {
+            file.inputStream().use { it.read(head) }
+        }.getOrDefault(0)
+        if (file.length() < MIN_APK_BYTES || read < 4 || !looksLikeApkBytes(head)) {
+            file.delete()
+            throw ExtensionActionException(
+                "The downloaded file for ${item.name} isn't a valid extension package. " +
+                    "Tap Retry to download it again.",
+                retryable = true,
+            )
+        }
+    }
+
+    /** Full trust check shared by sandbox and system installs. */
+    private fun validateExtensionApk(item: ExtensionItem, file: File): PackageInfo {
+        verifyApkFile(item, file)
+        @Suppress("DEPRECATION")
+        val pkgInfo = context.packageManager.getPackageArchiveInfo(
+            file.absolutePath,
+            PackageManager.GET_META_DATA or PackageManager.GET_CONFIGURATIONS
+        ) ?: throw ExtensionActionException(
+            "The downloaded file for ${item.name} isn't a valid Android package. " +
+                "Tap Retry to download it again.",
+            retryable = true,
+        )
+        if (!isExtensionPackageInfo(pkgInfo)) {
+            throw ExtensionActionException(
+                "${item.name} isn't a valid Mihon extension package, so it wasn't installed.",
+                retryable = false,
+            )
+        }
+        if (item.pkgName.isNotBlank() && pkgInfo.packageName != item.pkgName) {
+            throw ExtensionActionException(
+                "The downloaded package doesn't match ${item.name}, so it wasn't installed. " +
+                    "Sync the repository, then tap Retry.",
+                retryable = true,
+            )
+        }
+        return pkgInfo
+    }
 
     fun uninstallExtension(item: ExtensionItem): Boolean {
         val pkg = item.pkgName.ifBlank { item.id.removePrefix("mh_") }
@@ -471,7 +701,8 @@ class MihonExtensionEngine(
                     url = rawUrl,
                     title = runCatching { manga.title }.getOrDefault(""),
                     subtitle = source.name,
-                    coverUrl = thumb
+                    coverUrl = thumb,
+                    coverBaseUrl = httpSrc?.baseUrl
                 )
             }
         }
@@ -524,6 +755,7 @@ class MihonExtensionEngine(
             ExtensionFallbackDetail(
                 title = resolvedTitle,
                 coverUrl = detailsThumb,
+                coverBaseUrl = httpSrc?.baseUrl,
                 description = details.description.orEmpty(),
                 genres = details.genre.orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() },
                 status = statusLabel,
@@ -855,15 +1087,10 @@ class MihonExtensionEngine(
         }
     }
 
-    private fun normalizeUrl(baseUrl: String?, raw: String?): String? {
-        val clean = raw?.trim()?.takeIf { it.isNotBlank() } ?: return null
-        return when {
-            clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true) -> clean
-            clean.startsWith("//") -> "https:$clean"
-            clean.startsWith("/") && !baseUrl.isNullOrBlank() -> baseUrl.trimEnd('/') + clean
-            else -> clean
-        }
-    }
+    private fun normalizeUrl(baseUrl: String?, raw: String?): String? =
+        // Shared resolver: also handles path-relative thumbnails ("img/x.jpg"),
+        // which the old prefix checks passed through to OkHttp to fail on.
+        resolveExtensionUrl(baseUrl, raw)
 
     private fun resolveApkPath(item: ExtensionItem, pkg: String): String {
         val sandboxFile = File(sandboxDir, "${pkg.replace(Regex("[^a-zA-Z0-9._-]"), "_")}.apk")
@@ -913,6 +1140,7 @@ class MihonExtensionEngine(
     }
 
     companion object {
+        private const val MIN_APK_BYTES = 4_096L
         const val EXTENSION_FEATURE = "tachiyomi.extension"
         const val EXTENSION_FEATURE_NOVEL = "tachiyomi.novelextension"
         const val METADATA_SOURCE_CLASS = "tachiyomi.extension.class"

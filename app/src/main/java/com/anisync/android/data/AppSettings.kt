@@ -693,8 +693,9 @@ class AppSettings @Inject constructor(
     )
     val contentMode: StateFlow<AppContentMode> = _contentMode.asStateFlow()
 
-    // Start without AniList (guest mode): unlocks Extensions and alternate trackers
-    // without requiring an AniList OAuth login during onboarding or login.
+    // Guest mode ("Continue as guest"): a first-class signed-out state that unlocks
+    // browsing, Extensions, downloads and alternate trackers without an AniList account.
+    // The pref key keeps its original name so existing guest users stay in guest mode.
     private val _guestMode = MutableStateFlow(prefs.getBoolean(KEY_GUEST_MODE_NO_ANILIST, false))
     val guestMode: StateFlow<Boolean> = _guestMode.asStateFlow()
 

@@ -24,6 +24,13 @@ data class SectionFeed<T>(
     val items: List<T> = emptyList(),
     val isLoading: Boolean = true,
     val error: String? = null,
+    /**
+     * HTTP-style code behind [error] when the source reported one (429 rate limit,
+     * 401/403 access refused, 5xx server trouble, -1 no usable network). Lets the
+     * empty/error states say what actually happened instead of always blaming the
+     * connection. Null when the source gave no code.
+     */
+    val errorCode: Int? = null,
     val requested: Boolean = false
 ) {
     /** True once the rail has finished and has nothing worth drawing. */
@@ -36,8 +43,13 @@ data class SectionFeed<T>(
     fun settled(result: Result<List<T>>, keepOnError: Boolean): SectionFeed<T> = when (result) {
         is Result.Success -> SectionFeed(items = result.data, isLoading = false, requested = true)
         is Result.Error ->
-            if (keepOnError && items.isNotEmpty()) copy(isLoading = false, error = null)
-            else SectionFeed(isLoading = false, error = result.message, requested = true)
+            if (keepOnError && items.isNotEmpty()) copy(isLoading = false, error = null, errorCode = null)
+            else SectionFeed(
+                isLoading = false,
+                error = result.message,
+                errorCode = result.code,
+                requested = true
+            )
     }
 }
 
@@ -76,7 +88,8 @@ data class DiscoverFeeds(
     }
 }
 
-private fun <T> SectionFeed<T>.retrying(): SectionFeed<T> = copy(isLoading = true, error = null, requested = true)
+private fun <T> SectionFeed<T>.retrying(): SectionFeed<T> =
+    copy(isLoading = true, error = null, errorCode = null, requested = true)
 
 @Stable
 data class DiscoverUiState(
@@ -122,6 +135,17 @@ data class DiscoverUiState(
             val asked = sectionOrder.map { feeds.of(it) }.filter { it.requested }
             return asked.isNotEmpty() && asked.none { it.isLoading || it.items.isNotEmpty() }
         }
+
+    /**
+     * The first asked rail's failure code, for the nothing-to-show state. Null with
+     * [hasFeedError] false means every rail answered successfully but empty — a
+     * different situation from a failure, and the screen words it differently.
+     */
+    val firstFeedErrorCode: Int?
+        get() = sectionOrder.map { feeds.of(it) }.firstOrNull { it.error != null }?.errorCode
+
+    val hasFeedError: Boolean
+        get() = sectionOrder.any { feeds.of(it).error != null }
 }
 
 sealed interface DiscoverAction {

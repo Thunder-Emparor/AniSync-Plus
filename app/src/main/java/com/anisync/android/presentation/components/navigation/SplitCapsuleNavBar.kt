@@ -1,11 +1,13 @@
 package com.anisync.android.presentation.components.navigation
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -41,9 +43,19 @@ import androidx.compose.ui.unit.dp
 /**
  * 3rd Bottom Navigation Bar style ("Capsule") matching reference design:
  * - Left floating rounded capsule housing primary destinations where the selected item expands
- *   into an inner tonal pill with icon + label while unselected items render icon-only.
+ *   into an inner filled pill with icon + label while unselected items render icon-only.
  * - Right detached circular container holding the trailing destination (e.g. Profile) with
- *   accent icon tint and badge support.
+ *   badge support.
+ *
+ * Three clearly separated dynamic-colour shades, in light and dark alike: the capsule is the
+ * neutral [androidx.compose.material3.ColorScheme.surfaceContainerHigh], the selected pill is
+ * filled [androidx.compose.material3.ColorScheme.primary] (content `onPrimary`), and the detached
+ * circle is [androidx.compose.material3.ColorScheme.tertiaryContainer] (content
+ * `onTertiaryContainer`), filling with `tertiary`/`onTertiary` when it is the selected tab.
+ * Adjacent neutral surface tones (the old `surfaceContainerHigh` bar + `surfaceContainerHighest`
+ * pill + `surfaceContainerHigh` circle) were barely distinguishable — and collapse further under
+ * the AMOLED container shift — so the selected and trailing elements now come from the chromatic
+ * container families instead, which keep their separation in every scheme.
  */
 @Composable
 fun SplitCapsuleNavBar(
@@ -70,6 +82,12 @@ fun SplitCapsuleNavBar(
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             shape = RoundedCornerShape(outerRadius),
+            // Hairline so the pale neutral capsule still separates from a pale page in light
+            // mode (and from pure black under AMOLED) without adding a fourth shade.
+            border = BorderStroke(
+                1.dp,
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+            ),
             tonalElevation = 3.dp,
             shadowElevation = 4.dp,
             modifier = Modifier
@@ -105,17 +123,24 @@ fun RowScope.SplitCapsuleLeftItem(
         targetValue = if (selected) 16.dp else 10.dp,
         label = "splitCapsuleItemPad",
     )
-    val contentColor = if (selected) colors.onSurface else colors.onSurfaceVariant
+    // Filled primary pill: unmistakable against the neutral capsule in both polarities, unlike
+    // the old surfaceContainerHighest pill one neutral step above the bar. Animating from
+    // transparent primary keeps the fade in-hue instead of greying through the surface tones.
+    val pillColor by animateColorAsState(
+        targetValue = if (selected) colors.primary else colors.primary.copy(alpha = 0f),
+        label = "splitCapsulePill",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (selected) colors.onPrimary else colors.onSurfaceVariant,
+        label = "splitCapsuleContent",
+    )
 
     Box(
         modifier = modifier
             .then(if (selected) Modifier else Modifier.weight(1f))
             .height(50.dp)
             .clip(CircleShape)
-            .background(
-                color = if (selected) colors.surfaceContainerHighest else colors.surfaceContainerHigh.copy(alpha = 0f),
-                shape = CircleShape,
-            )
+            .background(color = pillColor, shape = CircleShape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = ripple(bounded = true),
@@ -157,9 +182,20 @@ fun SplitCapsuleTrailingButton(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
+    // Tertiary family, not the bar's neutral surface tone: the detached circle reads as its own
+    // shade at rest and fills solid (mirroring the selected pill) when Profile is open.
+    val containerColor by animateColorAsState(
+        targetValue = if (selected) colors.tertiary else colors.tertiaryContainer,
+        label = "splitCapsuleTrailingContainer",
+    )
+    val iconColor by animateColorAsState(
+        targetValue = if (selected) colors.onTertiary else colors.onTertiaryContainer,
+        label = "splitCapsuleTrailingContent",
+    )
     Surface(
-        color = if (selected) colors.secondaryContainer else colors.surfaceContainerHigh,
+        color = containerColor,
         shape = CircleShape,
+        border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.55f)),
         tonalElevation = 3.dp,
         shadowElevation = 4.dp,
         modifier = modifier.size(62.dp),
@@ -175,7 +211,6 @@ fun SplitCapsuleTrailingButton(
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            val iconColor = if (selected) colors.onSecondaryContainer else colors.primary
             CompositionLocalProvider(LocalContentColor provides iconColor) {
                 if (badge != null) badge() else icon()
             }

@@ -639,7 +639,9 @@ private fun DiscoverContent(
                 item(key = "offline", contentType = "empty_state") {
                     DiscoverOfflineState(
                         onRetry = onRefresh,
-                        modifier = Modifier.fillParentMaxHeight()
+                        modifier = Modifier.fillParentMaxHeight(),
+                        errorCode = state.firstFeedErrorCode,
+                        hasError = state.hasFeedError
                     )
                 }
                 return@LazyColumn
@@ -758,7 +760,10 @@ private fun LazyListScope.discoverSection(
 
     if (failed) {
         item(key = "${section.id}_error", contentType = "section_error") {
-            SectionErrorCard(onRetry = { onRetrySection(section) })
+            SectionErrorCard(
+                onRetry = { onRetrySection(section) },
+                errorCode = feed.errorCode
+            )
         }
         return
     }

@@ -331,13 +331,32 @@ fun ExtensionFallbackDetailsScreen(
                                         .width(106.dp)
                                         .height(150.dp)
                                 ) {
-                                    if (!detail.coverUrl.isNullOrBlank()) {
-                                        AsyncImage(
-                                            model = ExtensionImageRequest(detail.coverUrl!!, fallbackExt.id),
-                                            contentDescription = detail.title,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(MaterialTheme.colorScheme.secondaryContainer),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = detail.title.firstOrNull { it.isLetterOrDigit() }
+                                                ?.uppercaseChar()?.toString() ?: "?",
+                                            style = MaterialTheme.typography.displayMedium,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                                                .copy(alpha = 0.75f)
                                         )
+                                        if (!detail.coverUrl.isNullOrBlank()) {
+                                            AsyncImage(
+                                                model = ExtensionImageRequest(
+                                                    url = detail.coverUrl!!,
+                                                    extensionId = fallbackExt.id,
+                                                    headers = detail.coverHeaders,
+                                                    baseUrl = detail.coverBaseUrl
+                                                ),
+                                                contentDescription = detail.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        }
                                     }
                                 }
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

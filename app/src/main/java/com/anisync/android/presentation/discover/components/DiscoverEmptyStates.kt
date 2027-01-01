@@ -15,8 +15,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.Info
@@ -37,19 +40,52 @@ import com.anisync.android.presentation.components.EmptyStateAction
 /**
  * Nothing came back at all.
  *
- * Every rail owns its own request, so this only shows when they all failed, which in practice
- * means the network. A single rail failing gets [SectionErrorCard] instead and leaves the rest of
- * the screen alone.
+ * Every rail owns its own request, so this only shows when none of them has anything to
+ * draw. That is not always the network: a rate limit (429), a refused request (401/403),
+ * server trouble (5xx) and a successfully-empty catalogue each get their own icon and
+ * wording, chosen from the code the source reported ([errorCode]; -1 means no usable
+ * network, [hasError] false means every rail answered but empty). Status is carried by
+ * icon + text, never by a coloured dot. A single rail failing gets [SectionErrorCard]
+ * instead and leaves the rest of the screen alone.
  */
 @Composable
 fun DiscoverOfflineState(
     onRetry: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    errorCode: Int? = null,
+    hasError: Boolean = true
 ) {
+    val (icon, titleRes, descRes) = when {
+        !hasError -> Triple(
+            Icons.Default.Public,
+            R.string.discover_empty_none_title,
+            R.string.discover_empty_none_desc
+        )
+        errorCode == 429 -> Triple(
+            Icons.Default.Schedule,
+            R.string.discover_empty_rate_title,
+            R.string.discover_empty_rate_desc
+        )
+        errorCode == 401 || errorCode == 403 -> Triple(
+            Icons.Default.Lock,
+            R.string.discover_empty_auth_title,
+            R.string.discover_empty_auth_desc
+        )
+        errorCode != null && errorCode in 500..599 -> Triple(
+            Icons.Default.CloudOff,
+            R.string.discover_empty_server_title,
+            R.string.discover_empty_server_desc
+        )
+        else -> Triple(
+            Icons.Default.Public,
+            R.string.discover_empty_offline_title,
+            R.string.discover_empty_offline_desc
+        )
+    }
     EmptyState(
-        icon = Icons.Default.Public,
-        title = stringResource(R.string.discover_empty_offline_title),
-        description = stringResource(R.string.discover_empty_offline_desc),
+        icon = icon,
+        title = stringResource(titleRes),
+        description = stringResource(descRes),
         actionLabel = stringResource(R.string.discover_empty_action_retry),
         actionIcon = Icons.Default.Refresh,
         onAction = onRetry,
@@ -129,8 +165,18 @@ fun DiscoverNoResultsState(
 @Composable
 fun SectionErrorCard(
     onRetry: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    errorCode: Int? = null
 ) {
+    // Same honesty rule as the full-screen state: name the failure the source reported
+    // (rate limit / access / server) instead of implying the connection is at fault.
+    val (icon, descRes) = when {
+        errorCode == 429 -> Icons.Default.Schedule to R.string.discover_empty_rate_desc
+        errorCode == 401 || errorCode == 403 -> Icons.Default.Lock to R.string.discover_empty_auth_desc
+        errorCode != null && errorCode in 500..599 ->
+            Icons.Default.CloudOff to R.string.discover_empty_server_desc
+        else -> Icons.Outlined.Info to R.string.discover_section_error_desc
+    }
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -148,7 +194,7 @@ fun SectionErrorCard(
             contentAlignment = Alignment.Center
         ) {
             Icon(
-                imageVector = Icons.Outlined.Info,
+                imageVector = icon,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(20.dp)
@@ -166,7 +212,7 @@ fun SectionErrorCard(
                 color = MaterialTheme.colorScheme.onSurface
             )
             Text(
-                text = stringResource(R.string.discover_section_error_desc),
+                text = stringResource(descRes),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

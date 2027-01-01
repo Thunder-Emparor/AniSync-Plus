@@ -101,7 +101,11 @@ data class ExtensionCatalogCard(
     val subtitle: String = "",
     val coverUrl: String? = null,
     val badge: String = "",
-    val anilistMediaId: Int? = null
+    val anilistMediaId: Int? = null,
+    /** Headers the source requires for [coverUrl] (CloudStream `posterHeaders`: Referer/UA/…). */
+    val coverHeaders: Map<String, String> = emptyMap(),
+    /** Source/site base URL [coverUrl] was resolved against; also used as image Referer. */
+    val coverBaseUrl: String? = null
 )
 
 data class ExtensionMediaItem(
@@ -364,7 +368,11 @@ data class ExtensionPage(
 @androidx.compose.runtime.Immutable
 data class ExtensionImageRequest(
     val url: String,
-    val extensionId: String
+    val extensionId: String,
+    /** Source-required image headers (e.g. CloudStream `posterHeaders`). */
+    val headers: Map<String, String> = emptyMap(),
+    /** Source/site base URL for resolving relative [url]s and as the image Referer. */
+    val baseUrl: String? = null
 )
 
 @androidx.compose.runtime.Immutable
@@ -444,6 +452,8 @@ sealed interface ExtensionMatchResolution {
 data class ExtensionFallbackDetail(
     val title: String,
     val coverUrl: String? = null,
+    val coverHeaders: Map<String, String> = emptyMap(),
+    val coverBaseUrl: String? = null,
     val description: String = "",
     val genres: List<String> = emptyList(),
     val status: String = "",

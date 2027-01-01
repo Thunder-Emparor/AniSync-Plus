@@ -43,9 +43,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.anisync.android.R
 import com.anisync.android.extension.TrackerProvider
 import com.anisync.android.presentation.components.AppAlertDialog
 import com.anisync.android.presentation.components.AppCircularProgressIndicator
@@ -264,9 +266,11 @@ internal fun OtherTrackingProfilesOverviewShelf(
 }
 
 /**
- * Full Profile experience when the user started without AniList (Guest Mode):
- * shows the AniList quick sign-in header alongside full profile cards for Simkl, Kitsu, MAL,
- * MangaBaka, and Shikimori so all other tracker profiles live cleanly on the Profile tab.
+ * Full Profile experience in guest mode (no AniList account): the header names the guest state
+ * outright, then the AniList quick sign-in card sits alongside full profile cards for Simkl,
+ * Kitsu, MAL, MangaBaka, and Shikimori so all other tracker profiles live cleanly on the
+ * Profile tab. Signing in to AniList clears guest mode (see MainActivity) and this page gives
+ * way to the regular profile.
  */
 @Composable
 internal fun GuestTrackingProfilePage(
@@ -305,12 +309,20 @@ internal fun GuestTrackingProfilePage(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
+                    // The guest state is the headline, not a footnote: this page only exists
+                    // while signed out of AniList, and it should say so at a glance.
                     Text(
-                        text = "Profiles & Trackers",
+                        text = stringResource(R.string.guest_profile_title),
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
+                    Text(
+                        text = stringResource(R.string.guest_profile_supporting),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(modifier = Modifier.size(4.dp))
                     Text(
                         text = "Active tracker: ${activeTracker.label}",
                         style = MaterialTheme.typography.bodySmall,

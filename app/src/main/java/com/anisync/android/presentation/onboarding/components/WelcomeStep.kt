@@ -31,9 +31,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -83,14 +83,14 @@ fun WelcomeStep(
     onCreateAccount: () -> Unit,
     onAppLocaleSelected: (AppLocale) -> Unit,
     modifier: Modifier = Modifier,
-    onStartWithoutAniList: () -> Unit = {}
+    onContinueAsGuest: () -> Unit = {}
 ) {
     val welcomeCopy: @Composable ColumnScope.(TextAlign) -> Unit = { textAlign ->
         WelcomeCopy(
             textAlign = textAlign,
             appLocale = appLocale,
             onContinue = onContinue,
-            onStartWithoutAniList = onStartWithoutAniList,
+            onContinueAsGuest = onContinueAsGuest,
             onCreateAccount = onCreateAccount,
             onAppLocaleSelected = onAppLocaleSelected
         )
@@ -226,7 +226,7 @@ private fun ColumnScope.WelcomeCopy(
     textAlign: TextAlign,
     appLocale: AppLocale,
     onContinue: () -> Unit,
-    onStartWithoutAniList: () -> Unit,
+    onContinueAsGuest: () -> Unit,
     onCreateAccount: () -> Unit,
     onAppLocaleSelected: (AppLocale) -> Unit
 ) {
@@ -273,20 +273,33 @@ private fun ColumnScope.WelcomeCopy(
 
     Spacer(modifier = Modifier.height(12.dp))
 
-    OutlinedButton(
-        onClick = onStartWithoutAniList,
+    // Guest mode sits beside the AniList handoff as an equal, named way in — filled tonal
+    // rather than an outlined afterthought — and says what it unlocks.
+    FilledTonalButton(
+        onClick = onContinueAsGuest,
         shape = RoundedCornerShape(18.dp),
         modifier = Modifier
             .fillMaxWidth()
             .height(50.dp)
     ) {
         Text(
-            text = "Start without AniList",
+            text = stringResource(R.string.guest_continue),
             style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface
+            fontWeight = FontWeight.SemiBold
         )
     }
+
+    Spacer(modifier = Modifier.height(8.dp))
+
+    Text(
+        text = stringResource(R.string.guest_mode_supporting),
+        style = MaterialTheme.typography.bodySmall,
+        textAlign = textAlign,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier
+            .align(alignment)
+            .padding(horizontal = if (centred) 12.dp else 0.dp)
+    )
 
     Spacer(modifier = Modifier.height(18.dp))
 

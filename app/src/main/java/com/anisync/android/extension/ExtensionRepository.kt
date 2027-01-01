@@ -376,7 +376,7 @@ class ExtensionRepository @Inject constructor(
     }
 
     suspend fun installOrUpdate(item: ExtensionItem): Result<String> {
-        return when (item.engine) {
+        val result = when (item.engine) {
             ExtensionEngine.MIHON -> {
                 val useSandbox = _sandboxMode.value
                 mihonEngine.installExtension(item, sandboxMode = useSandbox).map { installedItem ->
@@ -419,6 +419,16 @@ class ExtensionRepository @Inject constructor(
                     "Installed ${installedItem.name} (${installedItem.version})"
                 }
             }
+        }
+        // UI shows failure messages directly: keep them actionable, never raw
+        // exception text (e.g. a DNS hostname error from the download client).
+        return result.recoverCatching { err ->
+            if (err is ExtensionActionException) throw err
+            throw ExtensionActionException(
+                friendlyExtensionError(err, "install ${item.name}"),
+                retryable = isRetryableNetworkFailure(err),
+                cause = err,
+            )
         }
     }
 
@@ -670,24 +680,85 @@ class ExtensionRepository @Inject constructor(
     }
 
     /**
-     * Fetches cover/thumbnail bytes for Coil `ExtensionImageRequest` using the extension's own
-     * OkHttpClient + headers (Yugen MihonImageFetcher parity) before falling back to shared client.
+     * Fetches cover/thumbnail bytes for Coil `ExtensionImageRequest`.
+     *
+     * Posters were blank for CloudStream sources because this used to hand the raw
+     * `posterUrl` to OkHttp with only a User-Agent: relative/protocol-relative URLs
+     * throw, `http://` URLs are blocked as cleartext (targetSdk 37), and hotlink-
+     * protected CDNs 403 without the source's Referer/`posterHeaders`. Now the URL is
+     * absolutized against the source base, source headers + Referer are sent, an
+     * HTTPS upgrade is tried for cleartext URLs, and a header-less retry covers CDNs
+     * that reject a foreign Referer. Mihon still goes through its own source client
+     * first (cookies/Cloudflare), with this as fallback.
      */
-    suspend fun loadExtensionImageBytes(extensionId: String, imageUrl: String): ByteArray? = withContext(Dispatchers.IO) {
+    suspend fun loadExtensionImageBytes(
+        extensionId: String,
+        imageUrl: String,
+        headers: Map<String, String> = emptyMap(),
+        baseUrl: String? = null,
+    ): ByteArray? = withContext(Dispatchers.IO) {
         if (imageUrl.isBlank()) return@withContext null
-        val ext = _extensions.value.find { it.id == extensionId }
-        if (ext?.engine == ExtensionEngine.MIHON) {
-            mihonEngine.loadCoverBytes(ext, imageUrl)?.let { return@withContext it }
+        if (imageUrl.startsWith("data:image/", ignoreCase = true)) {
+            return@withContext runCatching {
+                android.util.Base64.decode(
+                    imageUrl.substringAfter(',', ""),
+                    android.util.Base64.DEFAULT,
+                ).takeIf { it.isNotEmpty() }
+            }.getOrNull()
         }
-        runCatching {
-            val req = Request.Builder()
-                .url(imageUrl)
-                .header("User-Agent", ExtensionMediaItem.DEFAULT_USER_AGENT)
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) resp.body.bytes() else null
+        val ext = _extensions.value.find { it.id == extensionId }
+        // Only pay for a base-URL lookup when the URL actually needs resolving or a
+        // Referer: catalog mapping already absolutizes and passes coverBaseUrl.
+        val effectiveBase = baseUrl?.takeIf { it.isNotBlank() } ?: ext?.let { item ->
+            runCatching {
+                when (item.engine) {
+                    ExtensionEngine.CLOUDSTREAM -> cloudStreamEngine.getBaseUrl(item)
+                    ExtensionEngine.MIHON -> mihonEngine.getBaseUrl(item)
+                    ExtensionEngine.LNREADER -> lnReaderEngine.getBaseUrl(item)
+                }
+            }.getOrNull()
+        }
+        val resolved = resolveExtensionUrl(effectiveBase, imageUrl) ?: return@withContext null
+
+        if (ext?.engine == ExtensionEngine.MIHON) {
+            mihonEngine.loadCoverBytes(ext, resolved)
+                ?.takeIf { looksLikeImageBytes(it, null) }
+                ?.let { return@withContext it }
+        }
+
+        val referer = headers.entries.firstOrNull { it.key.equals("Referer", true) }?.value
+            ?: effectiveBase?.takeIf { it.startsWith("http") }?.trimEnd('/')?.plus("/")
+        // Attempt 1: source headers + Referer (hotlink protection). Attempt 2: source
+        // headers without our Referer (CDNs that reject it). Deduped when identical.
+        val headerSets = listOf(
+            headers + listOfNotNull(referer?.let { "Referer" to it }),
+            headers,
+        ).distinct()
+        for (candidate in extensionImageUrlCandidates(resolved)) {
+            for (headerSet in headerSets) {
+                val bytes = runCatching {
+                    val builder = Request.Builder().url(candidate)
+                    var hasUserAgent = false
+                    headerSet.forEach { (name, value) ->
+                        if (name.isNotBlank() && value.isNotBlank() && '\n' !in value && '\r' !in value) {
+                            builder.header(name, value)
+                            if (name.equals("User-Agent", true)) hasUserAgent = true
+                        }
+                    }
+                    if (!hasUserAgent) {
+                        builder.header("User-Agent", ExtensionMediaItem.DEFAULT_USER_AGENT)
+                    }
+                    httpClient.newCall(builder.build()).execute().use { resp ->
+                        if (!resp.isSuccessful) null
+                        else resp.body.bytes().takeIf {
+                            looksLikeImageBytes(it, resp.header("Content-Type"))
+                        }
+                    }
+                }.getOrNull()
+                if (bytes != null) return@withContext bytes
             }
-        }.getOrNull()
+        }
+        null
     }
 
     /**
@@ -695,16 +766,23 @@ class ExtensionRepository @Inject constructor(
      * to extracting the native launcher icon from installed/sandboxed Mihon APKs (`PackageManager`).
      */
     suspend fun loadExtensionIconBytes(extensionId: String, iconUrl: String?): ByteArray? = withContext(Dispatchers.IO) {
-        if (!iconUrl.isNullOrBlank()) {
-            runCatching {
-                val req = Request.Builder()
-                    .url(iconUrl)
-                    .header("User-Agent", ExtensionMediaItem.DEFAULT_USER_AGENT)
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) resp.body.bytes() else null
-                }
-            }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { return@withContext it }
+        val resolvedIcon = resolveExtensionUrl(null, iconUrl)
+        if (!resolvedIcon.isNullOrBlank()) {
+            for (candidate in extensionImageUrlCandidates(resolvedIcon)) {
+                runCatching {
+                    val req = Request.Builder()
+                        .url(candidate)
+                        .header("User-Agent", ExtensionMediaItem.DEFAULT_USER_AGENT)
+                        .build()
+                    httpClient.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            resp.body.bytes().takeIf {
+                                looksLikeImageBytes(it, resp.header("Content-Type"))
+                            }
+                        } else null
+                    }
+                }.getOrNull()?.let { return@withContext it }
+            }
         }
         val ext = _extensions.value.find { it.id == extensionId } ?: return@withContext null
         if (ext.engine == ExtensionEngine.MIHON) {

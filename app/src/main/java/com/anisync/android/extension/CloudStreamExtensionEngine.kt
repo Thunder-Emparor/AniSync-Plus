@@ -380,7 +380,7 @@ class CloudStreamExtensionEngine(
             if (query.isNotBlank()) {
                 val res = withTimeout(25_000L) { api.search(query, page) }
                     ?: error("${api.name}: search returned null")
-                return@runCatching res.items.mapToCards(api.name, item.id)
+                return@runCatching res.items.mapToCards(api, item.id)
             }
 
             // If plugin declares hasMainPage == false or empty mainPage, fallback to api.search("a") / ""
@@ -388,7 +388,7 @@ class CloudStreamExtensionEngine(
                 val res = withTimeout(25_000L) {
                     api.search("a", page) ?: api.search("", page)
                 } ?: error("${api.name}: no mainPage and search returned null")
-                return@runCatching res.items.mapToCards(api.name, item.id)
+                return@runCatching res.items.mapToCards(api, item.id)
             }
 
             val targetSections = when {
@@ -406,7 +406,7 @@ class CloudStreamExtensionEngine(
                     }
                 }.awaitAll()
             }
-            loadedEntries.flatten().distinctBy { it.url }.mapToCards(api.name, item.id)
+            loadedEntries.flatten().distinctBy { it.url }.mapToCards(api, item.id)
         }
     }
 
@@ -420,7 +420,7 @@ class CloudStreamExtensionEngine(
             val api = loadProviders(item).first()
             val loadResp: LoadResponse = withTimeout(25_000L) { api.load(api.fixUrl(showUrl)) }
                 ?: error("${api.name}: load($showUrl) returned null")
-            val episodes = extractEpisodesFromLoadResponse(loadResp, api.name)
+            val episodes = extractEpisodesFromLoadResponse(loadResp, api.name, api.mainUrl)
             val statusLabel = when ((loadResp as? com.lagradost.cloudstream3.EpisodeResponse)?.showStatus) {
                 com.lagradost.cloudstream3.ShowStatus.Ongoing -> "Releasing"
                 com.lagradost.cloudstream3.ShowStatus.Completed -> "Completed"
@@ -428,7 +428,11 @@ class CloudStreamExtensionEngine(
             }
             ExtensionFallbackDetail(
                 title = loadResp.name.takeIf { it.isNotBlank() } ?: fallbackTitle,
-                coverUrl = loadResp.posterUrl ?: fallbackCover,
+                coverUrl = resolveExtensionUrl(api.mainUrl, loadResp.posterUrl)
+                    ?: resolveExtensionUrl(api.mainUrl, loadResp.backgroundPosterUrl)
+                    ?: resolveExtensionUrl(api.mainUrl, fallbackCover),
+                coverHeaders = loadResp.posterHeaders.orEmpty(),
+                coverBaseUrl = api.mainUrl,
                 description = loadResp.plot.orEmpty(),
                 genres = loadResp.tags?.filter { it.isNotBlank() }.orEmpty(),
                 status = statusLabel,
@@ -443,11 +447,11 @@ class CloudStreamExtensionEngine(
                 val api = loadProviders(item).first()
                 val loadResp: LoadResponse = withTimeout(25_000L) { api.load(api.fixUrl(showUrl)) }
                     ?: error("${api.name}: load($showUrl) returned null")
-                extractEpisodesFromLoadResponse(loadResp, api.name)
+                extractEpisodesFromLoadResponse(loadResp, api.name, api.mainUrl)
             }
         }
 
-    private fun extractEpisodesFromLoadResponse(loadResp: LoadResponse, apiName: String): List<ExtensionMediaItem> =
+    private fun extractEpisodesFromLoadResponse(loadResp: LoadResponse, apiName: String, baseUrl: String?): List<ExtensionMediaItem> =
         when (loadResp) {
             is MovieLoadResponse -> listOf(
                 ExtensionMediaItem(1, loadResp.name, apiName, loadResp.dataUrl)
@@ -458,14 +462,15 @@ class CloudStreamExtensionEngine(
             is TvSeriesLoadResponse -> loadResp.episodes
                 .filter { it.data.isNotBlank() }
                 .sortedWith(compareBy({ it.season ?: 0 }, { it.episode ?: Int.MAX_VALUE }))
-                .mapIndexed { idx, ep -> ep.toMediaItem(idx + 1, apiName) }
+                .mapIndexed { idx, ep -> ep.toMediaItem(idx + 1, apiName, baseUrl) }
             is AnimeLoadResponse -> loadResp.episodes.entries.flatMap { (dub, eps) ->
                 eps.filter { it.data.isNotBlank() }
                     .sortedWith(compareBy({ it.season ?: 0 }, { it.episode ?: Int.MAX_VALUE }))
                     .mapIndexed { idx, ep ->
                         ep.toMediaItem(
                             idx + 1,
-                            dub.takeUnless { it == DubStatus.None }?.name ?: apiName
+                            dub.takeUnless { it == DubStatus.None }?.name ?: apiName,
+                            baseUrl
                         )
                     }
             }
@@ -636,18 +641,32 @@ class CloudStreamExtensionEngine(
             lower.endsWith(".mpd")
     }
 
-    private fun List<SearchResponse>.mapToCards(sourceName: String, extId: String): List<ExtensionCatalogCard> =
+    private fun List<SearchResponse>.mapToCards(api: MainAPI, extId: String): List<ExtensionCatalogCard> =
         mapIndexed { idx, r ->
             ExtensionCatalogCard(
                 id = "${extId}_${idx}_${r.url.hashCode()}",
-                url = r.url,
+                // Plugins frequently return relative show/poster URLs; titles still
+                // render, but OkHttp rejects a relative poster outright, which is why
+                // every cover fell back to the placeholder. Absolutize against mainUrl
+                // and keep posterHeaders (Referer/UA) the CDN requires.
+                // Only path-like show URLs are absolutized: some plugins use an
+                // opaque data payload (id/JSON) as SearchResponse.url instead.
+                url = if (r.url.startsWith("/") || r.url.startsWith("./") ||
+                    r.url.startsWith("../")
+                ) {
+                    resolveExtensionUrl(api.mainUrl, r.url) ?: r.url
+                } else {
+                    r.url
+                },
                 title = r.name,
-                subtitle = sourceName,
-                coverUrl = r.posterUrl
+                subtitle = api.name,
+                coverUrl = resolveExtensionUrl(api.mainUrl, r.posterUrl),
+                coverHeaders = r.posterHeaders.orEmpty(),
+                coverBaseUrl = api.mainUrl
             )
         }
 
-    private fun Episode.toMediaItem(fallbackNum: Int, sub: String): ExtensionMediaItem {
+    private fun Episode.toMediaItem(fallbackNum: Int, sub: String, baseUrl: String?): ExtensionMediaItem {
         val num = episode ?: fallbackNum
         val dateText = date?.takeIf { it > 0L }?.let { raw ->
             val ms = if (raw < 10_000_000_000L) raw * 1000L else raw
@@ -658,7 +677,7 @@ class CloudStreamExtensionEngine(
             title = name?.takeIf { it.isNotBlank() } ?: "Episode $num",
             subtitle = sub,
             url = data,
-            thumbnailUrl = posterUrl?.takeIf { it.isNotBlank() },
+            thumbnailUrl = resolveExtensionUrl(baseUrl, posterUrl),
             description = description.orEmpty(),
             airDate = dateText,
             season = season,

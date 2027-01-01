@@ -1183,14 +1183,15 @@ private fun ExtensionPosterCard(
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = Icons.Default.Extension,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
-            )
+            ExtensionCoverPlaceholder(title = card.title, large = true)
             if (!card.coverUrl.isNullOrBlank()) {
                 AsyncImage(
-                    model = ExtensionImageRequest(card.coverUrl, extensionId),
+                    model = ExtensionImageRequest(
+                        url = card.coverUrl,
+                        extensionId = extensionId,
+                        headers = card.coverHeaders,
+                        baseUrl = card.coverBaseUrl,
+                    ),
                     contentDescription = card.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
@@ -1234,14 +1235,15 @@ private fun ExtensionListRowCard(
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = Icons.Default.Extension,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                )
+                ExtensionCoverPlaceholder(title = card.title, large = false)
                 if (!card.coverUrl.isNullOrBlank()) {
                     AsyncImage(
-                        model = ExtensionImageRequest(card.coverUrl, extensionId),
+                        model = ExtensionImageRequest(
+                            url = card.coverUrl,
+                            extensionId = extensionId,
+                            headers = card.coverHeaders,
+                            baseUrl = card.coverBaseUrl,
+                        ),
                         contentDescription = card.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
@@ -1267,5 +1269,29 @@ private fun ExtensionListRowCard(
                 }
             }
         }
+    }
+}
+
+/**
+ * Tonal initial-letter placeholder drawn *behind* the cover image: a loaded poster
+ * covers it, while a missing/failed poster shows the title initial instead of a
+ * generic puzzle-piece icon.
+ */
+@Composable
+private fun ExtensionCoverPlaceholder(title: String, large: Boolean) {
+    val initial = title.firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "?"
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.secondaryContainer),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = initial,
+            style = if (large) MaterialTheme.typography.displayMedium
+            else MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.75f),
+        )
     }
 }

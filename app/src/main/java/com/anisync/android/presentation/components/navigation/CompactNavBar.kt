@@ -6,6 +6,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -42,7 +43,10 @@ import com.anisync.android.data.NavBarStyle
  * to support:
  *  - Two visual styles via [NavBarStyle] ([NavBarStyle.ANCHORED] vs [NavBarStyle.FLOATING])
  *  - Animated per-item label show/hide (M3 default cannot fully hide labels)
- *  - Pill-shape indicator behind the icon on the selected destination
+ *  - Pill-shape indicator behind the icon on the selected destination, filled with
+ *    [androidx.compose.material3.ColorScheme.primary] (`onPrimary` icon) so it stays clearly
+ *    separated from the neutral `surfaceContainerHigh`/`surfaceContainer` bar in light and
+ *    dark — the same shade system as the split-capsule bar.
  *
  * Slot-based: caller emits one [CompactNavBarItem] per destination via [content].
  */
@@ -73,6 +77,10 @@ fun CompactNavBar(
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     shape = RoundedCornerShape(radiusDp),
+                    border = BorderStroke(
+                        1.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                    ),
                     tonalElevation = 3.dp,
                     shadowElevation = 4.dp,
                     modifier = Modifier.fillMaxWidth()
@@ -141,7 +149,7 @@ fun RowScope.CompactNavBarItem(
 ) {
     val indicatorColor by animateColorAsState(
         targetValue = if (selected) {
-            MaterialTheme.colorScheme.secondaryContainer
+            MaterialTheme.colorScheme.primary
         } else {
             Color.Transparent
         },
@@ -149,7 +157,7 @@ fun RowScope.CompactNavBarItem(
     )
     val iconTint by animateColorAsState(
         targetValue = if (selected) {
-            MaterialTheme.colorScheme.onSecondaryContainer
+            MaterialTheme.colorScheme.onPrimary
         } else {
             MaterialTheme.colorScheme.onSurfaceVariant
         },

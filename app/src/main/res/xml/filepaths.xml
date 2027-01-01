@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
+    <!-- Mihon system-install APK staging (externalCacheDir/apk). -->
     <external-cache-path name="apk" path="apk/" />
+    <!-- Same staging when external cache is unavailable (cacheDir/apk fallback);
+         without this root FileProvider.getUriForFile throws and no install intent fires. -->
+    <cache-path name="apk_cache" path="apk/" />
     <cache-path name="shared_images" path="shared/" />
 </paths>

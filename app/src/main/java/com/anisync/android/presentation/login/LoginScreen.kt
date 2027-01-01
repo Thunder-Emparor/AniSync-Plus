@@ -35,9 +35,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.rounded.Book
 import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -136,7 +136,11 @@ fun LoginScreen() {
                             com.anisync.android.util.AppLinksUtil.openInBrowser(context, AniListAuth.AUTH_URL)
                         }
                     )
-                    OutlinedButton(
+                    // Guest mode is a first-class way in: filled tonal (not a bare outline),
+                    // named for what it is, with what it unlocks spelled out underneath.
+                    // MainActivity gates on guestMode, so this goes straight to MainScreen —
+                    // no login loop — and signing in to AniList later clears guest mode.
+                    FilledTonalButton(
                         onClick = { appSettings.setGuestMode(true) },
                         shape = RoundedCornerShape(24.dp),
                         modifier = Modifier
@@ -144,12 +148,18 @@ fun LoginScreen() {
                             .height(50.dp)
                     ) {
                         Text(
-                            text = "Start without AniList",
+                            text = stringResource(R.string.guest_continue),
                             style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
+                    Text(
+                        text = stringResource(R.string.guest_mode_supporting),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
                 }
             }
 
