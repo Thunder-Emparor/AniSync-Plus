@@ -191,5 +191,11 @@ fun friendlyExtensionError(t: Throwable, action: String): String = when {
         "Couldn't $action: secure connection failed. Check your network/date & time, then tap Retry."
     t is IOException ->
         "Couldn't $action due to a network problem. Check your connection, then tap Retry."
+    // Extension code linked against a class/method this build does not provide
+    // (e.g. R8 removed a host class). Raw linkage text names internal classes
+    // and retrying cannot help; point at updating instead.
+    t is LinkageError ->
+        "Couldn't $action: this extension is not compatible with this app build. " +
+            "Update AniSync Plus (or reinstall the extension), then try again."
     else -> "Couldn't $action. Tap Retry to try again."
 }

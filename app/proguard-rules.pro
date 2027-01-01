@@ -16,7 +16,44 @@
 -dontwarn com.google.re2j.Pattern
 
 # ---- Mihon & CloudStream runtime extension host keep rules ----
+# Extension code is loaded dynamically (DexClassLoader / ChildFirstPathClassLoader
+# with the app classloader as parent) and links against host classes by their
+# original names. R8 cannot see those references, so every host package an
+# extension can plausibly link against must be kept unrenamed and unshrunk.
+# Missing kotlin.** here broke signed builds: R8 tree-shook stdlib facade
+# classes the app itself does not reference (e.g. kotlin.collections.SetsKt),
+# and extension catalogs failed with NoClassDefFoundError. Debug builds do not
+# run R8, which is why only the signed release was affected.
 -keepattributes Signature,Annotation,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations,RuntimeVisibleParameterAnnotations
+
+# Kotlin stdlib + kotlinx (coroutines, serialization, datetime, io,
+# collections-immutable): extension bytecode references these everywhere,
+# including facade classes like kotlin.collections.SetsKt / MapsKt.
+-keep class kotlin.** { *; }
+-keep interface kotlin.** { *; }
+-dontwarn kotlin.**
+-keep class kotlinx.** { *; }
+-keep interface kotlinx.** { *; }
+-dontwarn kotlinx.**
+-keep class org.jetbrains.annotations.** { *; }
+-dontwarn org.jetbrains.annotations.**
+
+# AndroidX pieces named in Mihon/CloudStream API signatures.
+-keep class androidx.annotation.** { *; }
+-keep class androidx.core.** { *; }
+-keep interface androidx.core.** { *; }
+-dontwarn androidx.core.**
+
+# Libraries the CloudStream runtime API exposes to plugins.
+-keep class com.google.gson.** { *; }
+-keep interface com.google.gson.** { *; }
+-dontwarn com.google.gson.**
+-keep class io.ktor.** { *; }
+-keep interface io.ktor.** { *; }
+-dontwarn io.ktor.**
+-keep class dev.whyoleg.cryptography.** { *; }
+-keep interface dev.whyoleg.cryptography.** { *; }
+-dontwarn dev.whyoleg.cryptography.**
 
 -keep class eu.kanade.tachiyomi.** { *; }
 -keep interface eu.kanade.tachiyomi.** { *; }

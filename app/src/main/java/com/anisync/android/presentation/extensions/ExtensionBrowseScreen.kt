@@ -93,6 +93,7 @@ import com.anisync.android.extension.ExtensionMatchResolution
 import com.anisync.android.extension.ExtensionStatus
 import com.anisync.android.extension.ExtensionStreamCategory
 import com.anisync.android.extension.ExtensionTitleCandidate
+import com.anisync.android.extension.friendlyExtensionError
 import com.anisync.android.simkl.SimklMediaItem
 import com.anisync.android.presentation.components.filtersheet.SortSheet
 import com.anisync.android.presentation.library.components.SortActionButton
@@ -310,7 +311,7 @@ fun ExtensionBrowseScreen(
         }.onFailure { err ->
             cards = emptyList()
             canLoadMore = false
-            loadError = err.message ?: "Failed loading content from ${ext.name}"
+            loadError = friendlyExtensionError(err, "load the ${ext.name} catalog")
         }
         isLoading = false
     }
