@@ -93,7 +93,11 @@ data class ExtensionItem(
     val sourceClass: String = "",
     val sourceCount: Int = 1,
     val isNsfw: Boolean = false,
-    val streamCategory: ExtensionStreamCategory = ExtensionStreamCategory.ANIME
+    val streamCategory: ExtensionStreamCategory = ExtensionStreamCategory.ANIME,
+    /** Expected SHA-256 of the download (`sha256-<hex>` or bare hex), when the repo publishes one. */
+    val downloadHash: String = "",
+    /** Expected download size in bytes, when the repo publishes one (0 = unknown). */
+    val downloadSize: Long = 0L
 )
 
 data class ExtensionCatalogCard(

@@ -1174,7 +1174,7 @@ class MihonExtensionEngine internal constructor(
      */
     suspend fun getChapterText(item: ExtensionItem, chapterUrl: String): Result<String> =
         withContext(Dispatchers.IO) {
-            runCatching {
+            try {
                 val source = loadSource(item)
                 check(source.isNovelSource || config.kind == ApkExtensionKind.NOVEL) {
                     "${item.name} is not a novel source"
@@ -1190,9 +1190,21 @@ class MihonExtensionEngine internal constructor(
                     }
                 }
                 @Suppress("DEPRECATION")
-                val pages = runCatching { source.getPageList(schapter) }.getOrDefault(emptyList())
+                val pages = try {
+                    source.getPageList(schapter)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    emptyList()
+                }
                 val page = pages.firstOrNull() ?: Page(index = 0, url = chapterUrl)
-                val fetched = runCatching { source.fetchPageText(page) }.getOrNull()
+                val fetched = try {
+                    source.fetchPageText(page)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    null
+                }
                 val rawText = fetched?.takeIf { it.isNotBlank() }
                     ?: page.text?.takeIf { it.isNotBlank() }
                     ?: pages.firstNotNullOfOrNull { it.text?.takeIf { t -> t.isNotBlank() } }
@@ -1200,7 +1212,11 @@ class MihonExtensionEngine internal constructor(
                         "${item.name} returned no text for this chapter. Tap Retry to try again.",
                         retryable = true,
                     )
-                normalizeNovelTextToHtml(rawText)
+                Result.success(normalizeNovelTextToHtml(rawText))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
             }
         }
 

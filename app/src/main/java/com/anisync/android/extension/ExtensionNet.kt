@@ -2,8 +2,14 @@ package com.anisync.android.extension
 
 import eu.kanade.tachiyomi.network.dohCloudflare
 import eu.kanade.tachiyomi.network.dohGoogle
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
 import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
@@ -123,11 +129,19 @@ fun normalizeGithubRawRepoUrl(url: String): String {
     val parsed = clean.toHttpUrlOrNull() ?: return clean
     if (!parsed.host.equals("github.com", ignoreCase = true)) return clean
     val segments = parsed.pathSegments.filter { it.isNotEmpty() }
-    // /<owner>/<repo>/raw/<branch>/<path...>
+    // /<owner>/<repo>/raw/<branch>/<path...> (branch may be refs/heads/<branch>)
     if (segments.size < 5 || segments[2] != "raw") return clean
     return "https://raw.githubusercontent.com/${segments[0]}/${segments[1]}/" +
-        segments.drop(3).joinToString("/")
+        stripRefsHeads(segments.drop(3)).joinToString("/")
 }
+
+/** Drops a leading literal `refs/heads/` pair so the next segment is the branch name. */
+private fun stripRefsHeads(segments: List<String>): List<String> =
+    if (segments.size >= 3 && segments[0] == "refs" && segments[1] == "heads") {
+        segments.drop(2)
+    } else {
+        segments
+    }
 
 /**
  * Mirror candidates for a *repository file* URL, or empty when no real mirror exists.
@@ -148,20 +162,23 @@ fun githubRepoFileMirrors(url: String): List<String> {
     val segments = parsed.pathSegments.filter { it.isNotEmpty() }
     return when (parsed.host.lowercase()) {
         "raw.githubusercontent.com" -> {
-            if (segments.size < 4) emptyList()
+            // /<owner>/<repo>/[<refs/heads/>]<branch>/<path...>
+            val rest = stripRefsHeads(segments.drop(2))
+            if (segments.size < 4 || rest.size < 2) emptyList()
             else listOf(
-                "https://cdn.jsdelivr.net/gh/${segments[0]}/${segments[1]}@${segments[2]}/" +
-                    segments.drop(3).joinToString("/")
+                "https://cdn.jsdelivr.net/gh/${segments[0]}/${segments[1]}@${rest[0]}/" +
+                    rest.drop(1).joinToString("/")
             )
         }
         "github.com" -> {
-            // /<owner>/<repo>/raw/<branch>/<path...>
-            if (segments.size < 5 || segments[2] != "raw") emptyList()
+            // /<owner>/<repo>/raw/[<refs/heads/>]<branch>/<path...>
+            val rest = stripRefsHeads(segments.drop(3))
+            if (segments.size < 5 || segments[2] != "raw" || rest.size < 2) emptyList()
             else listOf(
                 "https://raw.githubusercontent.com/${segments[0]}/${segments[1]}/" +
-                    segments.drop(3).joinToString("/"),
-                "https://cdn.jsdelivr.net/gh/${segments[0]}/${segments[1]}@${segments[3]}/" +
-                    segments.drop(4).joinToString("/"),
+                    rest.joinToString("/"),
+                "https://cdn.jsdelivr.net/gh/${segments[0]}/${segments[1]}@${rest[0]}/" +
+                    rest.drop(1).joinToString("/"),
             )
         }
         else -> emptyList()
@@ -217,4 +234,189 @@ fun friendlyExtensionError(t: Throwable, action: String): String = when {
         "Couldn't $action: this extension is not compatible with this app build. " +
             "Update AniSync Plus (or reinstall the extension), then try again."
     else -> "Couldn't $action. Tap Retry to try again."
+}
+
+/**
+ * Attempt plan shared by resilient extension downloads/fetches: original URL on
+ * system DNS, then Cloudflare DoH, then the jsDelivr mirror on system DNS, then
+ * Google DoH, then mirror over both DoH providers. Interleaving means a DNS
+ * failure for one host (e.g. `raw.githubusercontent.com`, where CloudStream
+ * `.cs3` files live) is survived by both a different resolver and a different
+ * host, instead of failing the install on the first lookup.
+ */
+private fun resilientAttempts(
+    baseClient: OkHttpClient,
+    urls: List<String>,
+): List<Pair<String, OkHttpClient>> {
+    val clients = extensionFallbackClients(baseClient)
+    val primary = urls.first()
+    val mirror = urls.getOrNull(1)
+    return buildList {
+        add(primary to clients[0])
+        clients.getOrNull(1)?.let { add(primary to it) }
+        mirror?.let { add(it to clients[0]) }
+        clients.getOrNull(2)?.let { add(primary to it) }
+        mirror?.let { m -> clients.getOrNull(1)?.let { add(m to it) } }
+        mirror?.let { m -> clients.getOrNull(2)?.let { add(m to it) } }
+        // Further candidate URLs (e.g. LNReader index filename variants).
+        urls.drop(2).forEach { add(it to clients[0]) }
+    }.distinct()
+}
+
+private fun resilientFailure(lastFailure: Throwable?, action: String): ExtensionActionException {
+    val failure = lastFailure
+    return ExtensionActionException(
+        if (failure is ExtensionActionException) {
+            failure.message ?: friendlyExtensionError(failure, action)
+        } else {
+            friendlyExtensionError(failure ?: IOException("Download failed"), action)
+        },
+        retryable = true,
+        cause = failure,
+    )
+}
+
+/**
+ * Downloads [url] to the caller-owned [staged] file with the same resilience
+ * Mihon APK installs have: retries with backoff across system DNS ->
+ * Cloudflare DoH -> Google DoH and the jsDelivr mirror for GitHub repo files.
+ * HTML error pages and truncated bodies are rejected; [verify] runs on the
+ * staged file before returning (throw [ExtensionActionException] retryable to
+ * make the loop try the next attempt, e.g. a stale mirror failing a hash
+ * check). The caller renames [staged] into place only after this returns, so
+ * a failed update never destroys the installed copy.
+ */
+suspend fun downloadExtensionFileResilient(
+    baseClient: OkHttpClient,
+    url: String,
+    displayName: String,
+    staged: File,
+    verify: (File) -> Unit = {},
+) {
+    if (url.isBlank()) {
+        throw ExtensionActionException(
+            "No download link for $displayName. Sync the repository, then tap Retry.",
+            retryable = true,
+        )
+    }
+    val urls = (listOf(url) + githubRepoFileMirrors(url)).distinct()
+    val attempts = resilientAttempts(baseClient, urls)
+    var lastFailure: Throwable? = null
+    for ((index, attempt) in attempts.withIndex()) {
+        currentCoroutineContext().ensureActive()
+        val (attemptUrl, client) = attempt
+        try {
+            val request = Request.Builder()
+                .url(attemptUrl)
+                .header("User-Agent", ExtensionMediaItem.DEFAULT_USER_AGENT)
+                .build()
+            client.newCall(request).execute().use { response ->
+                when {
+                    response.isSuccessful -> {
+                        val contentType = response.header("Content-Type").orEmpty()
+                        if (contentType.startsWith("text/html", ignoreCase = true)) {
+                            throw ExtensionActionException(
+                                "The download server returned a web page instead of $displayName. " +
+                                    "Sync the repository, then tap Retry.",
+                                retryable = true,
+                            )
+                        }
+                        val expected = response.body.contentLength()
+                        val written = staged.outputStream().use { out ->
+                            response.body.byteStream().copyTo(out)
+                        }
+                        if (expected > 0 && written != expected) {
+                            throw IOException("Truncated download ($written of $expected bytes)")
+                        }
+                        verify(staged)
+                        return
+                    }
+                    response.code == 404 || response.code == 410 -> {
+                        lastFailure = ExtensionActionException(
+                            "$displayName was not found on the download server (HTTP ${response.code}). " +
+                                "Sync the repository to get the latest link, then tap Retry.",
+                            retryable = true,
+                        )
+                    }
+                    response.code == 429 || response.code >= 500 -> {
+                        lastFailure = ExtensionActionException(
+                            "The download server is busy (HTTP ${response.code}). " +
+                                "Wait a moment, then tap Retry.",
+                            retryable = true,
+                        )
+                    }
+                    else -> throw ExtensionActionException(
+                        "Couldn't download $displayName (HTTP ${response.code}). " +
+                            "Sync the repository, then tap Retry.",
+                        retryable = true,
+                    )
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ExtensionActionException) {
+            if (!e.retryable) throw e
+            lastFailure = e
+        } catch (e: Exception) {
+            if (!isRetryableNetworkFailure(e)) throw e
+            lastFailure = e
+        }
+        if (index < attempts.lastIndex) delay(700L * (index + 1))
+    }
+    throw resilientFailure(lastFailure, "download $displayName")
+}
+
+/**
+ * Fetches text (repo/index JSON) with the same DNS/mirror resilience as
+ * [downloadExtensionFileResilient]. [urls] are candidate locations in
+ * preference order; each is expanded with its GitHub mirror. A response only
+ * counts when [accept] approves the body (e.g. JSON object/array), so an HTML
+ * error page or wrong filename falls through to the next attempt.
+ * Returns the URL that actually served the body alongside it.
+ */
+suspend fun fetchExtensionTextResilient(
+    baseClient: OkHttpClient,
+    urls: List<String>,
+    displayName: String,
+    accept: (String) -> Boolean,
+): Pair<String, String> {
+    val expanded = urls.flatMap { listOf(it) + githubRepoFileMirrors(it) }.distinct()
+    require(expanded.isNotEmpty()) { "No URL to fetch for $displayName" }
+    val attempts = resilientAttempts(baseClient, expanded)
+    var lastFailure: Throwable? = null
+    for ((index, attempt) in attempts.withIndex()) {
+        currentCoroutineContext().ensureActive()
+        val (attemptUrl, client) = attempt
+        try {
+            val request = Request.Builder()
+                .url(attemptUrl)
+                .header("User-Agent", ExtensionMediaItem.DEFAULT_USER_AGENT)
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (response.isSuccessful) {
+                    val body = response.body.string()
+                    if (accept(body)) return attemptUrl to body
+                    lastFailure = ExtensionActionException(
+                        "Unexpected response from the $displayName server. Tap Retry to try again.",
+                        retryable = true,
+                    )
+                } else {
+                    lastFailure = ExtensionActionException(
+                        "Couldn't fetch $displayName (HTTP ${response.code}). Tap Retry to try again.",
+                        retryable = true,
+                    )
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ExtensionActionException) {
+            if (!e.retryable) throw e
+            lastFailure = e
+        } catch (e: Exception) {
+            if (!isRetryableNetworkFailure(e)) throw e
+            lastFailure = e
+        }
+        if (index < attempts.lastIndex) delay(500L * (index + 1))
+    }
+    throw resilientFailure(lastFailure, "fetch $displayName")
 }

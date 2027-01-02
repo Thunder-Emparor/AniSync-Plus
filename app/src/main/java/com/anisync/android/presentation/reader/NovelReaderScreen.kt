@@ -152,7 +152,7 @@ fun NovelReaderScreen(
     val downloadsMap by repository.downloads.collectAsState()
 
     val allExtensions by repository.extensions.collectAsState()
-    val sourceExt = remember(sourceName, allExtensions) { repository.findExtensionByName(sourceName) }
+    val sourceExt = remember(sourceName, allExtensions) { repository.findNovelExtension(sourceName) }
 
     val bookKey = remember(mediaId, title, sourceName) {
         if (mediaId != 0) "m_$mediaId" else "s_${sourceName}_${title.lowercase().hashCode()}"
@@ -370,7 +370,7 @@ fun NovelReaderScreen(
     }
 
     // Load chapter HTML from offline save or Yugen LNReader JS host
-    LaunchedEffect(activeChapterUrl, config.cleanText, config.replacementRules, reloadNonce) {
+    LaunchedEffect(activeChapterUrl, config.cleanText, config.replacementRules, reloadNonce, sourceExt?.id) {
         isLoading = true
         errorMessage = null
         stopTts()
@@ -391,6 +391,7 @@ fun NovelReaderScreen(
             language = "en",
             version = "1",
         )
+        try {
         repository.getNovelChapterHtml(dummyExt, activeChapterUrl)
             .onSuccess { html ->
                 val baseUrl = repository.getSourceBaseUrl(dummyExt).orEmpty()
@@ -406,7 +407,9 @@ fun NovelReaderScreen(
                 errorMessage = err.message ?: "Failed loading chapter"
                 blocks = emptyList()
             }
-        isLoading = false
+        } finally {
+            isLoading = false
+        }
     }
 
     val scrollFraction by remember(config.paginatedMode, paginatedPages.size) {

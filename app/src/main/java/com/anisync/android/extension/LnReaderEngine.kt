@@ -16,7 +16,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -121,32 +125,13 @@ class LnReaderEngine(
                     add(clean)
                 }
             }
-            var body: String? = null
-            var resolvedIndexUrl = clean
-            var lastError: Throwable? = null
-            for (candidate in candidates) {
-                val res = runCatching {
-                    val req = Request.Builder()
-                        .url(candidate)
-                        .header("User-Agent", ExtensionMediaItem.DEFAULT_USER_AGENT)
-                        .build()
-                    httpClient.newCall(req).execute().use { resp ->
-                        check(resp.isSuccessful) { "HTTP ${resp.code} at $candidate" }
-                        resp.body.string()
-                    }
-                }
-                if (res.isSuccess) {
-                    val text = res.getOrThrow().trimStart()
-                    if (text.startsWith("[")) {
-                        body = text
-                        resolvedIndexUrl = candidate
-                        break
-                    }
-                } else {
-                    lastError = res.exceptionOrNull()
-                }
-            }
-            val payload = body ?: throw (lastError ?: IllegalStateException("Expected JSON array at LNReader repo"))
+            // Resilient fetch (DoH + jsDelivr mirror): a DNS failure for the
+            // index host must not defeat every filename candidate at once.
+            val (resolvedIndexUrl, payload) = fetchExtensionTextResilient(
+                httpClient,
+                candidates,
+                "LNReader repository",
+            ) { it.trimStart().startsWith("[") }
             val entries = json.decodeFromString<List<LnStoreEntry>>(payload)
             val baseDirUrl = resolvedIndexUrl.substringBeforeLast('/', resolvedIndexUrl)
 
@@ -190,13 +175,28 @@ class LnReaderEngine(
         runCatching {
             val url = item.downloadUrl
             require(url.isNotBlank()) { "Missing LNReader plugin download URL" }
-            val req = Request.Builder()
-                .url(url)
-                .header("User-Agent", ExtensionMediaItem.DEFAULT_USER_AGENT)
-                .build()
-            val rawCode = httpClient.newCall(req).execute().use { resp ->
-                check(resp.isSuccessful) { "HTTP ${resp.code} downloading ${item.name}" }
-                resp.body.string()
+            // Resilient download (system DNS -> DoH -> jsDelivr mirror), same
+            // as Mihon/CloudStream installs; eval below remains the real
+            // verification, this only rejects blank/HTML payloads early.
+            val stagedDownload = File.createTempFile("lnreader-plugin-", ".js.part", context.cacheDir)
+            val rawCode = try {
+                downloadExtensionFileResilient(httpClient, url, item.name, stagedDownload) { file ->
+                    val head = file.inputStream().use { input ->
+                        val buffer = ByteArray(512)
+                        val n = input.read(buffer)
+                        if (n <= 0) "" else String(buffer, 0, n, Charsets.UTF_8)
+                    }.trimStart().lowercase()
+                    if (file.length() == 0L || head.startsWith("<!doctype") || head.startsWith("<html")) {
+                        throw ExtensionActionException(
+                            "The downloaded file for ${item.name} isn't a valid LNReader plugin. " +
+                                "Tap Retry to download it again.",
+                            retryable = true,
+                        )
+                    }
+                }
+                stagedDownload.readText()
+            } finally {
+                stagedDownload.delete()
             }
             val pluginId = item.pkgName.ifBlank { item.id.removePrefix("lnreader_") }
             val reportedObj = eval("__host.install(${JSONObject.quote(pluginId)},${JSONObject.quote(rawCode)})")
@@ -410,12 +410,12 @@ class LnReaderEngine(
 
     suspend fun getChapterHtml(extension: ExtensionItem, chapterPath: String): Result<String> =
         withContext(Dispatchers.IO) {
-            runCatching {
+            try {
                 val pluginId = pluginIdFor(extension)
                 val cacheKey = "${pluginId}_${chapterPath.hashCode().toUInt()}"
                 val cachedFile = File(chapterCacheDir, "$cacheKey.html")
                 if (cachedFile.isFile && cachedFile.length() > 0L) {
-                    return@runCatching cachedFile.readText()
+                    return@withContext Result.success(cachedFile.readText())
                 }
                 ensureLoaded(pluginId)
                 val extractHtml: (Any?) -> String? = { raw ->
@@ -462,7 +462,14 @@ class LnReaderEngine(
                         cachedFile.writeText(finalHtml)
                     }
                 }
-                finalHtml
+                Result.success(finalHtml)
+            } catch (e: CancellationException) {
+                // A call() timeout while this job is still active is a source
+                // failure; an outer cancellation/timeout must propagate.
+                if (!currentCoroutineContext().isActive) throw e
+                Result.failure(e)
+            } catch (e: Exception) {
+                Result.failure(e)
             }
         }
 
@@ -562,13 +569,13 @@ class LnReaderEngine(
                     "utf-8",
                     null,
                 )
-                loaded.await()
+                withTimeout(20_000L) { loaded.await() }
                 val hostEval = CompletableDeferred<String>()
                 view.evaluateJavascript(hostJs) { hostEval.complete(it ?: "") }
-                hostEval.await()
+                withTimeout(20_000L) { hostEval.await() }
                 val libsEval = CompletableDeferred<String>()
                 view.evaluateJavascript(libsJs) { libsEval.complete(it ?: "") }
-                libsEval.await()
+                withTimeout(20_000L) { libsEval.await() }
                 webView = view
                 view
             }
@@ -577,11 +584,38 @@ class LnReaderEngine(
 
     private suspend fun eval(script: String): String {
         val view = ensureReady()
-        return withContext(Dispatchers.Main) {
-            val result = CompletableDeferred<String>()
-            view.evaluateJavascript(script) { result.complete(it ?: "null") }
-            result.await()
-        }.unwrapJsString()
+        val raw = withTimeoutOrNull(20_000L) {
+            withContext(Dispatchers.Main) {
+                val result = CompletableDeferred<String>()
+                view.evaluateJavascript(script) { result.complete(it ?: "null") }
+                result.await()
+            }
+        } ?: run {
+            // A wedged JS thread never fires the callback; without a reset
+            // the single shared WebView poisons every later LNReader call.
+            resetHost()
+            throw ExtensionActionException(
+                "The novel extension stopped responding. Tap Retry to try again.",
+                retryable = true,
+            )
+        }
+        return raw.unwrapJsString()
+    }
+
+    /** Destroys the shared JS host so the next call boots a fresh WebView. */
+    private suspend fun resetHost() {
+        val old = webView
+        webView = null
+        loadedPlugins.clear()
+        pending.clear()
+        if (old != null) {
+            withContext(Dispatchers.Main) {
+                runCatching {
+                    old.stopLoading()
+                    old.destroy()
+                }
+            }
+        }
     }
 
     private suspend fun call(

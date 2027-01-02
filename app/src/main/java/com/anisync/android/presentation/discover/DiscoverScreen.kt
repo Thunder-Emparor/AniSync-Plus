@@ -5,7 +5,11 @@ import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
@@ -221,6 +225,17 @@ fun DiscoverScreen(
                     onMediaTypeChange = { viewModel.onAction(DiscoverAction.OnMediaTypeChange(it)) },
                     extensionModeActive = extensionModeActive,
                     onExtensionModeChange = { com.anisync.android.extension.AppModeSync.setExtensionMode(it) },
+                    onOpenExtensionGlobalSearch = {
+                        onOpenExtensionGlobalSearch(
+                            when (activeContentMode) {
+                                com.anisync.android.extension.AppContentMode.MANGA ->
+                                    com.anisync.android.extension.ExtensionType.MANGA
+                                com.anisync.android.extension.AppContentMode.NOVEL ->
+                                    com.anisync.android.extension.ExtensionType.NOVEL
+                                else -> com.anisync.android.extension.ExtensionType.ANIME
+                            }
+                        )
+                    },
                     onOverflowClick = { showOverflow = true },
                     onOverflowDismiss = { showOverflow = false },
                     onReorderSections = { showReorderSheet = true },
@@ -405,6 +420,7 @@ private fun DiscoverTopBar(
     onMediaTypeChange: (MediaType) -> Unit,
     extensionModeActive: Boolean = false,
     onExtensionModeChange: (Boolean) -> Unit = {},
+    onOpenExtensionGlobalSearch: () -> Unit = {},
     onOverflowClick: () -> Unit,
     onOverflowDismiss: () -> Unit,
     onReorderSections: () -> Unit,
@@ -425,7 +441,61 @@ private fun DiscoverTopBar(
         // (and again on tab switches while the stale focus lingers). Tap-to-open still
         // works via the press path, and the expanded field is a separate node, unaffected.
         // Keyboard-mode focus stays allowed, since expansion there is key-driven, not focus-driven.
-        AppBarWithSearch(
+        if (extensionModeActive) {
+            // In extension mode the prominent search pill must search installed
+            // extensions, not the tracker catalogue.
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .height(54.dp)
+                    .clickable { onOpenExtensionGlobalSearch() },
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(start = 16.dp, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = "Search installed extensions",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = "Search across installed extensions…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Box {
+                        val moreLabel = stringResource(R.string.more)
+                        IconTooltip(moreLabel) {
+                            IconButton(onClick = onOverflowClick) {
+                                Icon(imageVector = Icons.Default.MoreVert, contentDescription = moreLabel)
+                            }
+                        }
+                        DiscoverOverflowMenu(
+                            expanded = overflowExpanded,
+                            mediaType = mediaType,
+                            onDismiss = onOverflowDismiss,
+                            onReorderSections = onReorderSections,
+                            onOpenCalendar = onOpenCalendar,
+                            onOpenExtensions = onOpenExtensions,
+                            onOpenTheme = onOpenTheme,
+                            onRefresh = onRefresh,
+                            onOpenSettings = onOpenSettings
+                        )
+                    }
+                }
+            }
+        } else AppBarWithSearch(
             modifier = Modifier.focusProperties {
                 canFocus = inputModeManager.inputMode == InputMode.Keyboard
             },

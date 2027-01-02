@@ -15,10 +15,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -42,21 +45,15 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * One-tap suggested third-party repositories for the add-repo UI. Neither
- * Aniyomi nor Tsundoku preloads a store; these are the ecosystems' canonical
- * catalogue URLs, surfaced as suggestions only (nothing is added until the
- * user taps). Yuzono's user-facing URL is the legacy `index.min.json`;
- * NovelSourcery's is `index.pb` (its legacy index is an outdated-app stub
- * and must never be used).
+ * One-tap suggested third-party repositories for the add-repo UI, surfaced
+ * as suggestions only (nothing is added until the user taps).
+ * NovelSourcery's catalogue URL is `index.pb` (its legacy index is an
+ * outdated-app stub and must never be used).
+ *
+ * No Aniyomi repo is suggested (removed at the user's request): Aniyomi
+ * support stays, and users add their own Aniyomi repo URL manually.
  */
 object SuggestedExtensionRepos {
-    val ANIYOMI_YUZONO = ExtensionRepo(
-        url = "https://raw.githubusercontent.com/yuzono/anime-repo/repo/index.min.json",
-        name = "Yuzono (Aniyomi)",
-        type = ExtensionType.ANIME,
-        engine = ExtensionEngine.ANIYOMI,
-        description = "Third-party Aniyomi anime extension catalogue",
-    )
     val TSUNDOKU_NOVELSOURCERY = ExtensionRepo(
         url = "https://raw.githubusercontent.com/NovelSourcery/extensions/repo/index.pb",
         name = "NovelSourcery (Tsundoku)",
@@ -64,7 +61,7 @@ object SuggestedExtensionRepos {
         engine = ExtensionEngine.TSUNDOKU,
         description = "Third-party Tsundoku novel extension catalogue",
     )
-    val all: List<ExtensionRepo> = listOf(ANIYOMI_YUZONO, TSUNDOKU_NOVELSOURCERY)
+    val all: List<ExtensionRepo> = listOf(TSUNDOKU_NOVELSOURCERY)
 }
 
 /** One installed extension's results from [ExtensionRepository.searchInstalledExtensions]. */
@@ -366,12 +363,12 @@ class ExtensionRepository @Inject constructor(
         val allowNsfw = showNsfwExtensions.value
         return _extensions.value
             .filter {
+                // No stream-category clause: Anime search must also cover
+                // TV/movie-tagged CloudStream plugins (they are what TV mode
+                // shows), otherwise TV-mode search finds the wrong sources.
                 it.type == type &&
                     it.status != ExtensionStatus.AVAILABLE &&
-                    (allowNsfw || !it.isNsfw) &&
-                    (type != ExtensionType.ANIME ||
-                        it.engine != ExtensionEngine.CLOUDSTREAM ||
-                        it.streamCategory == ExtensionStreamCategory.ANIME)
+                    (allowNsfw || !it.isNsfw)
             }
             .sortedWith(compareByDescending<ExtensionItem> { it.recommended }.thenBy { it.name })
     }
@@ -669,32 +666,56 @@ class ExtensionRepository @Inject constructor(
      * empty groups are included so the UI can show "no results in X" or hide
      * them. Blank query returns no groups.
      */
+    /**
+     * Streaming variant: each source's group is emitted as soon as that source
+     * answers, and every source is bounded by a 25s timeout, so one dead/slow
+     * extension can no longer withhold all results behind an awaitAll barrier
+     * (which read as "search not working").
+     */
+    fun searchInstalledExtensionsFlow(
+        type: ExtensionType,
+        query: String,
+    ): Flow<ExtensionSearchGroup> = channelFlow {
+        val cleanQuery = query.trim()
+        if (cleanQuery.isBlank()) return@channelFlow
+        val installed = getInstalledFor(type)
+        val semaphore = Semaphore(6)
+        installed.forEach { extension ->
+            launch(Dispatchers.IO) {
+                semaphore.withPermit {
+                    val result = withTimeoutOrNull(25_000L) {
+                        getCatalog(extension, ExtensionFilterMode.CUSTOM, query = cleanQuery)
+                    }
+                    send(
+                        if (result == null) {
+                            ExtensionSearchGroup(
+                                extension = extension,
+                                error = "Timed out searching ${extension.name}. Tap Retry to try again.",
+                            )
+                        } else {
+                            ExtensionSearchGroup(
+                                extension = extension,
+                                cards = result.getOrNull().orEmpty(),
+                                error = result.exceptionOrNull()?.let { err ->
+                                    (err as? ExtensionActionException)?.message
+                                        ?: friendlyExtensionError(err, "search ${extension.name}")
+                                },
+                            )
+                        }
+                    )
+                }
+            }
+        }
+    }
+
     suspend fun searchInstalledExtensions(
         type: ExtensionType,
         query: String,
     ): List<ExtensionSearchGroup> {
-        val cleanQuery = query.trim()
-        if (cleanQuery.isBlank()) return emptyList()
-        val installed = getInstalledFor(type)
-        if (installed.isEmpty()) return emptyList()
-        val semaphore = Semaphore(6)
-        return coroutineScope {
-            installed.map { extension ->
-                async(Dispatchers.IO) {
-                    semaphore.withPermit {
-                        val result = getCatalog(extension, ExtensionFilterMode.CUSTOM, query = cleanQuery)
-                        ExtensionSearchGroup(
-                            extension = extension,
-                            cards = result.getOrNull().orEmpty(),
-                            error = result.exceptionOrNull()?.let { err ->
-                                (err as? ExtensionActionException)?.message
-                                    ?: friendlyExtensionError(err, "search ${extension.name}")
-                            },
-                        )
-                    }
-                }
-            }.awaitAll()
-        }
+        val groups = mutableListOf<ExtensionSearchGroup>()
+        searchInstalledExtensionsFlow(type, query).collect { groups += it }
+        val order = getInstalledFor(type).mapIndexed { index, ext -> ext.id to index }.toMap()
+        return groups.sortedBy { order[it.extension.id] ?: Int.MAX_VALUE }
     }
 
     suspend fun getChaptersForManga(
@@ -718,10 +739,30 @@ class ExtensionRepository @Inject constructor(
     }.also { res ->
         res.getOrNull()?.let { list ->
             rememberChapterSequence(extension.name, list)
+            // Remember WHICH extension produced this chapter list: the reader
+            // route only carries the source name, and same-named sources exist
+            // in both LNReader and Tsundoku, so name-only lookup can dispatch
+            // a chapter URL to the wrong engine and hang.
+            recentChapterSources[extension.name] = extension
         }
     }
 
     suspend fun getNovelChapterHtml(
+        extension: ExtensionItem,
+        chapterUrl: String,
+    ): Result<String> =
+        // Hard bound: a wedged source (JS host, Cloudflare wall, retry loop)
+        // must surface error+Retry in the reader/downloads, never spin forever.
+        withTimeoutOrNull(60_000L) { getNovelChapterHtmlInternal(extension, chapterUrl) }
+            ?: Result.failure(
+                ExtensionActionException(
+                    "Chapter timed out loading from ${extension.name}. " +
+                        "Check your connection, then tap Retry.",
+                    retryable = true,
+                )
+            )
+
+    private suspend fun getNovelChapterHtmlInternal(
         extension: ExtensionItem,
         chapterUrl: String,
     ): Result<String> = when {
@@ -813,6 +854,7 @@ class ExtensionRepository @Inject constructor(
     }
 
     private val recentChapterLists = ConcurrentHashMap<String, List<ExtensionMediaItem>>()
+    private val recentChapterSources = ConcurrentHashMap<String, ExtensionItem>()
 
     fun rememberEpisodeSequence(
         extension: ExtensionItem,
@@ -862,6 +904,28 @@ class ExtensionRepository @Inject constructor(
 
     fun getChapterSequence(sourceName: String): List<ExtensionMediaItem> =
         recentChapterLists[sourceName].orEmpty()
+
+    /**
+     * Resolves the novel source for the reader: the exact extension that
+     * produced the current chapter list wins; otherwise only installed novel
+     * engines (LNReader/Tsundoku) are considered, so a same-named manga/anime
+     * or merely-available entry can never shadow the real source.
+     */
+    fun findNovelExtension(sourceName: String): ExtensionItem? {
+        val clean = sourceName.trim()
+        recentChapterSources[clean]?.let { remembered ->
+            _extensions.value.find { it.id == remembered.id }?.let { return it }
+            return remembered
+        }
+        val novel = _extensions.value.filter {
+            it.type == ExtensionType.NOVEL &&
+                (it.engine == ExtensionEngine.LNREADER || it.engine == ExtensionEngine.TSUNDOKU)
+        }
+        val installed = novel.filter { it.status != ExtensionStatus.AVAILABLE }
+        return installed.find { it.name.equals(clean, ignoreCase = true) }
+            ?: novel.find { it.name.equals(clean, ignoreCase = true) }
+            ?: installed.find { it.pkgName.equals(clean, ignoreCase = true) || it.id.equals(clean, ignoreCase = true) }
+    }
 
     fun findExtensionByName(sourceName: String): ExtensionItem? {
         val clean = sourceName.trim()

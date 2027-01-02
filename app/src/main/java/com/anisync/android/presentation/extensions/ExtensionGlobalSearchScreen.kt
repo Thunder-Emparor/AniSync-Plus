@@ -65,7 +65,6 @@ import com.anisync.android.extension.ExtensionIconRequest
 import com.anisync.android.extension.ExtensionImageRequest
 import com.anisync.android.extension.ExtensionSearchGroup
 import com.anisync.android.extension.ExtensionStatus
-import com.anisync.android.extension.ExtensionStreamCategory
 import com.anisync.android.extension.ExtensionType
 import com.anisync.android.extension.friendlyExtensionError
 import com.anisync.android.presentation.components.CollapsingTopBarScaffold
@@ -118,15 +117,19 @@ fun ExtensionGlobalSearchScreen(
     var searchError by remember { mutableStateOf<String?>(null) }
     var searchJob by remember { mutableStateOf<Job?>(null) }
 
-    // Mirrors ExtensionRepository.getInstalledFor, which the search uses.
+    // Mirrors ExtensionRepository.getInstalledFor, which the search uses
+    // (Anime includes TV-tagged CloudStream plugins).
     val installedCount = remember(extensions, selectedType, showNsfw) {
         extensions.count {
             it.type == selectedType &&
                 it.status != ExtensionStatus.AVAILABLE &&
-                (showNsfw || !it.isNsfw) &&
-                (selectedType != ExtensionType.ANIME ||
-                    it.engine != com.anisync.android.extension.ExtensionEngine.CLOUDSTREAM ||
-                    it.streamCategory == ExtensionStreamCategory.ANIME)
+                (showNsfw || !it.isNsfw)
+        }
+    }
+    val hiddenNsfwCount = remember(extensions, selectedType, showNsfw) {
+        if (showNsfw) 0 else extensions.count {
+            it.type == selectedType &&
+                it.status != ExtensionStatus.AVAILABLE && it.isNsfw
         }
     }
 
@@ -138,10 +141,16 @@ fun ExtensionGlobalSearchScreen(
         isSearching = true
         searchError = null
         groups = null
+        groups = emptyList()
         searchJob = scope.launch {
             try {
-                val result = repository.searchInstalledExtensions(type, query)
-                groups = result
+                // Stream groups in as each source answers (25s per-source
+                // timeout in the repository), ordered by installed order.
+                repository.searchInstalledExtensionsFlow(type, query).collect { group ->
+                    val current = groups.orEmpty()
+                    groups = (current.filterNot { it.extension.id == group.extension.id } + group)
+                        .sortedBy { it.extension.name.lowercase() }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -267,12 +276,20 @@ fun ExtensionGlobalSearchScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Search,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp),
-                            )
+                            IconButton(
+                                onClick = {
+                                    runSearch(selectedType, queryText)
+                                    keyboardController?.hide()
+                                },
+                                modifier = Modifier.size(34.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Search,
+                                    contentDescription = "Search",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
                             Box(
                                 modifier = Modifier.weight(1f),
                                 contentAlignment = Alignment.CenterStart,
@@ -341,17 +358,23 @@ fun ExtensionGlobalSearchScreen(
                     item(key = "no_sources") {
                         GlobalSearchMessageCard(
                             title = "No installed ${selectedType.name.lowercase()} extensions",
-                            body = "Install a " +
-                                enginesForType(selectedType)
-                                    .joinToString(" or ") { it.displayName } +
-                                " extension first, then search across all of them here.",
+                            body = if (hiddenNsfwCount > 0) {
+                                "$hiddenNsfwCount installed source(s) are hidden because " +
+                                    "adult content is off. Enable it in Extensions settings, " +
+                                    "or install another source."
+                            } else {
+                                "Install a " +
+                                    enginesForType(selectedType)
+                                        .joinToString(" or ") { it.displayName } +
+                                    " extension first, then search across all of them here."
+                            },
                             actionLabel = "Open Extensions",
                             onAction = onOpenExtensionSettings,
                         )
                     }
                 }
 
-                isSearching -> {
+                isSearching && groups.isNullOrEmpty() -> {
                     item(key = "searching") {
                         Row(
                             modifier = Modifier
@@ -390,7 +413,7 @@ fun ExtensionGlobalSearchScreen(
                     item(key = "prompt") {
                         GlobalSearchMessageCard(
                             title = "Search $installedCount installed source(s)",
-                            body = "Type a title and tap Search on the keyboard. " +
+                            body = "Type a title and tap the search icon or Search on the keyboard. " +
                                 "Results are grouped by source.",
                             actionLabel = null,
                             onAction = {},
@@ -399,12 +422,36 @@ fun ExtensionGlobalSearchScreen(
                 }
 
                 else -> {
+                    if (isSearching) {
+                        item(key = "searching_more") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .adaptiveReadingWidth()
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.5.dp,
+                                )
+                                Text(
+                                    text = "Searching remaining source(s) for “$submittedQuery”…",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
                     val resultGroups = groups.orEmpty()
                     val totalCards = resultGroups.sumOf { it.cards.size }
                     val sourcesWithResults = resultGroups.count { it.cards.isNotEmpty() }
                     item(key = "summary") {
                         Text(
-                            text = if (totalCards == 0) {
+                            text = if (isSearching && totalCards == 0) {
+                                "Searching for “$submittedQuery”…"
+                            } else if (totalCards == 0) {
                                 "No results for “$submittedQuery”"
                             } else {
                                 "$totalCards result(s) across $sourcesWithResults of " +

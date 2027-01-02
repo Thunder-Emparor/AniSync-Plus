@@ -53,6 +53,7 @@ import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
 import java.io.File
+import java.security.MessageDigest
 import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -126,14 +127,13 @@ class CloudStreamExtensionEngine(
         withContext(Dispatchers.IO) {
             runCatching {
                 val normalized = normalizeRepoUrl(repoUrl)
-                val repoReq = Request.Builder()
-                    .url(normalized)
-                    .header("User-Agent", ExtensionMediaItem.DEFAULT_USER_AGENT)
-                    .build()
-                val repoBody = httpClient.newCall(repoReq).execute().use { resp ->
-                    check(resp.isSuccessful) { "HTTP ${resp.code} fetching CloudStream repo: $normalized" }
-                    resp.body.string()
-                }
+                // Resilient fetch: DNS failure for raw.githubusercontent.com
+                // must not kill repo sync (DoH + jsDelivr mirror fallback).
+                val (_, repoBody) = fetchExtensionTextResilient(
+                    httpClient,
+                    listOf(normalized),
+                    "CloudStream repository",
+                ) { it.trimStart().startsWith("{") }
                 val repoObj = json.parseToJsonElement(repoBody).jsonObject
                 val repoName = repoObj["name"]?.jsonPrimitive?.content
                     ?: normalized.substringAfter("://").substringBefore("/")
@@ -154,14 +154,19 @@ class CloudStreamExtensionEngine(
                 )
 
                 val discovered = mutableListOf<ExtensionItem>()
+                var lastListFailure: Throwable? = null
                 for (listUrl in pluginLists) {
-                    val listReq = Request.Builder()
-                        .url(listUrl)
-                        .header("User-Agent", ExtensionMediaItem.DEFAULT_USER_AGENT)
-                        .build()
-                    val listRaw = httpClient.newCall(listReq).execute().use { resp ->
-                        if (!resp.isSuccessful) return@use null
-                        resp.body.string()
+                    val listRaw = runCatching {
+                        fetchExtensionTextResilient(
+                            httpClient,
+                            listOf(listUrl),
+                            "CloudStream plugin list",
+                        ) { it.trimStart().startsWith("[") }.second
+                    }.getOrElse {
+                        // One dead list must not hide the others, but if every
+                        // list fails the sync must report it, not show empty.
+                        lastListFailure = it
+                        null
                     } ?: continue
 
                     val arr = runCatching { json.parseToJsonElement(listRaw).jsonArray }.getOrNull() ?: continue
@@ -172,6 +177,8 @@ class CloudStreamExtensionEngine(
                         val version = obj["version"]?.jsonPrimitive?.content?.toLongOrNull() ?: 1L
                         val lang = obj["language"]?.jsonPrimitive?.content?.uppercase() ?: "EN"
                         val dlUrl = obj["url"]?.jsonPrimitive?.content.orEmpty()
+                        val fileHash = obj["fileHash"]?.jsonPrimitive?.content.orEmpty()
+                        val fileSize = obj["fileSize"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
                         val iconUrl = obj["iconUrl"]?.jsonPrimitive?.content?.replace("%size%", "128")
                         val statusCode = obj["status"]?.jsonPrimitive?.content?.toIntOrNull() ?: 1
                         if (statusCode == 0) return@forEach
@@ -222,8 +229,13 @@ class CloudStreamExtensionEngine(
                             localPath = if (localFile.exists()) localFile.absolutePath else "",
                             isNsfw = isNsfw,
                             streamCategory = streamCategory,
+                            downloadHash = fileHash,
+                            downloadSize = fileSize,
                         )
                     }
+                }
+                if (discovered.isEmpty()) {
+                    lastListFailure?.let { throw it }
                 }
                 repo to discovered
             }
@@ -231,21 +243,75 @@ class CloudStreamExtensionEngine(
 
     suspend fun downloadPlugin(item: ExtensionItem): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
-            check(item.downloadUrl.isNotBlank()) { "No .cs3 download URL for ${item.name}" }
+            // Resilient download (system DNS -> DoH -> jsDelivr mirror) to a
+            // staged file; the installed .cs3 is only replaced after the new
+            // file verifies, so a DNS failure mid-update keeps the old copy.
             val outFile = File(pluginDir, "${safeFileName(item.pkgName.ifBlank { item.id })}.cs3")
-            val req = Request.Builder()
-                .url(item.downloadUrl)
-                .header("User-Agent", ExtensionMediaItem.DEFAULT_USER_AGENT)
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                check(resp.isSuccessful) { "HTTP ${resp.code} downloading ${item.name}" }
-                if (outFile.exists()) outFile.setWritable(true)
-                outFile.outputStream().use { out -> resp.body.byteStream().copyTo(out) }
+            val staged = File(pluginDir, "${outFile.name}.part")
+            try {
+                downloadExtensionFileResilient(
+                    httpClient,
+                    item.downloadUrl,
+                    item.name,
+                    staged,
+                ) { verifyCs3File(item, it) }
+                loadedPlugins.remove(item.id)?.let { unloadPlugin(it) }
+                if (outFile.exists()) {
+                    outFile.setWritable(true)
+                    outFile.delete()
+                }
+                if (!staged.renameTo(outFile)) {
+                    staged.copyTo(outFile, overwrite = true)
+                    staged.delete()
+                }
+                outFile.setReadOnly()
+                outFile
+            } finally {
+                if (staged.exists()) staged.delete()
             }
-            outFile.setReadOnly()
-            loadedPlugins.remove(item.id)?.let { unloadPlugin(it) }
-            outFile
         }
+    }
+
+    /**
+     * Verifies a downloaded `.cs3` before it replaces the installed copy:
+     * ZIP magic, a `manifest.json` with a plugin class, and the repo-published
+     * size/SHA-256 when present (the hash also catches a stale jsDelivr mirror
+     * of a mutable builds branch, making the download loop try the next
+     * attempt instead of silently installing an older plugin).
+     */
+    private fun verifyCs3File(item: ExtensionItem, file: File) {
+        fun invalid(): Nothing = throw ExtensionActionException(
+            "The downloaded file for ${item.name} isn't a valid CloudStream plugin. " +
+                "Tap Retry to download it again.",
+            retryable = true,
+        )
+        val head = ByteArray(4)
+        val read = runCatching { file.inputStream().use { it.read(head) } }.getOrDefault(0)
+        if (file.length() < 1024 || read < 4 || !looksLikeApkBytes(head)) invalid()
+        if (item.downloadSize > 0 && file.length() != item.downloadSize) invalid()
+        val expectedHash = item.downloadHash.removePrefix("sha256-").trim().lowercase()
+        if (expectedHash.isNotEmpty()) {
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n <= 0) break
+                    digest.update(buffer, 0, n)
+                }
+            }
+            val actual = digest.digest().joinToString("") { "%02x".format(it) }
+            if (actual != expectedHash) invalid()
+        }
+        val pluginClass = runCatching {
+            ZipFile(file).use { zip ->
+                val entry = zip.getEntry("manifest.json") ?: return@use null
+                val manifestRaw = zip.getInputStream(entry).bufferedReader().use { it.readText() }
+                json.parseToJsonElement(manifestRaw).jsonObject["pluginClassName"]
+                    ?.jsonPrimitive?.content
+            }
+        }.getOrNull()
+        if (pluginClass.isNullOrBlank()) invalid()
     }
 
     fun deletePlugin(item: ExtensionItem) {
