@@ -10,6 +10,7 @@ import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.CloudUpload
@@ -244,6 +245,8 @@ private fun screenRow(destination: NavDestination): TrailRow {
         destination.hasRoute<SettingsNotifications>() ->
             Icons.Outlined.Notifications to R.string.settings_notifications
         destination.hasRoute<SettingsStorage>() -> Icons.Outlined.Storage to R.string.settings_storage
+        destination.hasRoute<SettingsBackupRestore>() ->
+            Icons.Outlined.Backup to R.string.settings_backup_restore
         destination.hasRoute<SettingsDataUsage>() -> Icons.Outlined.DataUsage to R.string.settings_data_usage
         destination.hasRoute<SettingsMediaUpload>() -> Icons.Outlined.CloudUpload to R.string.settings_media_upload
         destination.hasRoute<SettingsUpdates>() -> Icons.Outlined.Update to R.string.settings_updates

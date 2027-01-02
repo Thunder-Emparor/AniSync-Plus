@@ -476,6 +476,7 @@
     <string name="settings_recaps">Recaps</string>
     <string name="settings_recaps_desc">Monthly and yearly recaps, their theme song, and how they reach you</string>
     <string name="settings_storage">Storage</string>
+    <string name="settings_backup_restore">Backup &amp; Restore</string>
     <string name="settings_storage_subtitle">Cache: %1$s</string>
     <string name="settings_data_usage">Data usage</string>
     <string name="settings_data_usage_desc">Refreshing, notification checks and widgets</string>

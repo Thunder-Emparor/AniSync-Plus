@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -136,6 +137,8 @@ private fun ExtensionMediaItem.subDubClass(): SubDubFilter? = when {
 @Composable
 fun AnymeXPlayingTabContent(
     isAnime: Boolean,
+    /** ANIME/TV/MANGA/NOVEL download category; null derives from source. */
+    mediaKind: String? = null,
     mediaTitle: String,
     posterUrl: String?,
     fallbackBackdropUrl: String?,
@@ -180,6 +183,7 @@ fun AnymeXPlayingTabContent(
     var showWrongTitleSheet by remember { mutableStateOf(false) }
     var showLayoutSheet by remember { mutableStateOf(false) }
     var showBatchDownloadDialog by remember { mutableStateOf(false) }
+    var showRemoveAllDownloadsDialog by remember { mutableStateOf(false) }
     val playingScope = rememberCoroutineScope()
     var isFetchingDlServers by remember { mutableStateOf(false) }
     var dlServerPromptError by remember { mutableStateOf<String?>(null) }
@@ -281,6 +285,40 @@ fun AnymeXPlayingTabContent(
         )
     }
 
+    if (showRemoveAllDownloadsDialog && mediaDownloads.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showRemoveAllDownloadsDialog = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.DeleteOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                )
+            },
+            title = { Text("Remove all downloads?") },
+            text = {
+                Text(
+                    "Delete all ${mediaDownloads.size} downloaded " +
+                        "${if (isAnime) "episodes" else "chapters"} of \"$mediaTitle\" " +
+                        "from storage? This cannot be undone."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        repository.deleteDownloads(mediaDownloads.map { it.key })
+                        showRemoveAllDownloadsDialog = false
+                    }
+                ) { Text("Remove all") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRemoveAllDownloadsDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
     if (showBatchDownloadDialog && activeSource != null) {
         AlertDialog(
             onDismissRequest = { showBatchDownloadDialog = false },
@@ -303,6 +341,7 @@ fun AnymeXPlayingTabContent(
                                     item = item,
                                     isAnime = false,
                                     posterUrl = posterUrl,
+                                    mediaKind = mediaKind,
                                 )
                             }
                         } else {
@@ -398,6 +437,7 @@ fun AnymeXPlayingTabContent(
                         posterUrl = posterUrl,
                         preferredLink = if (idx == 0) chosenLink else null,
                         preferredServerName = chosenLink.name,
+                        mediaKind = mediaKind,
                     )
                 }
             },
@@ -545,6 +585,35 @@ fun AnymeXPlayingTabContent(
                     }
                 }
             } else {
+                item(key = "remove_all_downloads") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "${mediaDownloads.size} downloaded",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = { showRemoveAllDownloadsDialog = true }) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "Remove all",
+                                color = MaterialTheme.colorScheme.error,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
                 items(mediaDownloads, key = { "dl_${it.key}" }) { dl ->
                     Surface(
                         shape = RoundedCornerShape(20.dp),
@@ -652,6 +721,7 @@ fun AnymeXPlayingTabContent(
                                     item = item,
                                     isAnime = false,
                                     posterUrl = posterUrl,
+                                    mediaKind = mediaKind,
                                 )
                             } else {
                                 playingScope.launch {
@@ -1243,14 +1313,10 @@ private fun SeasonRangeSortBar(
             )
 
             if (showSubDubFilter) {
-                SubDubFilter.entries.forEach { filter ->
-                    FilterDropdownPill(
-                        label = filter.label,
-                        showArrow = false,
-                        selected = subDubFilter == filter,
-                        onClick = { onSelectSubDub(filter) }
-                    )
-                }
+                SubDubSegmentedPill(
+                    selected = subDubFilter,
+                    onSelect = onSelectSubDub,
+                )
             }
         }
 
@@ -1259,6 +1325,62 @@ private fun SeasonRangeSortBar(
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.primary
         )
+    }
+}
+
+/**
+ * All/Sub/Dub as ONE connected segmented pill (same outer pill styling
+ * as the Ascending/Descending toggle beside it): a single stadium
+ * container, the selected segment filled.
+ */
+@Composable
+private fun SubDubSegmentedPill(
+    selected: SubDubFilter,
+    onSelect: (SubDubFilter) -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.48f),
+        border = BorderStroke(
+            0.8.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
+        ),
+        modifier = Modifier.height(34.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SubDubFilter.entries.forEach { filter ->
+                val isSelected = selected == filter
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(17.dp))
+                        .background(
+                            if (isSelected) MaterialTheme.colorScheme.primary
+                            else Color.Transparent
+                        )
+                        .clickable { onSelect(filter) }
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = filter.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+                        },
+                    )
+                }
+            }
+        }
     }
 }
 

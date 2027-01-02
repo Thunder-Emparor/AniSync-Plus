@@ -426,6 +426,7 @@ fun SimklDetailsScreen(
                 DetailsBottomTab.MEDIA -> {
                     AnymeXPlayingTabContent(
                         isAnime = true,
+                        mediaKind = if (media?.isAnimeType == true) "ANIME" else "TV",
                         mediaTitle = media?.title ?: "Simkl",
                         posterUrl = media?.posterUrl,
                         fallbackBackdropUrl = media?.coverUrl ?: media?.posterUrl,

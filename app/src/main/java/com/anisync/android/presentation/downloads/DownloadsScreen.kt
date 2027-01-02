@@ -52,6 +52,8 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Tv
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -100,6 +102,7 @@ import com.anisync.android.extension.ExtensionItem
 import com.anisync.android.extension.ExtensionMediaItem
 import com.anisync.android.extension.ExtensionStatus
 import com.anisync.android.extension.ExtensionStreamLink
+import com.anisync.android.extension.ExtensionStreamCategory
 import com.anisync.android.extension.ExtensionType
 import com.anisync.android.extension.GopeedDownloadEngine
 import com.anisync.android.extension.GopeedDownloadService
@@ -147,6 +150,7 @@ fun DownloadsScreen(
     val navBarInset = LocalMainNavBarInset.current
 
     val downloadsMap by repository.downloads.collectAsState()
+    val scanState by repository.downloadScanState.collectAsState()
     val downloadRoot by repository.downloadRootPath.collectAsState()
     val folderConfigured by repository.hasDownloadFolderConfigured.collectAsState()
     val extensions by repository.extensions.collectAsState()
@@ -158,6 +162,13 @@ fun DownloadsScreen(
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         hasStoragePerm = GopeedDownloadEngine.hasStoragePermissions(context)
         hasNotifPerm = GopeedDownloadEngine.hasNotificationPermission(context)
+        // Re-detect downloads in shared storage (reinstall / permission
+        // just granted / files added outside the app). Throttled in repo.
+        scope.launch { repository.rescanDownloads() }
+    }
+
+    LaunchedEffect(Unit) {
+        repository.rescanDownloads(force = true)
     }
 
     val notifLauncher = rememberLauncherForActivityResult(
@@ -189,10 +200,12 @@ fun DownloadsScreen(
     }
 
     var topTab by remember { mutableIntStateOf(0) } // 0 = Downloaded Media, 1 = New Download
-    var mediaTab by remember { mutableIntStateOf(0) } // 0 = Anime, 1 = Manga
+    var mediaTab by remember { mutableIntStateOf(0) } // 0 = Anime, 1 = Manga, 2 = Novel, 3 = TV/Movie
     var downloadQuery by remember { mutableStateOf("") }
     var showQueueSheet by remember { mutableStateOf(false) }
     var selectedGroup by remember { mutableStateOf<DownloadedSeriesGroup?>(null) }
+    var groupPendingRemoveAll by remember { mutableStateOf<DownloadedSeriesGroup?>(null) }
+    var showCategoryRemoveAll by remember { mutableStateOf(false) }
 
     // Search state for "+" New Download tab
     var searchType by remember { mutableIntStateOf(0) }
@@ -229,6 +242,7 @@ fun DownloadsScreen(
         val wantKind = when (mediaTab) {
             0 -> "ANIME"
             1 -> "MANGA"
+            3 -> "TV"
             else -> "NOVEL"
         }
         completedEntries
@@ -263,15 +277,19 @@ fun DownloadsScreen(
     }
 
     val installedSearchSources = remember(extensions, searchType, showNsfw) {
-        val targetType = when (searchType) {
-            0 -> ExtensionType.ANIME
-            1 -> ExtensionType.MANGA
-            else -> ExtensionType.NOVEL
-        }
-        extensions.filter {
-            it.type == targetType &&
-                it.status != ExtensionStatus.AVAILABLE &&
-                (showNsfw || !it.isNsfw)
+        // 0 Anime / 1 Manga / 2 Novel / 3 TV-Movie (TV-tagged anime sources)
+        extensions.filter { ext ->
+            val typeMatches = when (searchType) {
+                0 -> ext.type == ExtensionType.ANIME &&
+                    ext.streamCategory == ExtensionStreamCategory.ANIME
+                1 -> ext.type == ExtensionType.MANGA
+                3 -> ext.type == ExtensionType.ANIME &&
+                    ext.streamCategory == ExtensionStreamCategory.TV_MOVIE
+                else -> ext.type == ExtensionType.NOVEL
+            }
+            typeMatches &&
+                ext.status != ExtensionStatus.AVAILABLE &&
+                (showNsfw || !ext.isNsfw)
         }
     }
 
@@ -507,6 +525,13 @@ fun DownloadsScreen(
                             onClick = { mediaTab = 2 },
                             modifier = Modifier.weight(1f),
                         )
+                        MediaTypePill(
+                            selected = mediaTab == 3,
+                            label = "TV",
+                            icon = Icons.Default.Tv,
+                            onClick = { mediaTab = 3 },
+                            modifier = Modifier.weight(1f),
+                        )
                     }
 
                     DownloadsSearchField(
@@ -521,14 +546,69 @@ fun DownloadsScreen(
                             .padding(top = 10.dp),
                     )
 
-                    Text(
-                        text = "Folder: $downloadRoot/${when (mediaTab) { 0 -> "Anime"; 1 -> "Manga"; else -> "Novel" }}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Folder: $downloadRoot/${when (mediaTab) { 0 -> "Anime"; 1 -> "Manga"; 3 -> "TV"; else -> "Novel" }}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (groupedMedia.isNotEmpty()) {
+                            TextButton(onClick = { showCategoryRemoveAll = true }) {
+                                Icon(
+                                    imageVector = Icons.Default.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = "Remove all",
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+
+                    if (scanState.scanning || scanState.addedCount > 0) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (scanState.scanning) {
+                                CircularProgressIndicator(modifier = Modifier.size(14.dp))
+                                Text(
+                                    text = "Checking storage for existing downloads…",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Inventory2,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = "Found ${scanState.addedCount} existing download" +
+                                        "${if (scanState.addedCount == 1) "" else "s"} in storage and added " +
+                                        "${if (scanState.addedCount == 1) "it" else "them"} back.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+                    }
 
                     if (filteredGroupedMedia.isEmpty()) {
                         Box(
@@ -545,6 +625,7 @@ fun DownloadsScreen(
                                     imageVector = when (mediaTab) {
                                         0 -> Icons.Default.Movie
                                         1 -> Icons.AutoMirrored.Filled.MenuBook
+                                        3 -> Icons.Default.Tv
                                         else -> Icons.Default.Bookmark
                                     },
                                     contentDescription = null,
@@ -557,6 +638,7 @@ fun DownloadsScreen(
                                             "No matches for \"${downloadQuery.trim()}\""
                                         mediaTab == 0 -> "No downloaded anime yet"
                                         mediaTab == 1 -> "No downloaded manga yet"
+                                        mediaTab == 3 -> "No downloaded TV / movies yet"
                                         else -> "No downloaded novels yet"
                                     },
                                     style = MaterialTheme.typography.titleMedium,
@@ -704,6 +786,13 @@ fun DownloadsScreen(
                                 onClick = { searchType = 2; searchResults = emptyList(); hasSearched = false; searchError = null },
                                 modifier = Modifier.weight(1f),
                             )
+                            MediaTypePill(
+                                selected = searchType == 3,
+                                label = "TV",
+                                icon = Icons.Default.Tv,
+                                onClick = { searchType = 3; searchResults = emptyList(); hasSearched = false; searchError = null },
+                                modifier = Modifier.weight(1f),
+                            )
                         }
 
                         val runExtensionSearch: () -> Unit = {
@@ -788,6 +877,7 @@ fun DownloadsScreen(
                             val searchTypeLabel = when (searchType) {
                                 0 -> "Anime"
                                 1 -> "Manga"
+                                3 -> "TV/Movie"
                                 else -> "Novel"
                             }
                             Box(
@@ -906,6 +996,77 @@ fun DownloadsScreen(
         }
     }
 
+    groupPendingRemoveAll?.let { grp ->
+        AlertDialog(
+            onDismissRequest = { groupPendingRemoveAll = null },
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.DeleteOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                )
+            },
+            title = { Text("Remove all downloads?") },
+            text = {
+                Text(
+                    "Delete all ${grp.entries.size} downloaded " +
+                        "${if (grp.isAnime) "episodes" else "chapters"} of \"${grp.title}\" " +
+                        "from storage? This cannot be undone."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        repository.deleteDownloads(grp.entries.map { it.key })
+                        groupPendingRemoveAll = null
+                        selectedGroup = null
+                    }
+                ) { Text("Remove all") }
+            },
+            dismissButton = {
+                TextButton(onClick = { groupPendingRemoveAll = null }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (showCategoryRemoveAll) {
+        val kindLabel = when (mediaTab) {
+            0 -> "anime"; 1 -> "manga"; 3 -> "TV / movie"; else -> "novel"
+        }
+        val kindCount = groupedMedia.sumOf { it.entries.size }
+        AlertDialog(
+            onDismissRequest = { showCategoryRemoveAll = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.DeleteOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                )
+            },
+            title = { Text("Remove all $kindLabel downloads?") },
+            text = {
+                Text(
+                    "Delete all $kindCount downloaded $kindLabel " +
+                        "${if (mediaTab == 0 || mediaTab == 3) "episodes" else "chapters"} " +
+                        "from storage? This cannot be undone."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        repository.deleteAllDownloadsOfKind(
+                            when (mediaTab) { 0 -> "ANIME"; 1 -> "MANGA"; 3 -> "TV"; else -> "NOVEL" }
+                        )
+                        showCategoryRemoveAll = false
+                    }
+                ) { Text("Remove all") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCategoryRemoveAll = false }) { Text("Cancel") }
+            },
+        )
+    }
+
     // Active Downloads Queue Sheet (with Gopeed speeds, Pause/Resume/Retry/Cancel)
     if (showQueueSheet) {
         ModalBottomSheet(onDismissRequest = { showQueueSheet = false }) {
@@ -1020,12 +1181,7 @@ fun DownloadsScreen(
                             color = MaterialTheme.colorScheme.primary,
                         )
                     }
-                    IconButton(
-                        onClick = {
-                            repository.deleteMediaDownloads(grp.mediaKey, grp.isAnime)
-                            selectedGroup = null
-                        }
-                    ) {
+                    IconButton(onClick = { groupPendingRemoveAll = grp }) {
                         Icon(
                             imageVector = Icons.Default.DeleteOutline,
                             contentDescription = "Delete all",
@@ -1051,7 +1207,7 @@ fun DownloadsScreen(
                                     selectedGroup = null
                                     val mId = entry.mediaKey.toIntOrNull() ?: 0
                                     when (entry.resolvedKind) {
-                                        "ANIME" -> onPlayOfflineEpisode(
+                                        "ANIME", "TV" -> onPlayOfflineEpisode(
                                             mId,
                                             entry.mediaTitle,
                                             entry.itemNumber,

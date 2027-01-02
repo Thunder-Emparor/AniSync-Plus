@@ -41,6 +41,7 @@ import com.anisync.android.presentation.navigation.SettingsOpenSourceLicenses
 import com.anisync.android.presentation.navigation.SettingsRecapBuilder
 import com.anisync.android.presentation.navigation.SettingsRecaps
 import com.anisync.android.presentation.navigation.SettingsSentFollowRequests
+import com.anisync.android.presentation.navigation.SettingsBackupRestore
 import com.anisync.android.presentation.navigation.SettingsStorage
 import com.anisync.android.presentation.navigation.SettingsUpdates
 import com.anisync.android.presentation.navigation.TwoPaneListDetailScaffold
@@ -104,6 +105,7 @@ enum class SettingsCategory {
     Notifications,
     Recaps,
     Storage,
+    BackupRestore,
     DataUsage,
     MediaUpload,
     Updates,
@@ -119,6 +121,7 @@ private fun SettingsCategory.toPaneRoute(): Any = when (this) {
     SettingsCategory.Notifications -> SettingsNotifications
     SettingsCategory.Recaps -> SettingsRecaps
     SettingsCategory.Storage -> SettingsStorage
+    SettingsCategory.BackupRestore -> SettingsBackupRestore
     SettingsCategory.DataUsage -> SettingsDataUsage
     SettingsCategory.MediaUpload -> SettingsMediaUpload
     SettingsCategory.Updates -> SettingsUpdates
@@ -207,6 +210,7 @@ private fun SettingsDetailPane(
                 RecapsScreen(onBackClick = popOrClose, onOpenNotifications = { paneNav.navigate(SettingsNotifications) })
             }
             composable<SettingsStorage> { StorageScreen(onBackClick = popOrClose) }
+            composable<SettingsBackupRestore> { BackupRestoreScreen(onBackClick = popOrClose) }
             composable<SettingsDataUsage> { DataUsageScreen(onBackClick = popOrClose) }
             composable<SettingsMediaUpload> { MediaUploadSettingsScreen(onBackClick = popOrClose) }
             composable<SettingsUpdates> { UpdatesScreen(onBackClick = popOrClose) }

@@ -324,12 +324,10 @@ class GopeedDownloadEngine(
 
         fun ensureDownloadSubfolders(rootDir: File) {
             rootDir.mkdirs()
-            val animeDir = File(rootDir, "Anime").apply { mkdirs() }
-            val mangaDir = File(rootDir, "Manga").apply { mkdirs() }
-            val novelDir = File(rootDir, "Novel").apply { mkdirs() }
-            runCatching { File(animeDir, ".nomedia").apply { if (!exists()) createNewFile() } }
-            runCatching { File(mangaDir, ".nomedia").apply { if (!exists()) createNewFile() } }
-            runCatching { File(novelDir, ".nomedia").apply { if (!exists()) createNewFile() } }
+            listOf("Anime", "TV", "Manga", "Novel").forEach { name ->
+                val dir = File(rootDir, name).apply { mkdirs() }
+                runCatching { File(dir, ".nomedia").apply { if (!exists()) createNewFile() } }
+            }
         }
 
         fun sanitizePathSegment(input: String, maxLen: Int = 72): String {

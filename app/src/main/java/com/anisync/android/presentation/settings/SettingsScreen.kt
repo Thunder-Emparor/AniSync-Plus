@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Tune
@@ -209,6 +210,13 @@ fun SettingsScreen(
                 subtitle = stringResource(R.string.settings_storage_subtitle, uiState.cacheSize),
                 icon = Icons.Outlined.Storage,
                 onClick = { onCategorySelected(SettingsCategory.Storage) }
+            ),
+            CategoryData(
+                key = "backup_restore",
+                title = "Backup & Restore",
+                subtitle = "Export or import settings, extensions and downloads",
+                icon = Icons.Outlined.Backup,
+                onClick = { onCategorySelected(SettingsCategory.BackupRestore) }
             ),
             CategoryData(
                 key = "data_usage",
@@ -413,6 +421,7 @@ private fun SettingsCategory.cardKey(): String = when (this) {
     SettingsCategory.Notifications -> "notifications"
     SettingsCategory.Recaps -> "recaps"
     SettingsCategory.Storage -> "storage"
+    SettingsCategory.BackupRestore -> "backup_restore"
     SettingsCategory.DataUsage -> "data_usage"
     SettingsCategory.MediaUpload -> "media_upload"
     SettingsCategory.Updates -> "updates"
@@ -460,7 +469,7 @@ private fun getCategoryColors(key: String, isDark: Boolean): Pair<Color, Color> 
             "lookandfeel" -> Color(0xFF7D5260) to Color(0xFFFFD8E4)
             "anilist" -> Color(0xFF2E4B5F) to Color(0xFFB8E6FF)
             "notifications", "recaps" -> Color(0xFF3E4C63) to Color(0xFFD7E3FF)
-            "storage" -> Color(0xFF3B4869) to Color(0xFFD9E2FF)
+            "storage", "backup_restore" -> Color(0xFF3B4869) to Color(0xFFD9E2FF)
             "data_usage" -> Color(0xFF4D3E6D) to Color(0xFFE9DDFF)
             "media_upload" -> Color(0xFF004F58) to Color(0xFF88FAFF)
             "account" -> Color(0xFF37474F) to Color(0xFFBBD9E8)
@@ -477,7 +486,7 @@ private fun getCategoryColors(key: String, isDark: Boolean): Pair<Color, Color> 
             "lookandfeel" -> Color(0xFFFFD8E4) to Color(0xFF631835)
             "anilist" -> Color(0xFFB8E6FF) to Color(0xFF0E3346)
             "notifications", "recaps" -> Color(0xFFD7E3FF) to Color(0xFF253347)
-            "storage" -> Color(0xFFD9E2FF) to Color(0xFF27304E)
+            "storage", "backup_restore" -> Color(0xFFD9E2FF) to Color(0xFF27304E)
             "data_usage" -> Color(0xFFE9DDFF) to Color(0xFF241A3E)
             "media_upload" -> Color(0xFFCCE8EA) to Color(0xFF004F58)
             "account" -> Color(0xFFD6EAF5) to Color(0xFF103548)

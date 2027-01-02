@@ -472,6 +472,10 @@ object SettingsRecaps
 @Serializable
 object SettingsStorage
 
+/** Backup & Restore: export/import settings, extensions and downloads index. */
+@Serializable
+object SettingsBackupRestore
+
 /** Data usage: refresh mode, notification checks, widget syncs and the request budget. */
 @Serializable
 object SettingsDataUsage

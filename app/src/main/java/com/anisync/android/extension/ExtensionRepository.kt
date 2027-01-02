@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
 import android.graphics.Rect
 import android.os.Build
+import android.os.Environment
 import android.util.LruCache
 import com.anisync.android.data.AppSettings
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -134,6 +135,22 @@ class ExtensionRepository @Inject constructor(
     private val _downloads = MutableStateFlow(loadDownloads())
     val downloads: StateFlow<Map<String, ExtensionDownloadEntry>> = _downloads.asStateFlow()
 
+    /** Outcome of the last shared-storage download scan (auto-detect). */
+    data class DownloadScanState(
+        val scanning: Boolean = false,
+        val foundCount: Int = 0,
+        val addedCount: Int = 0,
+        val prunedCount: Int = 0,
+        val permissionNeeded: Boolean = false,
+        val rootPath: String = "",
+        val lastScanAtMs: Long = 0L,
+    )
+
+    private val _downloadScanState = MutableStateFlow(DownloadScanState())
+    val downloadScanState: StateFlow<DownloadScanState> = _downloadScanState.asStateFlow()
+    private val scanLock = Any()
+    @Volatile private var lastScanStartedMs = 0L
+
     private val _repos = MutableStateFlow(loadRepos())
     val repos: StateFlow<List<ExtensionRepo>> = _repos.asStateFlow()
 
@@ -203,12 +220,19 @@ class ExtensionRepository @Inject constructor(
             .putString(KEY_DOWNLOAD_ROOT, dir.absolutePath)
             .putBoolean(KEY_DOWNLOAD_FOLDER_CONFIGURED, true)
             .apply()
+        downloadScope.launch { rescanDownloads(force = true) }
     }
 
     fun ensureDefaultDownloadFolder(): String {
         val dir = GopeedDownloadEngine.defaultDownloadRoot(context)
         setDownloadRootPath(dir.absolutePath)
         return dir.absolutePath
+    }
+
+    init {
+        // Auto-detect downloads already in shared storage (e.g. after an
+        // uninstall + reinstall wiped the index but not the files).
+        downloadScope.launch { rescanDownloads(force = true) }
     }
 
     private val _playerSettings = MutableStateFlow(loadPlayerSettings())
@@ -1374,6 +1398,8 @@ class ExtensionRepository @Inject constructor(
         posterUrl: String? = null,
         preferredLink: ExtensionStreamLink? = null,
         preferredServerName: String? = null,
+        /** Explicit ANIME/TV/MANGA/NOVEL kind (TV details pages); null = derive. */
+        mediaKind: String? = null,
     ) {
         val key = buildDownloadKey(extension.id, mediaKey, isAnime, item.url, item.number)
         val current = _downloads.value[key]
@@ -1382,8 +1408,11 @@ class ExtensionRepository @Inject constructor(
         ) {
             return
         }
-        val resolvedKind = when {
+        val resolvedKind = mediaKind?.uppercase()?.takeIf { it.isNotBlank() } ?: when {
             extension.type == ExtensionType.NOVEL || extension.engine == ExtensionEngine.LNREADER -> "NOVEL"
+            // TV/movie-tagged CloudStream plugins download into the TV
+            // category (own folder + Downloads tab), not Anime.
+            isAnime && extension.streamCategory == ExtensionStreamCategory.TV_MOVIE -> "TV"
             isAnime -> "ANIME"
             else -> "MANGA"
         }
@@ -1407,7 +1436,7 @@ class ExtensionRepository @Inject constructor(
         GopeedDownloadService.start(context)
         downloadScope.launch {
             when (resolvedKind) {
-                "ANIME" -> downloadAnimeEpisode(
+                "ANIME", "TV" -> downloadAnimeEpisode(
                     key = key,
                     extension = extension,
                     item = item,
@@ -1441,6 +1470,10 @@ class ExtensionRepository @Inject constructor(
             }
             targetFile.writeText(html)
             val bytes = targetFile.length()
+            DownloadLibraryScanner.writeSidecar(
+                json,
+                entry.copy(localPath = targetFile.absolutePath, downloadedBytes = bytes, totalBytes = bytes),
+            )
             updateDownload(
                 (_downloads.value[key] ?: entry).copy(
                     localPath = targetFile.absolutePath,
@@ -1551,6 +1584,14 @@ class ExtensionRepository @Inject constructor(
             val totalBytes = downloadedBytes.get()
             val pageUrls = orderedFiles.map { it.imageUrl }
             File(targetDir, "pages.json").writeText(json.encodeToString(pageUrls))
+            DownloadLibraryScanner.writeSidecar(
+                json,
+                entry.copy(
+                    localPath = targetDir.absolutePath,
+                    downloadedBytes = totalBytes,
+                    totalBytes = totalBytes,
+                ),
+            )
             updateDownload(
                 (_downloads.value[key] ?: entry).copy(
                     localPath = targetDir.absolutePath,
@@ -1588,7 +1629,8 @@ class ExtensionRepository @Inject constructor(
         updateDownload(entry.copy(status = ExtensionDownloadStatus.DOWNLOADING, error = null))
         val rootDir = effectiveDownloadRoot()
         val seriesSlug = GopeedDownloadEngine.sanitizePathSegment(mediaTitle)
-        val targetDir = File(rootDir, "Anime/$seriesSlug").apply { mkdirs() }
+        val kindFolder = DownloadLibraryScanner.folderNameForKind(entry.resolvedKind)
+        val targetDir = File(rootDir, "$kindFolder/$seriesSlug").apply { mkdirs() }
         val baseFileName = "Ep_${item.number}_${GopeedDownloadEngine.sanitizePathSegment(item.title, 36)}"
         var targetFile = File(targetDir, "$baseFileName.mp4")
         runCatching {
@@ -1649,6 +1691,14 @@ class ExtensionRepository @Inject constructor(
                 )
                 targetFile = hlsOut.first
                 val downloadedTotal = hlsOut.second
+                DownloadLibraryScanner.writeSidecar(
+                    json,
+                    entry.copy(
+                        localPath = targetFile.absolutePath,
+                        downloadedBytes = downloadedTotal,
+                        totalBytes = downloadedTotal,
+                    ),
+                )
                 updateDownload(
                     (_downloads.value[key] ?: entry).copy(
                         localPath = targetFile.absolutePath,
@@ -1688,6 +1738,14 @@ class ExtensionRepository @Inject constructor(
                 }
                 val finalPath = finalSnap.outputFilePath?.takeIf { File(it).exists() }
                     ?: targetFile.absolutePath
+                DownloadLibraryScanner.writeSidecar(
+                    json,
+                    entry.copy(
+                        localPath = finalPath,
+                        downloadedBytes = finalSnap.totalBytes.coerceAtLeast(finalSnap.downloadedBytes),
+                        totalBytes = finalSnap.totalBytes.coerceAtLeast(finalSnap.downloadedBytes),
+                    ),
+                )
                 updateDownload(
                     (_downloads.value[key] ?: entry).copy(
                         localPath = finalPath,
@@ -1915,6 +1973,7 @@ class ExtensionRepository @Inject constructor(
                     ),
                     isAnime = entry.isAnime,
                     posterUrl = entry.thumbnailUrl,
+                    mediaKind = entry.resolvedKind,
                 )
             }
         }
@@ -1937,6 +1996,7 @@ class ExtensionRepository @Inject constructor(
             ),
             isAnime = entry.isAnime,
             posterUrl = entry.thumbnailUrl,
+            mediaKind = entry.resolvedKind,
         )
     }
 
@@ -1956,24 +2016,304 @@ class ExtensionRepository @Inject constructor(
             .orEmpty()
     }
 
-    fun deleteDownload(key: String) {
-        val entry = _downloads.value[key] ?: return
-        entry.gopeedTaskId?.let { tid ->
-            downloadScope.launch { gopeedEngine.deleteTask(tid, force = true) }
+    fun deleteDownload(key: String) = deleteDownloads(listOf(key))
+
+    /**
+     * Removes downloads (files + sidecars + index entries) in one index
+     * write. Used by per-item delete, title "Remove all" and the
+     * Downloads category "Remove all".
+     */
+    fun deleteDownloads(keys: Collection<String>) {
+        if (keys.isEmpty()) return
+        val keySet = keys.toSet()
+        val victims = _downloads.value.values.filter { it.key in keySet }
+        if (victims.isEmpty()) return
+        victims.forEach { entry ->
+            entry.gopeedTaskId?.let { tid ->
+                downloadScope.launch { gopeedEngine.deleteTask(tid, force = true) }
+            }
+            if (entry.localPath.isNotBlank()) {
+                DownloadLibraryScanner.deleteSidecar(entry.localPath)
+                val file = File(entry.localPath)
+                if (file.isDirectory) file.deleteRecursively() else file.delete()
+                // Prune the now-empty title folder (never the kind folder).
+                val parent = file.parentFile
+                if (parent != null && parent.isDirectory &&
+                    parent.listFiles().isNullOrEmpty() &&
+                    parent.name !in DownloadLibraryScanner.KIND_FOLDERS.map { it.first }
+                ) {
+                    parent.delete()
+                }
+            }
         }
-        if (entry.localPath.isNotBlank()) {
-            val file = File(entry.localPath)
-            if (file.isDirectory) file.deleteRecursively() else file.delete()
+        synchronized(downloadsRootDir) {
+            val next = _downloads.value.toMutableMap().apply {
+                victims.forEach { remove(it.key) }
+            }
+            _downloads.value = next
+            saveDownloads(next)
         }
-        val next = _downloads.value.toMutableMap().apply { remove(key) }
-        _downloads.value = next
-        saveDownloads(next)
     }
 
     fun deleteMediaDownloads(mediaKey: String, isAnime: Boolean) {
-        _downloads.value.values
-            .filter { it.mediaKey == mediaKey && it.isAnime == isAnime }
-            .forEach { deleteDownload(it.key) }
+        deleteDownloads(
+            _downloads.value.values
+                .filter { it.mediaKey == mediaKey && it.isAnime == isAnime }
+                .map { it.key }
+        )
+    }
+
+    /** Removes every download of one category (ANIME/TV/MANGA/NOVEL). */
+    fun deleteAllDownloadsOfKind(kind: String) {
+        deleteDownloads(
+            _downloads.value.values
+                .filter { it.resolvedKind.equals(kind, ignoreCase = true) }
+                .map { it.key }
+        )
+    }
+
+    /**
+     * Candidate download roots checked for existing downloads. The
+     * configured root first, then the well-known shared-storage spots a
+     * previous install may have used (`/storage/emulated/0/Anisync`,
+     * `Download/AniSync`, ...), so a reinstall finds its library even
+     * though preferences were wiped.
+     */
+    private fun downloadRootCandidates(): List<File> {
+        val external = Environment.getExternalStorageDirectory()
+        val publicDownloads =
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        val appExternal = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+        return listOfNotNull(
+            File(_downloadRootPath.value),
+            File(external, "Anisync"),
+            File(external, "AniSync"),
+            File(publicDownloads, "AniSync"),
+            File(publicDownloads, "Anisync"),
+            appExternal?.let { File(it, "AniSync") },
+            File(context.filesDir, "downloads"),
+        )
+    }
+
+    /**
+     * Scans shared storage and reconciles the download index with the
+     * files actually present: sidecar/filename entries are merged in,
+     * moved files are re-pointed, and completed entries whose file is
+     * gone are pruned — but only for roots that were readable, so a
+     * missing storage permission never wipes the library. Throttled
+     * unless [force] (Downloads open / folder change / app start).
+     */
+    suspend fun rescanDownloads(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastScanStartedMs < 30_000L) return
+        lastScanStartedMs = now
+        _downloadScanState.value = _downloadScanState.value.copy(scanning = true)
+        try {
+            withContext(Dispatchers.IO) {
+                synchronized(scanLock) {
+                    val hasPerm = GopeedDownloadEngine.hasStoragePermissions(context)
+                    val candidates = downloadRootCandidates()
+                    val outcome = DownloadLibraryScanner.scan(json, candidates)
+                    val scannedPaths = outcome.scannedRoots.map {
+                        runCatching { it.canonicalPath }.getOrDefault(it.absolutePath)
+                    }
+                    var added = 0
+                    var pruned = 0
+                    synchronized(downloadsRootDir) {
+                        val next = _downloads.value.toMutableMap()
+                        val byPath = next.values
+                            .filter { it.localPath.isNotBlank() }
+                            .associateBy { File(it.localPath).absolutePath }
+                            .toMutableMap()
+                        val byIdentity = next.values.associateBy {
+                            "${it.resolvedKind}|${it.mediaTitle.lowercase()}|${it.itemNumber}"
+                        }.toMutableMap()
+
+                        for (found in outcome.entries) {
+                            val samePath = byPath[found.localPath]
+                            if (samePath != null) {
+                                if (samePath.status != ExtensionDownloadStatus.COMPLETED ||
+                                    samePath.localPath != found.localPath
+                                ) {
+                                    next[samePath.key] = samePath.copy(
+                                        localPath = found.localPath,
+                                        status = ExtensionDownloadStatus.COMPLETED,
+                                        progress = 1f,
+                                        error = null,
+                                        downloadedBytes = found.downloadedBytes,
+                                        totalBytes = found.totalBytes,
+                                    )
+                                }
+                                continue
+                            }
+                            val identity =
+                                "${found.resolvedKind}|${found.mediaTitle.lowercase()}|${found.itemNumber}"
+                            val sameTitle = byIdentity[identity]
+                            if (sameTitle != null &&
+                                sameTitle.status == ExtensionDownloadStatus.COMPLETED &&
+                                !File(sameTitle.localPath).exists()
+                            ) {
+                                // Same episode/chapter, file moved (new root
+                                // after reinstall): keep the rich entry,
+                                // re-point it at the found file.
+                                val moved = sameTitle.copy(
+                                    localPath = found.localPath,
+                                    mediaKind = found.resolvedKind,
+                                    downloadedBytes = found.downloadedBytes,
+                                    totalBytes = found.totalBytes,
+                                    error = null,
+                                )
+                                next[moved.key] = moved
+                                byPath[found.localPath] = moved
+                                DownloadLibraryScanner.writeSidecar(json, moved)
+                            } else if (!next.containsKey(found.key)) {
+                                next[found.key] = found
+                                byPath[found.localPath] = found
+                                byIdentity[identity] = found
+                                added++
+                                // Stabilise filename-derived entries with a
+                                // sidecar so the next reinstall is exact.
+                                DownloadLibraryScanner.writeSidecar(json, found)
+                            }
+                        }
+
+                        // Prune completed entries whose file vanished, only
+                        // when their root was actually readable this scan.
+                        val foundPaths = outcome.entries.map { it.localPath }.toSet()
+                        val toPrune = next.values.filter { entry ->
+                            entry.status == ExtensionDownloadStatus.COMPLETED &&
+                                entry.localPath.isNotBlank() &&
+                                entry.localPath !in foundPaths &&
+                                !File(entry.localPath).exists() &&
+                                scannedPaths.any { root ->
+                                    File(entry.localPath).absolutePath.startsWith(root)
+                                }
+                        }
+                        toPrune.forEach { next.remove(it.key) }
+                        pruned = toPrune.size
+
+                        if (next != _downloads.value) {
+                            _downloads.value = next
+                            saveDownloads(next)
+                        }
+                    }
+
+                    // Fresh install (no folder chosen yet) but downloads
+                    // were found elsewhere: adopt that root so new
+                    // downloads land beside the existing library.
+                    if (!_hasDownloadFolderConfigured.value && outcome.entries.isNotEmpty()) {
+                        val bestRoot = outcome.scannedRoots.maxByOrNull { root ->
+                            outcome.entries.count {
+                                it.localPath.startsWith(
+                                    runCatching { root.canonicalPath }
+                                        .getOrDefault(root.absolutePath)
+                                )
+                            }
+                        }
+                        if (bestRoot != null &&
+                            bestRoot.absolutePath != File(_downloadRootPath.value).absolutePath
+                        ) {
+                            setDownloadRootPath(bestRoot.absolutePath)
+                        }
+                    }
+
+                    _downloadScanState.value = DownloadScanState(
+                        scanning = false,
+                        foundCount = outcome.entries.size,
+                        addedCount = added,
+                        prunedCount = pruned,
+                        permissionNeeded = !hasPerm &&
+                            (outcome.unreadableRoots.isNotEmpty() ||
+                                outcome.scannedRoots.none {
+                                    it.absolutePath.startsWith(
+                                        Environment.getExternalStorageDirectory().absolutePath
+                                    ) &&
+                                        !it.absolutePath.contains(context.packageName)
+                                }),
+                        rootPath = _downloadRootPath.value,
+                        lastScanAtMs = System.currentTimeMillis(),
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            _downloadScanState.value = _downloadScanState.value.copy(scanning = false)
+        }
+    }
+
+    /**
+     * Backup restore: extension repositories + installed-extension list.
+     * Extension binaries are not embedded in a backup; entries whose
+     * local file is gone come back as AVAILABLE so they can be
+     * reinstalled from their (restored) repository in one tap.
+     */
+    fun restoreExtensionData(
+        repos: List<ExtensionRepo>,
+        extensions: List<ExtensionItem>,
+        merge: Boolean,
+    ) {
+        val nextRepos = if (merge) {
+            val byUrl = _repos.value.associateBy { it.url }.toMutableMap()
+            repos.forEach { byUrl.putIfAbsent(it.url, it) }
+            byUrl.values.toList()
+        } else {
+            repos
+        }
+        saveRepoList(nextRepos)
+
+        val restored = extensions.map { item ->
+            val localExists = item.localPath.isNotBlank() && File(item.localPath).exists()
+            if (localExists) {
+                item
+            } else {
+                item.copy(
+                    status = ExtensionStatus.AVAILABLE,
+                    installMode = ExtensionInstallMode.NONE,
+                    localPath = "",
+                )
+            }
+        }
+        val nextExtensions = if (merge) {
+            val byId = _extensions.value.associateBy { it.id }.toMutableMap()
+            restored.forEach { byId.putIfAbsent(it.id, it) }
+            byId.values.toList()
+        } else {
+            // Keep catalog entries discovered from repos that are not in
+            // the backup's installed list, so Browse is not emptied.
+            val restoredIds = restored.map { it.id }.toSet()
+            restored + _extensions.value.filter {
+                it.id !in restoredIds && it.status == ExtensionStatus.AVAILABLE
+            }
+        }
+        _extensions.value = mergeWithSystemInstalled(nextExtensions)
+        saveExtensions(_extensions.value)
+    }
+
+    /** Backup restore: downloads index (media files stay in storage). */
+    fun restoreDownloadsIndex(entries: List<ExtensionDownloadEntry>, merge: Boolean) {
+        val cleaned = entries.map { entry ->
+            when (entry.status) {
+                ExtensionDownloadStatus.DOWNLOADING, ExtensionDownloadStatus.QUEUED ->
+                    entry.copy(
+                        status = ExtensionDownloadStatus.FAILED,
+                        speedBytesPerSec = 0L,
+                        gopeedTaskId = null,
+                        error = "Restored from backup; tap Retry to download again",
+                    )
+                else -> entry.copy(speedBytesPerSec = 0L)
+            }
+        }
+        synchronized(downloadsRootDir) {
+            val next = if (merge) {
+                val byKey = _downloads.value.toMutableMap()
+                cleaned.forEach { byKey.putIfAbsent(it.key, it) }
+                byKey
+            } else {
+                cleaned.associateBy { it.key }
+            }
+            _downloads.value = next
+            saveDownloads(next)
+        }
     }
 
     private fun updateDownload(entry: ExtensionDownloadEntry) {

@@ -78,6 +78,7 @@ import com.anisync.android.presentation.settings.RecapBuilderScreen
 import com.anisync.android.presentation.settings.RecapsScreen
 import com.anisync.android.presentation.settings.SentFollowRequestsScreen
 import com.anisync.android.presentation.settings.SettingsListDetail
+import com.anisync.android.presentation.settings.BackupRestoreScreen
 import com.anisync.android.presentation.settings.StorageScreen
 import com.anisync.android.presentation.settings.FeedbackScreen
 import com.anisync.android.presentation.settings.UpdatesScreen
@@ -1146,6 +1147,13 @@ fun AniSyncNavHost(
             // Storage Settings
             page<SettingsStorage>(transitions) {
                 StorageScreen(
+                    onBackClick = popBack
+                )
+            }
+
+            // Backup & Restore
+            page<SettingsBackupRestore>(transitions) {
+                BackupRestoreScreen(
                     onBackClick = popBack
                 )
             }

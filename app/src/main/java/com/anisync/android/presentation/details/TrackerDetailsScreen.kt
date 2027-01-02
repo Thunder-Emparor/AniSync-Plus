@@ -205,7 +205,7 @@ fun TrackerDetailsScreen(
         if (hex != null) extractedColorHex = hex
     }
 
-    val installedSources = remember(allExtensions, isAnime, isNovel, showNsfw) {
+    val installedSources = remember(allExtensions, isAnime, isNovel, showNsfw, effectiveMode) {
         val wantType = when {
             isAnime -> ExtensionType.ANIME
             isNovel -> ExtensionType.NOVEL
@@ -217,7 +217,11 @@ fun TrackerDetailsScreen(
                     it.status != ExtensionStatus.AVAILABLE &&
                     (showNsfw || !it.isNsfw) &&
                     (!isAnime || it.engine != ExtensionEngine.CLOUDSTREAM ||
-                        it.streamCategory == ExtensionStreamCategory.ANIME)
+                        it.streamCategory == if (effectiveMode == AppContentMode.TV_MOVIE) {
+                            ExtensionStreamCategory.TV_MOVIE
+                        } else {
+                            ExtensionStreamCategory.ANIME
+                        })
             }
             .sortedWith(
                 compareByDescending<ExtensionItem> { it.recommended }
@@ -446,6 +450,12 @@ fun TrackerDetailsScreen(
                 DetailsBottomTab.MEDIA -> {
                     AnymeXPlayingTabContent(
                         isAnime = isAnime,
+                        mediaKind = when (effectiveMode) {
+                            AppContentMode.TV_MOVIE -> "TV"
+                            AppContentMode.ANIME -> "ANIME"
+                            AppContentMode.NOVEL -> "NOVEL"
+                            AppContentMode.MANGA -> "MANGA"
+                        },
                         mediaTitle = media?.title ?: provider.label,
                         posterUrl = media?.posterUrl,
                         fallbackBackdropUrl = media?.coverUrl ?: media?.posterUrl,
