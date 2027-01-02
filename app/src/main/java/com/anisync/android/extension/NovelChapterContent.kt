@@ -118,7 +118,10 @@ private val CHAPTER_BODY_KEYS = listOf(
  */
 private fun extractJsonChapterBody(s: String): String? {
     for (key in CHAPTER_BODY_KEYS) {
-        val keyPattern = Regex(""""${Regex.escape(key)}"\s*:\s*"""")
+        // Regular string, not a raw string: """"key"…"""" would smuggle a
+        // trailing quote into the pattern, consuming the value's opening
+        // quote so the value scan below never sees a string literal.
+        val keyPattern = Regex("\"" + Regex.escape(key) + "\"\\s*:\\s*")
         for (match in keyPattern.findAll(s)) {
             val valueStart = match.range.last + 1
             if (valueStart < s.length && s[valueStart] == '"') {
