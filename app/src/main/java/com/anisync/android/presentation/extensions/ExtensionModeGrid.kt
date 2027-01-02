@@ -21,7 +21,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Extension
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -66,7 +65,6 @@ fun ExtensionModeGrid(
     mediaType: MediaType,
     onExtensionClick: (ExtensionItem) -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenGlobalSearch: () -> Unit = {},
     modifier: Modifier = Modifier,
     contentMode: AppContentMode = if (mediaType == MediaType.MANGA) AppContentMode.MANGA else AppContentMode.ANIME,
     viewModel: ExtensionSettingsViewModel = hiltViewModel()
@@ -163,12 +161,8 @@ fun ExtensionModeGrid(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            IconButton(onClick = onOpenGlobalSearch) {
-                Icon(
-                    Icons.Default.Search,
-                    contentDescription = "Search across installed extensions",
-                )
-            }
+            // No search icon here: the Discover top bar itself searches across
+            // installed extensions while the Extensions chip is selected.
             IconButton(onClick = onOpenSettings) {
                 Icon(Icons.Default.Settings, contentDescription = "Extensions")
             }

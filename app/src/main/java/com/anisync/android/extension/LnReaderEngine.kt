@@ -415,23 +415,34 @@ class LnReaderEngine(
                 val cacheKey = "${pluginId}_${chapterPath.hashCode().toUInt()}"
                 val cachedFile = File(chapterCacheDir, "$cacheKey.html")
                 if (cachedFile.isFile && cachedFile.length() > 0L) {
-                    return@withContext Result.success(cachedFile.readText())
+                    val cached = cachedFile.readText()
+                    if (novelContentHasReadableText(cached)) {
+                        return@withContext Result.success(unwrapNovelChapterContent(cached))
+                    }
+                    // Poisoned cache entry (empty/challenge/wrapped body from
+                    // an older build): drop it and refetch instead of
+                    // serving a blank chapter forever.
+                    cachedFile.delete()
                 }
                 ensureLoaded(pluginId)
+                // parseChapter is documented to return an HTML string, but
+                // plugins also return objects ({"chapterText": …}), arrays
+                // of paragraphs, JSON-quoted strings, and HTML-escaped
+                // markup. unwrapNovelChapterContent normalises all of them;
+                // a body with no readable text counts as no body, so the
+                // alternate-path retry below still runs.
                 val extractHtml: (Any?) -> String? = { raw ->
-                    when (raw) {
-                        is String -> raw
-                        is JSONObject -> raw.optString("html")
-                            .ifBlank { raw.optString("content") }
-                            .ifBlank { raw.optString("body") }
-                            .ifBlank { raw.optString("text") }
-                        is JSONArray -> buildString {
-                            for (i in 0 until raw.length()) {
-                                append(raw.optString(i)).append('\n')
-                            }
+                    raw?.toString()
+                        ?.takeIf { it.isNotBlank() && it != "null" }
+                        ?.let { unwrapNovelChapterContent(it) }
+                        ?.takeIf { novelContentHasReadableText(it) }
+                        ?.takeIf {
+                            // Cloudflare interstitial, not a chapter: fail
+                            // with error+Retry instead of rendering it.
+                            !(it.length < 2500 &&
+                                (it.contains("Just a moment", ignoreCase = true) ||
+                                    it.contains("Enable JavaScript and cookies", ignoreCase = true)))
                         }
-                        else -> raw?.toString()
-                    }?.takeIf { it.isNotBlank() && it != "null" }
                 }
                 var firstErr: Throwable? = null
                 var raw = runCatching { call(pluginId, "parseChapter", listOf(chapterPath)) }

@@ -114,8 +114,10 @@ import com.anisync.android.extension.ExtensionType
 import com.anisync.android.extension.NovelReplacementRule
 import com.anisync.android.extension.NovelTextBookmark
 import com.anisync.android.presentation.extensions.ExtensionSettingsViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -298,12 +300,15 @@ fun NovelReaderScreen(
                 engine?.setOnUtteranceProgressListener(
                     object : UtteranceProgressListener() {
                         override fun onStart(utteranceId: String?) {
-                            val idx = utteranceId?.removePrefix("blk_")?.toIntOrNull()
+                            val idx = utteranceId?.split('_')?.getOrNull(1)?.toIntOrNull()
                             if (idx != null) ttsBlockIndex = idx
                         }
                         override fun onDone(utteranceId: String?) {
-                            val idx = utteranceId?.removePrefix("blk_")?.toIntOrNull()
-                            if (idx != null && idx >= blocks.lastIndex) {
+                            val parts = utteranceId?.split('_').orEmpty()
+                            val idx = parts.getOrNull(1)?.toIntOrNull()
+                            val chunk = parts.getOrNull(2)?.toIntOrNull() ?: 0
+                            val totalChunks = parts.getOrNull(3)?.toIntOrNull() ?: 1
+                            if (idx != null && idx >= blocks.lastIndex && chunk >= totalChunks - 1) {
                                 isTtsPlaying = false
                                 ttsBlockIndex = -1
                                 if (config.ttsAutoAdvance) {
@@ -348,9 +353,12 @@ fun NovelReaderScreen(
             for (i in safeStart until blocks.size) {
                 val blk = blocks[i]
                 if (blk is NovelBlock.TextBlock && blk.plainText.isNotBlank()) {
-                    val mode = if (queued == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-                    tts.speak(blk.plainText, mode, null, "blk_$i")
-                    queued++
+                    val chunks = chunkNovelTextForTts(blk.plainText)
+                    chunks.forEachIndexed { chunkIdx, chunkText ->
+                        val mode = if (queued == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                        tts.speak(chunkText, mode, null, "blk_${i}_${chunkIdx}_${chunks.size}")
+                        queued++
+                    }
                 }
             }
             isTtsPlaying = queued > 0
@@ -392,21 +400,35 @@ fun NovelReaderScreen(
             version = "1",
         )
         try {
-        repository.getNovelChapterHtml(dummyExt, activeChapterUrl)
-            .onSuccess { html ->
-                val baseUrl = repository.getSourceBaseUrl(dummyExt).orEmpty()
-                blocks = parseNovelHtmlBlocks(html, baseUrl, config.cleanText, config.replacementRules)
-                if (blocks.isEmpty()) {
-                    errorMessage = "Chapter parsed with no readable text."
-                } else {
-                    listState.scrollToItem(0)
-                    if (config.paginatedMode) pagerState.scrollToPage(0)
+            repository.getNovelChapterHtml(dummyExt, activeChapterUrl)
+                .onSuccess { html ->
+                    val baseUrl = repository.getSourceBaseUrl(dummyExt).orEmpty()
+                    // HTML parsing is CPU work and must not block the UI;
+                    // a parser failure falls back to raw text, never blank.
+                    val parsed = withContext(Dispatchers.Default) {
+                        runCatching {
+                            parseNovelHtmlBlocks(html, baseUrl, config.cleanText, config.replacementRules)
+                        }.getOrDefault(emptyList())
+                            .ifEmpty {
+                                runCatching {
+                                    novelRawTextBlocks(html, config.cleanText, config.replacementRules)
+                                }.getOrDefault(emptyList())
+                            }
+                    }
+                    blocks = parsed
+                    if (parsed.isEmpty()) {
+                        errorMessage = "This source returned no readable text for " +
+                            "the chapter. Tap Retry, or try another source."
+                    } else {
+                        isLoading = false
+                        listState.scrollToItem(0)
+                        if (config.paginatedMode) pagerState.scrollToPage(0)
+                    }
                 }
-            }
-            .onFailure { err ->
-                errorMessage = err.message ?: "Failed loading chapter"
-                blocks = emptyList()
-            }
+                .onFailure { err ->
+                    errorMessage = err.message ?: "Failed loading chapter"
+                    blocks = emptyList()
+                }
         } finally {
             isLoading = false
         }
@@ -1303,4 +1325,36 @@ private tailrec fun Context.findNovelActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findNovelActivity()
     else -> null
+}
+
+/**
+ * Splits a block's parsed plain text into TTS-sized chunks at sentence
+ * boundaries. Android TTS engines truncate very long utterances, which
+ * mattered when a whole chapter arrived as one block.
+ */
+private fun chunkNovelTextForTts(text: String, maxChars: Int = 900): List<String> {
+    val clean = text.replace(Regex("""\s+"""), " ").trim()
+    if (clean.length <= maxChars) return listOf(clean)
+    val chunks = mutableListOf<String>()
+    val current = StringBuilder()
+    for (sentence in clean.split(Regex("""(?<=[.!?…。！？])\s+"""))) {
+        var rest = sentence
+        while (rest.length > maxChars) {
+            val cut = rest.lastIndexOf(' ', maxChars).takeIf { it > maxChars / 2 } ?: maxChars
+            if (current.isNotEmpty()) {
+                chunks += current.toString().trim()
+                current.clear()
+            }
+            chunks += rest.substring(0, cut).trim()
+            rest = rest.substring(cut).trim()
+        }
+        if (current.isNotEmpty() && current.length + rest.length + 1 > maxChars) {
+            chunks += current.toString().trim()
+            current.clear()
+        }
+        if (current.isNotEmpty()) current.append(' ')
+        current.append(rest)
+    }
+    if (current.isNotBlank()) chunks += current.toString().trim()
+    return chunks.filter { it.isNotEmpty() }
 }

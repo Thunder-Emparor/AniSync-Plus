@@ -1251,6 +1251,12 @@ fun AniSyncNavHost(
                     initialType = runCatching {
                         com.anisync.android.extension.ExtensionType.valueOf(route.initialTypeName)
                     }.getOrDefault(com.anisync.android.extension.ExtensionType.ANIME),
+                    initialQuery = route.initialQuery,
+                    initialContentMode = runCatching {
+                        com.anisync.android.extension.AppContentMode.valueOf(
+                            route.initialContentModeName
+                        )
+                    }.getOrNull(),
                     onBackClick = popBack,
                     onOpenFallbackDetails = { extId, extName, isAnime, itemUrl, title, coverUrl ->
                         navController.navigate(

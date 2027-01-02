@@ -1624,18 +1624,22 @@ internal fun stripExtensionNamePrefix(name: String): String = name
     .removePrefix("Tsundoku: ")
 
 /**
- * Normalises a Tsundoku chapter body for the novel reader: HTML passes
- * through untouched; plain text (no block-level tags) becomes escaped
- * `<p>` paragraphs, blank-line separated, single newlines as `<br/>`.
+ * Normalises a Tsundoku chapter body for the novel reader: HTML (block or
+ * inline-only) passes through untouched, JSON-wrapped / HTML-escaped bodies
+ * are unwrapped first, and plain text becomes escaped `<p>` paragraphs,
+ * blank-line separated, single newlines as `<br/>`.
+ *
+ * The previous version only recognised block-level tags and escaped
+ * everything else, so escaped markup (`&lt;p&gt;…`) was escaped a second
+ * time and inline-only HTML was shown as literal tags.
  */
 internal fun normalizeNovelTextToHtml(raw: String): String {
-    val text = raw.trim()
+    val text = unwrapNovelChapterContent(raw)
     if (text.isEmpty()) return text
-    val hasBlockHtml = Regex(
-        "<(p|br|div|h[1-6]|ul|ol|li|blockquote|img|hr|table)[\\s>/]",
-        RegexOption.IGNORE_CASE,
+    val hasHtml = Regex(
+        "</?[a-zA-Z][a-zA-Z0-9-]*(\\s[^>]*)?/?>",
     ).containsMatchIn(text)
-    if (hasBlockHtml) return text
+    if (hasHtml) return text
     fun escape(line: String): String = line
         .replace("&", "&amp;")
         .replace("<", "&lt;")

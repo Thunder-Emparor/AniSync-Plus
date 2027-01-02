@@ -753,14 +753,19 @@ class ExtensionRepository @Inject constructor(
     ): Result<String> =
         // Hard bound: a wedged source (JS host, Cloudflare wall, retry loop)
         // must surface error+Retry in the reader/downloads, never spin forever.
-        withTimeoutOrNull(60_000L) { getNovelChapterHtmlInternal(extension, chapterUrl) }
+        (withTimeoutOrNull(60_000L) { getNovelChapterHtmlInternal(extension, chapterUrl) }
             ?: Result.failure(
                 ExtensionActionException(
                     "Chapter timed out loading from ${extension.name}. " +
                         "Check your connection, then tap Retry.",
                     retryable = true,
                 )
-            )
+            ))
+            // LNReader/Tsundoku bodies and older downloaded .html files may
+            // be JSON-wrapped or HTML-escaped; unwrap once here so the
+            // reader, downloads (saved .html), and offline open all see
+            // real HTML/plain text. See NovelChapterContent.kt.
+            .map { unwrapNovelChapterContent(it) }
 
     private suspend fun getNovelChapterHtmlInternal(
         extension: ExtensionItem,
@@ -1431,7 +1436,9 @@ class ExtensionRepository @Inject constructor(
         val targetFile = File(targetDir, chFileName)
         runCatching {
             val html = getNovelChapterHtml(extension, item.url).getOrThrow()
-            check(html.isNotBlank()) { "Chapter returned empty content" }
+            check(novelContentHasReadableText(html)) {
+                "Chapter returned no readable text, so nothing was saved. Tap Retry."
+            }
             targetFile.writeText(html)
             val bytes = targetFile.length()
             updateDownload(

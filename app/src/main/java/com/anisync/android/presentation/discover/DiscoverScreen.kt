@@ -5,7 +5,6 @@ import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
@@ -26,6 +25,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
@@ -64,6 +66,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
@@ -71,6 +74,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -163,7 +167,13 @@ fun DiscoverScreen(
     onOpenExtensionSettings: () -> Unit = {},
     onOpenThemeSettings: () -> Unit = {},
     onOpenExtensionBrowse: (extensionId: String, extensionName: String, isAnime: Boolean) -> Unit = { _, _, _ -> },
-    onOpenExtensionGlobalSearch: (com.anisync.android.extension.ExtensionType) -> Unit = {},
+    // Extensions-chip search: (type, submitted query, content mode). The mode keeps
+    // TV / Movie apart from Anime, which share ExtensionType.ANIME.
+    onOpenExtensionGlobalSearch: (
+        com.anisync.android.extension.ExtensionType,
+        String,
+        com.anisync.android.extension.AppContentMode
+    ) -> Unit = { _, _, _ -> },
     onSearchAction: (DiscoverSearchAction) -> Unit,
     viewModel: DiscoverViewModel = hiltViewModel(),
     sharedTransitionScope: SharedTransitionScope? = null,
@@ -195,6 +205,9 @@ fun DiscoverScreen(
     ScrollToTopOnRequest(uiState.scrollToTopRequest, mainListState)
 
     var showOverflow by remember { mutableStateOf(false) }
+    // The Extensions-chip query lives apart from the tracker textFieldState, so
+    // switching between the media chip and Extensions loses neither query.
+    var extensionQuery by rememberSaveable { mutableStateOf("") }
     var showReorderSheet by rememberSaveable { mutableStateOf(false) }
 
     OpenSearchOnRequest(uiState.searchOverlayRequest, searchBarState, textFieldState)
@@ -225,16 +238,23 @@ fun DiscoverScreen(
                     onMediaTypeChange = { viewModel.onAction(DiscoverAction.OnMediaTypeChange(it)) },
                     extensionModeActive = extensionModeActive,
                     onExtensionModeChange = { com.anisync.android.extension.AppModeSync.setExtensionMode(it) },
-                    onOpenExtensionGlobalSearch = {
-                        onOpenExtensionGlobalSearch(
-                            when (activeContentMode) {
-                                com.anisync.android.extension.AppContentMode.MANGA ->
-                                    com.anisync.android.extension.ExtensionType.MANGA
-                                com.anisync.android.extension.AppContentMode.NOVEL ->
-                                    com.anisync.android.extension.ExtensionType.NOVEL
-                                else -> com.anisync.android.extension.ExtensionType.ANIME
-                            }
-                        )
+                    extensionQuery = extensionQuery,
+                    onExtensionQueryChange = { extensionQuery = it },
+                    onExtensionSearchSubmit = {
+                        val query = extensionQuery.trim()
+                        if (query.isNotEmpty()) {
+                            onOpenExtensionGlobalSearch(
+                                when (activeContentMode) {
+                                    com.anisync.android.extension.AppContentMode.MANGA ->
+                                        com.anisync.android.extension.ExtensionType.MANGA
+                                    com.anisync.android.extension.AppContentMode.NOVEL ->
+                                        com.anisync.android.extension.ExtensionType.NOVEL
+                                    else -> com.anisync.android.extension.ExtensionType.ANIME
+                                },
+                                query,
+                                activeContentMode
+                            )
+                        }
                     },
                     onOverflowClick = { showOverflow = true },
                     onOverflowDismiss = { showOverflow = false },
@@ -264,17 +284,6 @@ fun DiscoverScreen(
                     )
                 },
                 onOpenSettings = onOpenExtensionSettings,
-                onOpenGlobalSearch = {
-                    onOpenExtensionGlobalSearch(
-                        when (activeContentMode) {
-                            com.anisync.android.extension.AppContentMode.MANGA ->
-                                com.anisync.android.extension.ExtensionType.MANGA
-                            com.anisync.android.extension.AppContentMode.NOVEL ->
-                                com.anisync.android.extension.ExtensionType.NOVEL
-                            else -> com.anisync.android.extension.ExtensionType.ANIME
-                        }
-                    )
-                },
                 modifier = Modifier.padding(top = paddingValues.calculateTopPadding())
             )
         } else {
@@ -420,7 +429,9 @@ private fun DiscoverTopBar(
     onMediaTypeChange: (MediaType) -> Unit,
     extensionModeActive: Boolean = false,
     onExtensionModeChange: (Boolean) -> Unit = {},
-    onOpenExtensionGlobalSearch: () -> Unit = {},
+    extensionQuery: String = "",
+    onExtensionQueryChange: (String) -> Unit = {},
+    onExtensionSearchSubmit: () -> Unit = {},
     onOverflowClick: () -> Unit,
     onOverflowDismiss: () -> Unit,
     onReorderSections: () -> Unit,
@@ -432,6 +443,7 @@ private fun DiscoverTopBar(
     onBrowseChip: (BrowseChip) -> Unit
 ) {
     val inputModeManager = LocalInputModeManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     Column(
         modifier = Modifier.statusBarsPadding()
     ) {
@@ -442,38 +454,87 @@ private fun DiscoverTopBar(
         // works via the press path, and the expanded field is a separate node, unaffected.
         // Keyboard-mode focus stays allowed, since expansion there is key-driven, not focus-driven.
         if (extensionModeActive) {
-            // In extension mode the prominent search pill must search installed
-            // extensions, not the tracker catalogue.
+            // Extensions chip selected: this same top bar is a real text field that
+            // searches across the installed extensions for the current mode
+            // (Anime / Manga / Novel / TV), not the tracker catalogue. Submitting
+            // (IME search or the search icon) opens the grouped global search
+            // prefilled with this query and auto-runs it; there is no second
+            // search entry below. The media chip keeps the tracker search below.
             Surface(
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp)
-                    .height(54.dp)
-                    .clickable { onOpenExtensionGlobalSearch() },
+                    .height(54.dp),
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(start = 16.dp, end = 6.dp),
+                        .padding(start = 6.dp, end = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Search,
-                        contentDescription = "Search installed extensions",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Text(
-                        text = "Search across installed extensions…",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    IconButton(
+                        onClick = {
+                            if (extensionQuery.isNotBlank()) {
+                                keyboardController?.hide()
+                                onExtensionSearchSubmit()
+                            }
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = "Search across installed extensions",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    Box(
                         modifier = Modifier.weight(1f),
-                    )
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (extensionQuery.isEmpty()) {
+                            Text(
+                                text = "Search across installed extensions…",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        BasicTextField(
+                            value = extensionQuery,
+                            onValueChange = onExtensionQueryChange,
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                color = MaterialTheme.colorScheme.onSurface,
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(
+                                onSearch = {
+                                    if (extensionQuery.isNotBlank()) {
+                                        keyboardController?.hide()
+                                        onExtensionSearchSubmit()
+                                    }
+                                }
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    if (extensionQuery.isNotEmpty()) {
+                        val clearLabel = stringResource(R.string.clear)
+                        IconTooltip(clearLabel) {
+                            IconButton(onClick = { onExtensionQueryChange("") }) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = clearLabel,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
                     Box {
                         val moreLabel = stringResource(R.string.more)
                         IconTooltip(moreLabel) {

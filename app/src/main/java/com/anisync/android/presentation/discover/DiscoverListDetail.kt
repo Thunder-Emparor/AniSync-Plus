@@ -147,8 +147,10 @@ fun DiscoverListDetail(
             onOpenExtensionBrowse = { extId, extName, isAnime ->
                 navController.navigate(ExtensionBrowse(extId, extName, isAnime))
             },
-            onOpenExtensionGlobalSearch = { type ->
-                navController.navigate(ExtensionGlobalSearch(type.name))
+            onOpenExtensionGlobalSearch = { type, query, contentMode ->
+                navController.navigate(
+                    ExtensionGlobalSearch(type.name, query, contentMode.name)
+                )
             },
             onSearchAction = searchViewModel::onAction,
             viewModel = viewModel,

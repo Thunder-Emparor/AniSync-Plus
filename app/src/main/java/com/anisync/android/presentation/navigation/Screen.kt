@@ -543,10 +543,16 @@ object ExtensionSettings
 /**
  * Search across every installed extension of one media type, grouped by source.
  * [initialTypeName] is an ExtensionType name (ANIME / MANGA / NOVEL).
+ * [initialQuery] prefills the field and auto-runs when non-blank (the Discover
+ * top bar submits through here while its Extensions chip is selected).
+ * [initialContentModeName] is an AppContentMode name; ANIME / TV_MOVIE narrow
+ * the ANIME sources to that stream category; blank defaults to Anime.
  */
 @Serializable
 data class ExtensionGlobalSearch(
-    val initialTypeName: String = "ANIME"
+    val initialTypeName: String = "ANIME",
+    val initialQuery: String = "",
+    val initialContentModeName: String = ""
 )
 
 /**

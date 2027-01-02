@@ -41,6 +41,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,6 +53,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
@@ -60,10 +62,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import coil3.compose.AsyncImage
+import com.anisync.android.extension.AppContentMode
 import com.anisync.android.extension.ExtensionCatalogCard
+import com.anisync.android.extension.ExtensionEngine
 import com.anisync.android.extension.ExtensionIconRequest
 import com.anisync.android.extension.ExtensionImageRequest
+import com.anisync.android.extension.ExtensionItem
 import com.anisync.android.extension.ExtensionSearchGroup
+import com.anisync.android.extension.ExtensionStreamCategory
 import com.anisync.android.extension.ExtensionStatus
 import com.anisync.android.extension.ExtensionType
 import com.anisync.android.extension.friendlyExtensionError
@@ -79,10 +85,17 @@ import kotlinx.coroutines.launch
  * type (all engines — CloudStream + Aniyomi, Mihon, LNReader + Tsundoku),
  * results grouped by source. Tapping a card opens the existing extension
  * detail flow for that exact source + item.
+ *
+ * [initialQuery] prefills the field and auto-runs once (Discover's top bar
+ * submits here while its Extensions chip is selected). [initialContentMode]
+ * ANIME / TV_MOVIE narrows the ANIME sources to that stream category, the
+ * same split the Discover extension grid shows; the pills below can switch.
  */
 @Composable
 fun ExtensionGlobalSearchScreen(
     initialType: ExtensionType,
+    initialQuery: String = "",
+    initialContentMode: AppContentMode? = null,
     onBackClick: () -> Unit,
     onOpenFallbackDetails: (
         extensionId: String,
@@ -110,26 +123,67 @@ fun ExtensionGlobalSearchScreen(
         runCatching { ExtensionType.valueOf(selectedTypeName) }
             .getOrDefault(ExtensionType.ANIME)
     }
-    var queryText by rememberSaveable { mutableStateOf("") }
+    var queryText by rememberSaveable { mutableStateOf(initialQuery) }
+    var streamFilterName by rememberSaveable {
+        mutableStateOf(
+            when {
+                initialType != ExtensionType.ANIME -> ""
+                initialContentMode == AppContentMode.TV_MOVIE ->
+                    ExtensionStreamCategory.TV_MOVIE.name
+                // Anime mode, or no mode given (opened from Extensions
+                // settings): the Anime pill, TV-tagged sources excluded.
+                else -> ExtensionStreamCategory.ANIME.name
+            }
+        )
+    }
+    val streamFilter = remember(streamFilterName) {
+        runCatching { ExtensionStreamCategory.valueOf(streamFilterName) }.getOrNull()
+    }
+
+    // Same source split as the Discover extension grid: Anime is anime-tagged
+    // CloudStream + Aniyomi, TV / Movie is TV-tagged CloudStream only. The
+    // repository still queries every ANIME source; non-matching groups are
+    // filtered out of the counts and results shown here.
+    fun matchesStreamFilter(extension: ExtensionItem): Boolean = when (streamFilter) {
+        null -> true
+        ExtensionStreamCategory.ANIME ->
+            extension.engine != ExtensionEngine.CLOUDSTREAM ||
+                extension.streamCategory == ExtensionStreamCategory.ANIME
+        ExtensionStreamCategory.TV_MOVIE ->
+            extension.engine == ExtensionEngine.CLOUDSTREAM &&
+                extension.streamCategory == ExtensionStreamCategory.TV_MOVIE
+    }
+    val modeLabel = when (streamFilter) {
+        ExtensionStreamCategory.TV_MOVIE -> "TV / Movie"
+        ExtensionStreamCategory.ANIME -> "anime"
+        null -> selectedType.name.lowercase()
+    }
+    val enginesLabel = if (streamFilter == ExtensionStreamCategory.TV_MOVIE) {
+        ExtensionEngine.CLOUDSTREAM.displayName
+    } else {
+        enginesForType(selectedType).joinToString(" + ") { it.displayName }
+    }
     var submittedQuery by rememberSaveable { mutableStateOf("") }
     var isSearching by remember { mutableStateOf(false) }
     var groups by remember { mutableStateOf<List<ExtensionSearchGroup>?>(null) }
     var searchError by remember { mutableStateOf<String?>(null) }
     var searchJob by remember { mutableStateOf<Job?>(null) }
 
-    // Mirrors ExtensionRepository.getInstalledFor, which the search uses
-    // (Anime includes TV-tagged CloudStream plugins).
-    val installedCount = remember(extensions, selectedType, showNsfw) {
+    // Installed sources for the selected type + stream filter, matching
+    // what the Discover extension grid shows for that mode.
+    val installedCount = remember(extensions, selectedType, showNsfw, streamFilter) {
         extensions.count {
             it.type == selectedType &&
                 it.status != ExtensionStatus.AVAILABLE &&
-                (showNsfw || !it.isNsfw)
+                (showNsfw || !it.isNsfw) &&
+                matchesStreamFilter(it)
         }
     }
-    val hiddenNsfwCount = remember(extensions, selectedType, showNsfw) {
+    val hiddenNsfwCount = remember(extensions, selectedType, showNsfw, streamFilter) {
         if (showNsfw) 0 else extensions.count {
             it.type == selectedType &&
-                it.status != ExtensionStatus.AVAILABLE && it.isNsfw
+                it.status != ExtensionStatus.AVAILABLE && it.isNsfw &&
+                matchesStreamFilter(it)
         }
     }
 
@@ -163,15 +217,25 @@ fun ExtensionGlobalSearchScreen(
         }
     }
 
-    fun selectType(type: ExtensionType) {
-        if (type == selectedType) return
+    fun selectType(type: ExtensionType, filter: ExtensionStreamCategory? = null) {
+        if (type == selectedType && filter == streamFilter) return
         selectedTypeName = type.name
+        streamFilterName = filter?.name ?: ""
         searchJob?.cancel()
         isSearching = false
         groups = null
         searchError = null
         submittedQuery = ""
         if (queryText.isNotBlank()) runSearch(type, queryText)
+    }
+
+    // Submitted from Discover's top bar: run the prefilled query without
+    // making the user submit it a second time here. groups == null also
+    // re-runs after a recreation that dropped the streamed results.
+    LaunchedEffect(Unit) {
+        if (initialQuery.isNotBlank() && groups == null) {
+            runSearch(selectedType, initialQuery)
+        }
     }
 
     CollapsingTopBarScaffold(
@@ -198,23 +262,42 @@ fun ExtensionGlobalSearchScreen(
                         .adaptiveReadingWidth(),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    // Anime / Manga / Novel type pills, same style as Extensions.
+                    // Anime / TV / Manga / Novel pills, same style as Extensions.
+                    // Anime and TV share ExtensionType.ANIME and differ only by
+                    // the CloudStream stream-category filter.
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         val typeOptions = listOf(
-                            Triple(ExtensionType.ANIME, "Anime", Icons.Default.Movie),
-                            Triple(
+                            GlobalSearchModeOption(
+                                ExtensionType.ANIME,
+                                "Anime",
+                                Icons.Default.Movie,
+                                ExtensionStreamCategory.ANIME,
+                            ),
+                            GlobalSearchModeOption(
+                                ExtensionType.ANIME,
+                                "TV / Movie",
+                                Icons.Default.Movie,
+                                ExtensionStreamCategory.TV_MOVIE,
+                            ),
+                            GlobalSearchModeOption(
                                 ExtensionType.MANGA,
                                 "Manga",
                                 Icons.AutoMirrored.Filled.MenuBook,
+                                null,
                             ),
-                            Triple(ExtensionType.NOVEL, "Novel", Icons.Default.Bookmark),
+                            GlobalSearchModeOption(
+                                ExtensionType.NOVEL,
+                                "Novel",
+                                Icons.Default.Bookmark,
+                                null,
+                            ),
                         )
-                        typeOptions.forEach { (type, label, icon) ->
-                            val selected = selectedType == type
+                        typeOptions.forEach { (type, label, icon, filter) ->
+                            val selected = selectedType == type && streamFilter == filter
                             Surface(
                                 shape = CircleShape,
                                 color = if (selected) {
@@ -223,10 +306,10 @@ fun ExtensionGlobalSearchScreen(
                                     MaterialTheme.colorScheme.surfaceContainerHigh
                                 },
                                 modifier = Modifier
-                                    .weight(if (selected) 1.7f else 0.85f)
+                                    .weight(if (selected) 2f else 0.85f)
                                     .height(48.dp)
                                     .clip(CircleShape)
-                                    .clickable { selectType(type) },
+                                    .clickable { selectType(type, filter) },
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -345,8 +428,7 @@ fun ExtensionGlobalSearchScreen(
 
                     Text(
                         text = "Searches every installed " +
-                            "${selectedType.name.lowercase()} source at once " +
-                            "(${enginesForType(selectedType).joinToString(" + ") { it.displayName }}).",
+                            "$modeLabel source at once ($enginesLabel).",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -357,15 +439,14 @@ fun ExtensionGlobalSearchScreen(
                 installedCount == 0 -> {
                     item(key = "no_sources") {
                         GlobalSearchMessageCard(
-                            title = "No installed ${selectedType.name.lowercase()} extensions",
+                            title = "No installed $modeLabel extensions",
                             body = if (hiddenNsfwCount > 0) {
                                 "$hiddenNsfwCount installed source(s) are hidden because " +
                                     "adult content is off. Enable it in Extensions settings, " +
                                     "or install another source."
                             } else {
                                 "Install a " +
-                                    enginesForType(selectedType)
-                                        .joinToString(" or ") { it.displayName } +
+                                    enginesLabel.replace(" + ", " or ") +
                                     " extension first, then search across all of them here."
                             },
                             actionLabel = "Open Extensions",
@@ -445,6 +526,7 @@ fun ExtensionGlobalSearchScreen(
                         }
                     }
                     val resultGroups = groups.orEmpty()
+                        .filter { matchesStreamFilter(it.extension) }
                     val totalCards = resultGroups.sumOf { it.cards.size }
                     val sourcesWithResults = resultGroups.count { it.cards.isNotEmpty() }
                     item(key = "summary") {
@@ -678,3 +760,10 @@ private fun GlobalSearchCard(
         }
     }
 }
+
+private data class GlobalSearchModeOption(
+    val type: ExtensionType,
+    val label: String,
+    val icon: ImageVector,
+    val streamFilter: ExtensionStreamCategory?,
+)
