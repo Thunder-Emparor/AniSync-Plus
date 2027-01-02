@@ -5,7 +5,10 @@ import android.net.Uri
 import com.anisync.android.extension.ExtensionDownloadEntry
 import com.anisync.android.extension.ExtensionItem
 import com.anisync.android.extension.ExtensionRepo
+import com.anisync.android.data.local.AppDatabase
+import com.anisync.android.data.local.entity.SavedForumThreadEntity
 import com.anisync.android.extension.ExtensionRepository
+import kotlinx.coroutines.flow.first
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -45,6 +48,7 @@ import javax.inject.Singleton
 class BackupManager @Inject constructor(
     @ApplicationContext private val context: Context,
     private val extensionRepository: ExtensionRepository,
+    private val database: AppDatabase,
 ) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true; prettyPrint = true }
     private val metaPrefs = context.getSharedPreferences(META_PREFS, Context.MODE_PRIVATE)
@@ -61,6 +65,28 @@ class BackupManager @Inject constructor(
         val installedExtensions: List<ExtensionItem> = emptyList(),
         val downloadsIndex: List<ExtensionDownloadEntry> = emptyList(),
         val downloadRootPath: String = "",
+        /** Display names only ("AniList: name"), never credentials. */
+        val accountNames: List<String> = emptyList(),
+        val savedForumThreads: List<SavedThreadDto> = emptyList(),
+    )
+
+    @Serializable
+    data class SavedThreadDto(
+        val threadId: Int,
+        val title: String,
+        val authorName: String,
+        val authorAvatarUrl: String? = null,
+        val replyCount: Int = 0,
+        val viewCount: Int = 0,
+        val likeCount: Int = 0,
+        val isLiked: Boolean = false,
+        val isLocked: Boolean = false,
+        val repliedAt: Long? = null,
+        val replyUserName: String? = null,
+        val replyUserAvatarUrl: String? = null,
+        val mediaTitle: String? = null,
+        val mediaCoverUrl: String? = null,
+        val savedAt: Long = 0L,
     )
 
     @Serializable
@@ -78,6 +104,7 @@ class BackupManager @Inject constructor(
         val extensionRepos: Int,
         val installedExtensions: Int,
         val downloads: Int,
+        val savedThreads: Int,
         val accountNames: List<String>,
         val payload: BackupPayload,
     )
@@ -111,6 +138,28 @@ class BackupManager @Inject constructor(
                 .filter { it.status != com.anisync.android.extension.ExtensionStatus.AVAILABLE },
             downloadsIndex = extensionRepository.downloads.value.values.toList(),
             downloadRootPath = extensionRepository.downloadRootPath.value,
+            accountNames = collectAccountNames(),
+            savedForumThreads = runCatching {
+                database.savedForumThreadDao().getAll().first().map { thread ->
+                    SavedThreadDto(
+                        threadId = thread.threadId,
+                        title = thread.title,
+                        authorName = thread.authorName,
+                        authorAvatarUrl = thread.authorAvatarUrl,
+                        replyCount = thread.replyCount,
+                        viewCount = thread.viewCount,
+                        likeCount = thread.likeCount,
+                        isLiked = thread.isLiked,
+                        isLocked = thread.isLocked,
+                        repliedAt = thread.repliedAt,
+                        replyUserName = thread.replyUserName,
+                        replyUserAvatarUrl = thread.replyUserAvatarUrl,
+                        mediaTitle = thread.mediaTitle,
+                        mediaCoverUrl = thread.mediaCoverUrl,
+                        savedAt = thread.savedAt,
+                    )
+                }
+            }.getOrDefault(emptyList()),
         )
         json.encodeToString(payload)
     }
@@ -152,7 +201,8 @@ class BackupManager @Inject constructor(
             extensionRepos = payload.extensionRepos.size,
             installedExtensions = payload.installedExtensions.size,
             downloads = payload.downloadsIndex.size,
-            accountNames = accountNamesFrom(payload),
+            savedThreads = payload.savedForumThreads.size,
+            accountNames = payload.accountNames.ifEmpty { accountNamesFrom(payload) },
             payload = payload,
         )
     }
@@ -176,6 +226,31 @@ class BackupManager @Inject constructor(
             extensionRepository.restoreDownloadsIndex(payload.downloadsIndex, merge = merge)
             if (!merge && payload.downloadRootPath.isNotBlank()) {
                 extensionRepository.setDownloadRootPath(payload.downloadRootPath)
+            }
+            runCatching {
+                val dao = database.savedForumThreadDao()
+                if (!merge) dao.deleteAll()
+                payload.savedForumThreads.forEach { thread ->
+                    dao.insert(
+                        SavedForumThreadEntity(
+                            threadId = thread.threadId,
+                            title = thread.title,
+                            authorName = thread.authorName,
+                            authorAvatarUrl = thread.authorAvatarUrl,
+                            replyCount = thread.replyCount,
+                            viewCount = thread.viewCount,
+                            likeCount = thread.likeCount,
+                            isLiked = thread.isLiked,
+                            isLocked = thread.isLocked,
+                            repliedAt = thread.repliedAt,
+                            replyUserName = thread.replyUserName,
+                            replyUserAvatarUrl = thread.replyUserAvatarUrl,
+                            mediaTitle = thread.mediaTitle,
+                            mediaCoverUrl = thread.mediaCoverUrl,
+                            savedAt = thread.savedAt,
+                        )
+                    )
+                }
             }
             // Reconcile restored index with files actually on storage.
             extensionRepository.rescanDownloads(force = true)
@@ -205,7 +280,7 @@ class BackupManager @Inject constructor(
             val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
             val entries = LinkedHashMap<String, PrefValue>()
             for ((key, value) in prefs.all) {
-                if (isSecretName(key)) continue
+                if (isSecretName(key) || key in EXCLUDED_PREF_KEYS) continue
                 val prefValue = when (value) {
                     is String -> PrefValue("s", JsonPrimitive(scrubJsonSecrets(value)))
                     is Int -> PrefValue("i", JsonPrimitive(value))
@@ -247,7 +322,7 @@ class BackupManager @Inject constructor(
                 preserved.forEach { (key, value) -> putRaw(editor, key, value) }
             }
             for ((key, prefValue) in entries) {
-                if (isSecretName(key)) continue
+                if (isSecretName(key) || key in EXCLUDED_PREF_KEYS) continue
                 if (merge && prefs.contains(key)) continue
                 when (prefValue.t) {
                     "s" -> (prefValue.v as? JsonPrimitive)?.contentOrNull?.let {
@@ -290,6 +365,34 @@ class BackupManager @Inject constructor(
             is Boolean -> editor.putBoolean(key, value)
             is Set<*> -> editor.putStringSet(key, value.filterIsInstance<String>().toSet())
         }
+    }
+
+    /** Account display names from local meta/caches; no credentials. */
+    private fun collectAccountNames(): List<String> {
+        val names = mutableListOf<String>()
+        runCatching {
+            val raw = context.getSharedPreferences("anisync_accounts", Context.MODE_PRIVATE)
+                .getString("accounts", null)
+            if (!raw.isNullOrBlank()) {
+                val array = json.parseToJsonElement(raw) as? JsonArray
+                array?.forEach { element ->
+                    val obj = element as? JsonObject ?: return@forEach
+                    val name = (obj["name"] as? JsonPrimitive)?.contentOrNull
+                    if (!name.isNullOrBlank()) names += "AniList: $name"
+                }
+            }
+        }
+        runCatching {
+            val prefs = context.getSharedPreferences("yugen_trackers_store", Context.MODE_PRIVATE)
+            prefs.all.forEach { (key, value) ->
+                if (!key.startsWith("prof_") || value !is String) return@forEach
+                val obj = runCatching { json.parseToJsonElement(value).jsonObject }.getOrNull()
+                    ?: return@forEach
+                val name = (obj["name"] as? JsonPrimitive)?.contentOrNull
+                if (!name.isNullOrBlank()) names += "${key.removePrefix("prof_")}: $name"
+            }
+        }
+        return names.distinct()
     }
 
     private fun accountNamesFrom(payload: BackupPayload): List<String> {
@@ -339,6 +442,22 @@ class BackupManager @Inject constructor(
         /** Files that hold credentials or device-bound secrets. */
         private val EXCLUDED_PREF_FILES = setOf(
             "auth_prefs", // AniList tokens (encrypted)
+            // Identity metadata without tokens would create a phantom
+            // logged-in state; names travel in accountNames instead.
+            "anisync_accounts",
+            // Cache / device state, refetched or meaningless elsewhere.
+            "freshness", "request_ledger", "rate_limit", "planning_premieres",
+            "notification_cadence", "anisync_prefs", "recap_notices",
+            "whats_new", "anisync_widget_state",
+            // Extension/source session material.
+            "rebuild_preference", "cloudstream_app_compat",
+            "com.anisync.plus_preferences",
+        )
+
+        /** Credential / device-security keys inside otherwise-safe files. */
+        private val EXCLUDED_PREF_KEYS = setOf(
+            "catbox_userhash", "custom_host_auth",
+            "app_lock_enabled", "dev_tools_unlocked",
         )
 
         /** Plugin storage can hold site cookies/sessions under any key. */
@@ -347,7 +466,7 @@ class BackupManager @Inject constructor(
         )
 
         private val SECRET_NAME = Regex(
-            "(?i)(token|secret|password|passwd|verifier|api[_-]?key|authorization|cookie|credential|private[_-]?key)"
+            "(?i)(token|secret|password|passwd|verifier|api[_-]?key|authorization|cookie|credential|private[_-]?key|userhash|_auth$)"
         )
 
         fun isSecretName(name: String): Boolean = SECRET_NAME.containsMatchIn(name)

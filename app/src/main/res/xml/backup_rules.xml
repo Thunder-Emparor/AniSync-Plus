@@ -13,4 +13,8 @@
     <!-- The request counts are this device's traffic and the premieres are a cached answer. -->
     <exclude domain="sharedpref" path="request_ledger.xml" />
     <exclude domain="sharedpref" path="planning_premieres.xml" />
+    <!-- Credentials must never leave the device in cloud backup. -->
+    <exclude domain="sharedpref" path="auth_prefs.xml" />
+    <exclude domain="sharedpref" path="yugen_trackers_store.xml" />
+    <exclude domain="sharedpref" path="simkl_tracker_store.xml" />
 </full-backup-content>

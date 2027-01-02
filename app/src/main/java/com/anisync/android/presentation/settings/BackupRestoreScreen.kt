@@ -333,6 +333,9 @@ fun BackupRestoreScreen(
                     Text("• ${current.extensionRepos} extension repositories")
                     Text("• ${current.installedExtensions} installed extensions (reinstall from repos)")
                     Text("• ${current.downloads} downloads in the index")
+                    if (current.savedThreads > 0) {
+                        Text("• ${current.savedThreads} saved forum threads")
+                    }
                     if (current.accountNames.isNotEmpty()) {
                         Text("• Accounts: ${current.accountNames.joinToString(", ")}")
                     }
